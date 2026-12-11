@@ -220,7 +220,9 @@ func _weapon_pose(f: Fighter, rules: MatchRules, clip_name: String) -> Array:
 
 ## Draws the fighter on `canvas` with its feet at `feet` (screen pixels), `px` screen pixels per
 ## logical art pixel, facing +1 right or -1 left. Optional move override for menus (e.g. "idle").
-func draw(canvas: CanvasItem, feet: Vector2, px: float, facing: int, clip_name: String, frame: int, alpha := 1.0, tint := Color.WHITE) -> void:
+## `stretch` scales the drawing about the feet (1, 1: as painted), for effects like a knocked-out
+## fighter thinning as they rise.
+func draw(canvas: CanvasItem, feet: Vector2, px: float, facing: int, clip_name: String, frame: int, alpha := 1.0, tint := Color.WHITE, stretch := Vector2.ONE) -> void:
 	hand_valid = false
 	if _rig.is_empty():
 		return
@@ -230,7 +232,7 @@ func draw(canvas: CanvasItem, feet: Vector2, px: float, facing: int, clip_name: 
 		clip_name = "idle"
 	var d := maxi(1, int(clip.get("d", 1)))
 	var f := frame % d if bool(clip.get("loop", false)) else clampi(frame, 0, d - 1)
-	var base := Transform2D(0.0, Vector2(px * facing, px), 0.0, feet)
+	var base := Transform2D(0.0, Vector2(px * facing * stretch.x, px * stretch.y), 0.0, feet)
 	var world: Dictionary = {}
 	for e: Array in _plan(clip_name, clip, f):
 		var part: String = e[0]

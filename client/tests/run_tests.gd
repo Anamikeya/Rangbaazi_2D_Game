@@ -9,6 +9,8 @@ const TEST_SCRIPTS := [
 	"res://tests/test_weapon_table.gd",
 	"res://tests/test_weapon_rules.gd",
 	"res://tests/test_teams.gd",
+	"res://tests/test_battle_royale.gd",
+	"res://tests/test_health.gd",
 	"res://tests/test_state_coverage.gd",
 	"res://tests/test_rollback.gd",
 	"res://tests/test_protocol.gd",
@@ -19,6 +21,7 @@ const TEST_SCRIPTS := [
 	"res://tests/test_polish.gd",
 	"res://tests/test_review_fixes.gd",
 	"res://tests/test_final_round.gd",
+	"res://tests/test_warmup.gd",
 ]
 
 

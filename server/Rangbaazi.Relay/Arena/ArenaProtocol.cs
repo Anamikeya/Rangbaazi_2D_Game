@@ -20,9 +20,11 @@ internal static class ArenaLimits
     /// (combat spec v0.4, section 3.4): statuses on a fighter, and a prop's 16-bit timer, owner,
     /// supply and wear; teams and stage size in lobby and start, and in a team match the STATE
     /// winner is the winning team's MVP (rooms v1). Older clients are turned away with a message
-    /// to update (code <c>old_client</c>), instead of misreading the frames.
+    /// to update (code <c>old_client</c>), instead of misreading the frames. 6: health (polish v1):
+    /// the same messages, but the server's sim knocks a fighter out at 0 health, so an older client
+    /// would draw the match wrong.
     /// </summary>
-    public const int ProtocolVersion = 5;
+    public const int ProtocolVersion = 6;
 
     /// <summary>Teams in a room (rooms v1, section 1.1): 2 to 4 of them, at most 4 members each.</summary>
     public const int MaxTeams = 4;
@@ -111,6 +113,8 @@ internal static class ArenaMessages
     public static byte[] Lobby(ArenaRoom room, ArenaPlayer you) => Write(w =>
     {
         w.WriteString("type", "lobby");
+        // The server's protocol: a client newer than the server stops here instead of misreading STATE.
+        w.WriteNumber("protocol", ArenaLimits.ProtocolVersion);
         w.WriteString("room", room.Code);
         w.WriteString("phase", room.Phase.ToString().ToLowerInvariant());
         w.WriteNumber("minutes", room.Minutes);

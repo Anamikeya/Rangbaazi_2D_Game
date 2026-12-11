@@ -96,6 +96,9 @@ public static class SparringBot
     /// </summary>
     private static readonly Fix ThreatPadding = Fix.Half;
 
+    /// <summary>How close to the ring's edge (battle royale) a bot will stand.</summary>
+    private static readonly Fix RingMargin = Fix.FromInt(2);
+
     /// <summary>Press dodge this many frames before an attack's first active frame: inside the parry window.</summary>
     private const int ParryLead = 3;
 
@@ -141,6 +144,18 @@ public static class SparringBot
         bool offStage = me.Position.X < stage.MinX || me.Position.X > stage.MaxX
             || (!me.Grounded && me.Position.Y < stage.MaxY);
         if (offStage) return Recover(in me, rules.Stage, stage, canJump, canJab, canHeavy, canDodge);
+
+        // The ring (battle royale): outside it, or within RingMargin of its edge, walk to the middle
+        // before anything else.
+        if (rules.RingCloseFrames > 0)
+        {
+            // A small ring keeps a smaller margin (half its half-width), so there is room left to fight in.
+            Fix half = Simulation.RingHalf(rules, state.Frame);
+            if (Fix.Abs(me.Position.X) > half - Fix.Min(RingMargin, half / 2))
+            {
+                return me.Position.X > Fix.Zero ? Buttons.Left : Buttons.Right;
+            }
+        }
 
         int target = NearestOpponent(state, self, rules);
         if (target < 0) return Buttons.None;

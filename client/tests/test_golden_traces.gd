@@ -18,6 +18,12 @@ func _replay(file_name: String) -> void:
 		var stage_size := StageDefinition.SIZE_BIG if str(g.get("stage_size", "normal")) == "big" else StageDefinition.SIZE_NORMAL
 		rules = MatchRules.room(StageDefinition.by_id(str(g["stage"]), stage_size), 1)
 		rules.time_limit_frames = time_limit
+	elif g.has("ring"): # a battle royale on the big level, its ring holding and closing for "ring": [hold, close] frames
+		rules = MatchRules.battle_royale(StageDefinition.by_id(str(g["stage"]), StageDefinition.SIZE_BIG), int(g["stocks"]))
+		rules.ring_hold_frames = int(g["ring"][0])
+		rules.ring_close_frames = int(g["ring"][1])
+		rules.ring_end_hold_frames = int(g["ring"][2])
+		rules.ring_end_close_frames = int(g["ring"][3])
 	else:
 		rules.stocks = int(g.get("stocks", 3))
 	rules.guts = g["guts"]
@@ -149,6 +155,16 @@ func test_big_room_prop_table_fifteen_players() -> void:
 ## Four teams of 15 CPUs on the big level (rooms v1, 6.2), weapons and hazards on.
 func test_room_big_teams_15p() -> void:
 	_replay("room_big_teams_15p")
+
+
+## Battle royale v1: eight CPUs in four teams of two, two lives each, with a ring that closes fast.
+func test_royale_bots_teams_8p() -> void:
+	_replay("royale_bots_teams_8p")
+
+
+## Battle royale v1: six mashing fighters with one life each; the ring rings out whoever strays.
+func test_royale_random_6p() -> void:
+	_replay("royale_random_6p")
 
 
 ## Every arena at both sizes: "<id>" and "<id>@big" (StageDefinition.big, StageScaling.Big).

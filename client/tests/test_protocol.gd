@@ -51,7 +51,7 @@ func test_relay_url() -> void:
 
 
 func test_a_state_frame_of_protocol_5_is_read() -> void:
-	check_eq(RoomSession.PROTOCOL_VERSION, 5, "the arena protocol version")
+	check_eq(RoomSession.PROTOCOL_VERSION, 6, "the arena protocol version")
 	check_eq([RoomSession.FIGHTER_BYTES, RoomSession.PROP_BYTES], [34, 17], "a fighter's and a prop's bytes")
 	var frame := SHARED_FRAME.hex_decode()
 	check_eq(frame.size(), RoomSession.HEADER_BYTES + 2 * RoomSession.FIGHTER_BYTES + 1 + 5 * RoomSession.PROP_BYTES, "the frame's size")
@@ -129,7 +129,7 @@ func _offline_session() -> RoomSession:
 
 func test_lobby_and_start_carry_teams_and_left() -> void:
 	var s := _offline_session()
-	s._on_text(JSON.stringify({"type": "lobby", "room": "TEST", "phase": "lobby", "minutes": 10, "stage": "rooftops",
+	s._on_text(JSON.stringify({"type": "lobby", "protocol": RoomSession.PROTOCOL_VERSION, "room": "TEST", "phase": "lobby", "minutes": 10, "stage": "rooftops",
 		"you": 1, "host": 0, "max": 15, "teams": 2, "players": [
 			{"id": 0, "name": "Ravi", "cpu": false, "character": "shahn", "team": 1, "left": false},
 			{"id": 1, "name": "Neha", "cpu": false, "character": "akmal", "team": 2, "left": false},
@@ -157,7 +157,7 @@ func test_lobby_and_start_carry_teams_and_left() -> void:
 	check(not s.fighter_left(0), "nobody has left yet")
 
 	# The host leaves mid-match: the lobby marks them, and the session finds their fighter.
-	s._on_text(JSON.stringify({"type": "lobby", "room": "TEST", "phase": "playing", "minutes": 10, "stage": "rooftops",
+	s._on_text(JSON.stringify({"type": "lobby", "protocol": RoomSession.PROTOCOL_VERSION, "room": "TEST", "phase": "playing", "minutes": 10, "stage": "rooftops",
 		"you": 1, "host": 1, "max": 15, "teams": 2, "players": [
 			{"id": 0, "name": "Ravi", "cpu": false, "character": "shahn", "team": 1, "left": true},
 			{"id": 1, "name": "Neha", "cpu": false, "character": "akmal", "team": 2, "left": false},
@@ -170,7 +170,7 @@ func test_lobby_and_start_carry_teams_and_left() -> void:
 
 func test_a_start_from_an_older_server_is_a_free_for_all() -> void:
 	var s := _offline_session()
-	s._on_text(JSON.stringify({"type": "lobby", "room": "TEST", "phase": "lobby", "minutes": 10, "stage": "rooftops",
+	s._on_text(JSON.stringify({"type": "lobby", "protocol": RoomSession.PROTOCOL_VERSION, "room": "TEST", "phase": "lobby", "minutes": 10, "stage": "rooftops",
 		"you": 0, "host": 0, "max": 15, "players": [{"id": 0, "name": "Ravi", "cpu": false, "character": "shahn"}]}))
 	check_eq(s.team_count, 0, "no teams field: a free-for-all")
 	check_eq(s.my_team(), 0, "no team")
@@ -213,7 +213,7 @@ func test_the_start_size_picks_the_level() -> void:
 
 func test_team_full_and_teams_needed_are_notices_that_keep_the_session() -> void:
 	var s := _offline_session()
-	s._on_text(JSON.stringify({"type": "lobby", "room": "TEST", "phase": "lobby", "minutes": 10, "stage": "rooftops",
+	s._on_text(JSON.stringify({"type": "lobby", "protocol": RoomSession.PROTOCOL_VERSION, "room": "TEST", "phase": "lobby", "minutes": 10, "stage": "rooftops",
 		"you": 0, "host": 0, "max": 15, "teams": 2, "players": []}))
 	for code in ["team_full", "teams_needed", "not_allowed"]:
 		s._on_text(JSON.stringify({"type": "error", "code": code, "message": "That team is full."}))
@@ -222,6 +222,56 @@ func test_team_full_and_teams_needed_are_notices_that_keep_the_session() -> void
 	s._on_text(JSON.stringify({"type": "error", "code": "old_client", "message": "Out of date."}))
 	check_eq(s.phase, RoomSession.Phase.ENDED, "old_client ends it")
 	check_eq(s.end_code, "old_client", "with its code")
+
+
+## A server from before protocol 5 sends no "protocol" in its lobby, and STATE frames in its own
+## layout (31 bytes a fighter, 12 a prop) that this game used to misread until the view crashed.
+func test_an_older_server_ends_the_session_instead_of_crashing() -> void:
+	var s := _offline_session()
+	s._on_text(JSON.stringify({"type": "lobby", "room": "TEST", "phase": "lobby", "minutes": 10, "stage": "rooftops",
+		"you": 0, "host": 0, "max": 15, "players": [{"id": 0, "name": "Ravi", "cpu": false, "character": "shahn"}]}))
+	check_eq(s.phase, RoomSession.Phase.ENDED, "no protocol in the lobby: the session ends")
+	check_eq([s.end_code, s.end_message], ["old_server", RoomSession.OLD_SERVER], "saying the server isn't updated yet")
+	check(MenuScreen.error_actions("old_server", "K7QPM", false).size() >= 2, "with a next step")
+	var older := _offline_session()
+	older._on_text(JSON.stringify({"type": "lobby", "protocol": 4, "room": "TEST", "phase": "lobby", "minutes": 10,
+		"stage": "rooftops", "you": 0, "host": 0, "max": 15, "players": []}))
+	check_eq(older.end_code, "old_server", "protocol 4 too")
+
+	# Frames this game can't read are dropped whole, and a second of them ends the match.
+	var good := SHARED_FRAME.hex_decode()
+	check(RoomSession.frame_ok(good, 2, GameState.new(2, 0).props.size()), "the shared frame is fine")
+	var old_layout := PackedByteArray()
+	old_layout.resize(RoomSession.HEADER_BYTES + 31 * 2 + 1 + 12 * 2)
+	old_layout[0] = RoomSession.STATE
+	old_layout[11] = 2
+	old_layout[RoomSession.HEADER_BYTES + 31 * 2] = 2
+	var broken := []
+	for field: Array in [[RoomSession.HEADER_BYTES + 9, 200], [RoomSession.HEADER_BYTES + 10, 255],
+			[RoomSession.HEADER_BYTES + 26, 240], [RoomSession.HEADER_BYTES + 32, 149], [10, 7]]:
+		var f := good.duplicate()
+		f[field[0]] = field[1]
+		broken.append(f)
+	var longer := good.duplicate()
+	longer.append(0)
+	broken.append(longer)
+	for i in broken.size():
+		var state := GameState.new(2, 0)
+		check(not RoomSession.decode_state(broken[i], state, PackedInt32Array([0, 0]), PackedInt32Array([0, 0])), "bad frame %d refused" % i)
+		check_eq([state.frame, state.fighters[0].pos_x], [0, 0], "and nothing written")
+	check(not RoomSession.decode_state(old_layout, GameState.new(2, 0), PackedInt32Array([0, 0]), PackedInt32Array([0, 0])), "the old layout refused")
+
+	var playing := _offline_session()
+	playing._on_text(JSON.stringify({"type": "start", "stage": "rooftops", "minutes": 10, "time_limit_frames": 36000, "you": 0,
+		"fighters": [{"id": 0, "name": "Ravi", "cpu": false, "character": "shahn"}, {"id": 1, "name": "CPU 1", "cpu": true, "character": "faiz"}]}))
+	playing._apply(good)
+	check_eq(playing.state.frame, 1234, "a good frame is shown")
+	for i in RoomSession.BAD_FRAMES_LIMIT - 1:
+		playing._apply(old_layout)
+	check_eq(playing.phase, RoomSession.Phase.PLAYING, "a few bad frames are only dropped")
+	check_eq(playing.state.frame, 1234, "the last good frame stays")
+	playing._apply(old_layout)
+	check_eq([playing.phase, playing.end_code], [RoomSession.Phase.ENDED, "old_server"], "a second of them ends the match")
 
 
 ## Godot's socket can drop the refusal's text and keep only the close: the close names the code.

@@ -13,6 +13,16 @@ public sealed class MatchRules
     public int MaxJosh { get; init; } = 300;
 
     /// <summary>
+    /// Health (polish v1): above 0, every fighter has this much health, shown as health minus Josh,
+    /// and one whose Josh reaches it is knocked out where they stand, as if they had left the blast
+    /// zone. 0 is off: only leaving the blast zone knocks out. <see cref="StandardHealth"/> in play.
+    /// </summary>
+    public int Health { get; init; }
+
+    /// <summary>The health every match in the game plays with (<see cref="WithHealth"/>).</summary>
+    public const int StandardHealth = 100;
+
+    /// <summary>
     /// Guts (GDD B2): once per stock, a fighter whom a hit leaves at <see cref="GutsJosh"/> or more,
     /// and who then keeps the stock for <see cref="GutsDelayFrames"/>, gets <see cref="GutsHeal"/>
     /// Josh back and <see cref="GutsArmorFrames"/> of armor. Off, for comparing in playtests.
@@ -93,11 +103,76 @@ public sealed class MatchRules
         return false;
     }
 
+    /// <summary>
+    /// The ring (battle royale, docs/design/battle-royale-v1.md): it holds the whole level for
+    /// <see cref="RingHoldFrames"/>, then closes for <see cref="RingCloseFrames"/> to
+    /// <see cref="RingMinHalf"/> either side of x = 0 (<see cref="Simulation.RingHalf"/>). A fighter
+    /// outside it gains 1 Josh every <see cref="RingTickFrames"/> and, at <see cref="MaxJosh"/>, is
+    /// rung out. RingCloseFrames 0: no ring. At RingMinHalf it waits <see cref="RingEndHoldFrames"/>,
+    /// then closes to nothing over <see cref="RingEndCloseFrames"/> (0: it stays), which ends any
+    /// match: with nowhere inside, everyone's Josh rises until one side is left.
+    /// </summary>
+    public int RingHoldFrames { get; init; }
+    public int RingCloseFrames { get; init; }
+    public Fix RingMinHalf { get; init; } = Fix.FromInt(6);
+    public int RingTickFrames { get; init; } = 6;
+    public int RingEndHoldFrames { get; init; }
+    public int RingEndCloseFrames { get; init; }
+
+    /// <summary>
+    /// A battle royale: a stock match of <paramref name="lives"/> each, the last fighter or team
+    /// standing wins, with the ring and the room match's rage, second wind, weapons and hazards.
+    /// </summary>
+    public static MatchRules BattleRoyale(StageDefinition stage, int lives, WeaponId[]? signatures = null, int[]? teams = null) => new()
+    {
+        Stage = stage,
+        Stocks = lives,
+        RingHoldFrames = 45 * Simulation.TicksPerSecond,
+        RingCloseFrames = 135 * Simulation.TicksPerSecond,
+        RingEndHoldFrames = 20 * Simulation.TicksPerSecond,
+        RingEndCloseFrames = 20 * Simulation.TicksPerSecond,
+        Health = StandardHealth,
+        GutsJosh = HealthGutsJosh,
+        RageJosh = StandardHealth,
+        RagePercent = 50,
+        RespawnShield = 20,
+        Weapons = true,
+        Hazards = true,
+        Flurry = true,
+        Signatures = signatures,
+        Teams = teams,
+    };
+
+    /// <summary>With health, Guts comes at this much Josh (30 health left), not at GutsJosh's 150.</summary>
+    public const int HealthGutsJosh = 70;
+
+    /// <summary>
+    /// These rules with <see cref="StandardHealth"/>: a fighter knocked out at 0 health, Guts at
+    /// <see cref="HealthGutsJosh"/> and rage full at 0 health.
+    /// </summary>
+    public MatchRules WithHealth() => new()
+    {
+        Stage = Stage, Tuning = Tuning, Stocks = Stocks, RespawnFrames = RespawnFrames, MaxJosh = MaxJosh,
+        Health = StandardHealth, Guts = Guts, GutsJosh = HealthGutsJosh, GutsDelayFrames = GutsDelayFrames,
+        GutsHeal = GutsHeal, GutsArmorFrames = GutsArmorFrames, MinHitStop = MinHitStop, MaxHitStop = MaxHitStop,
+        TimeLimitFrames = TimeLimitFrames, KoCreditFrames = KoCreditFrames, RagePercent = RagePercent,
+        RageJosh = StandardHealth, RespawnShield = RespawnShield, Flurry = Flurry, Hazards = Hazards,
+        Weapons = Weapons, Signatures = Signatures, Teams = Teams, RingHoldFrames = RingHoldFrames,
+        RingCloseFrames = RingCloseFrames, RingMinHalf = RingMinHalf, RingTickFrames = RingTickFrames,
+        RingEndHoldFrames = RingEndHoldFrames, RingEndCloseFrames = RingEndCloseFrames,
+    };
+
+    /// <summary>The Josh at which a fighter is knocked out where they stand: Health, else MaxJosh (the ring's).</summary>
+    public int KoJosh() => Health > 0 ? Health : MaxJosh;
+
     /// <summary>A room match: the timed free-for-all with weapons, rage and the hidden second wind.</summary>
     public static MatchRules Room(StageDefinition stage, int minutes, WeaponId[]? signatures = null, int[]? teams = null) => new()
     {
         Stage = stage,
         TimeLimitFrames = minutes * 60 * Simulation.TicksPerSecond,
+        Health = StandardHealth,
+        GutsJosh = HealthGutsJosh,
+        RageJosh = StandardHealth,
         RagePercent = 50,
         RespawnShield = 20,
         Weapons = true,
@@ -122,9 +197,10 @@ public static partial class Simulation
     /// Bumped when the sim's behaviour changes on purpose; equal to <c>Simulation.SIM_VERSION</c> in
     /// client/sim. 8: the weapon table, prop slots by fighter count, fizzling shots, the placed-prop
     /// limit, the statuses' state, teams, the six-slot record and weighted crates (combat spec v0.4);
-    /// team wins, big stages (rooms v1).
+    /// team wins, big stages (rooms v1). 9: the ring, and a stock match one team can win (battle
+    /// royale v1). 10: health, a fighter knocked out where they stand at 0 (polish v1).
     /// </summary>
-    public const int SimVersion = 8;
+    public const int SimVersion = 10;
 
     /// <summary>Most fighters in one match: online rooms hold up to 15 players (one spare slot).</summary>
     public const int MaxFighters = 16;
@@ -1302,7 +1378,17 @@ public static partial class Simulation
     {
         Fighter[] fighters = state.Fighters;
         ref Fighter f = ref fighters[index];
-        if (!f.IsActive || rules.Stage.BlastZone.Contains(f.Position)) return;
+        if (!f.IsActive) return;
+        // With health, a fighter at 0 health is knocked out where they stand.
+        bool spent = rules.Health > 0 && f.Josh >= rules.Health;
+        if (!spent && rules.Stage.BlastZone.Contains(f.Position))
+        {
+            // The ring (battle royale): outside it Josh rises, and at the most it can be (KoJosh) the
+            // fighter is rung out as if they had left the blast zone. A dodge is no protection.
+            if (rules.RingCloseFrames <= 0 || Fix.Abs(f.Position.X) <= RingHalf(rules, state.Frame)) return;
+            if (state.Frame % rules.RingTickFrames == 0 && f.Josh < rules.KoJosh()) f.Josh++;
+            if (f.Josh < rules.KoJosh()) return;
+        }
 
         // The KO goes to whoever hit this fighter last, if that was recent; a lone fall scores none,
         // and so does a fall a teammate set up (whatever path set the credit).
@@ -1343,19 +1429,39 @@ public static partial class Simulation
 
         if (state.Fighters.Length < 2) return;
 
-        int alive = 0, last = -1;
+        // Over when everyone still in is on one side: one fighter, or fighters of one team. The winner
+        // is the first of them.
+        int first = -1;
         for (int i = 0; i < state.Fighters.Length; i++)
         {
             if (state.Fighters[i].Action == FighterAction.Eliminated) continue;
-            alive++;
-            last = i;
+            if (first < 0) first = i;
+            else if (!Allies(rules, first, i)) return;
         }
 
-        if (alive <= 1)
-        {
-            state.MatchOver = true;
-            state.WinnerIndex = alive == 1 ? last : -1;
-        }
+        state.MatchOver = true;
+        state.WinnerIndex = first;
+    }
+
+    /// <summary>
+    /// The ring's half-width on this frame, about x = 0: the whole level while it holds, then closing
+    /// at a steady speed to <see cref="MatchRules.RingMinHalf"/>, where it stays. With no ring
+    /// (<see cref="MatchRules.RingCloseFrames"/> 0) it is always the whole level. A pure function of
+    /// the rules and the frame, so the ring is no part of the state.
+    /// </summary>
+    public static Fix RingHalf(MatchRules rules, int frame)
+    {
+        FixRect zone = rules.Stage.BlastZone;
+        Fix open = Fix.Max(-zone.MinX, zone.MaxX);
+        if (rules.RingCloseFrames <= 0 || frame <= rules.RingHoldFrames) return open;
+        Fix small = Fix.Min(open, rules.RingMinHalf);
+        int into = frame - rules.RingHoldFrames;
+        if (into < rules.RingCloseFrames) return Fix.FromRaw(open.Raw - (open.Raw - small.Raw) * into / rules.RingCloseFrames);
+        // At its smallest it waits, then closes to nothing, so that a match always ends.
+        into -= rules.RingCloseFrames + rules.RingEndHoldFrames;
+        if (rules.RingEndCloseFrames <= 0 || into <= 0) return small;
+        if (into >= rules.RingEndCloseFrames) return Fix.Zero;
+        return Fix.FromRaw(small.Raw - small.Raw * into / rules.RingEndCloseFrames);
     }
 
     /// <summary>Where the slot holding this weapon starts in <see cref="GameState.WeaponStats"/>, or -1.</summary>

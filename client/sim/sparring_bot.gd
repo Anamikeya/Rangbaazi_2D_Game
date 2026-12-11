@@ -13,6 +13,7 @@ class_name SparringBot
 
 enum Level { EASY, NORMAL, HARD }
 
+const RING_MARGIN := 2 * Fx.ONE # how close to the ring's edge a bot will stand
 const FINISHER_JOSH := 70
 const FINISHER_ODDS := 3
 const PARRY_LEAD := 3
@@ -85,6 +86,14 @@ static func think(state: GameState, rules: MatchRules, self_index: int, level: i
 	var off_stage := me.pos_x < stage.min_x or me.pos_x > stage.max_x or (not me.grounded and me.pos_y < stage.max_y)
 	if off_stage:
 		return _recover(me, rules.stage, stage, can_jump, can_jab, can_heavy, can_dodge)
+
+	# The ring (battle royale): outside it, or within RING_MARGIN of its edge, walk to the middle
+	# before anything else.
+	if rules.ring_close_frames > 0:
+		# A small ring keeps a smaller margin (half its half-width), so there is room left to fight in.
+		var half := Simulation.ring_half(rules, state.frame)
+		if absi(me.pos_x) > half - mini(RING_MARGIN, half / 2):
+			return Buttons.LEFT if me.pos_x > 0 else Buttons.RIGHT
 
 	var target := _nearest_opponent(state, self_index, rules)
 	if target < 0:

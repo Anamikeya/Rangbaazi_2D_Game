@@ -9,6 +9,13 @@ var tuning: FighterTuning = FighterTuning.default_tuning()
 var stocks := 3              # GDD B2: stocks default to 3
 var respawn_frames := 60
 var max_josh := 300
+## Health (polish v1): above 0, every fighter has this much health, shown as health minus Josh, and
+## one whose Josh reaches it is knocked out where they stand, as if they had left the blast zone. 0
+## is off: only leaving the blast zone knocks out. STANDARD_HEALTH in play (with_health).
+var health := 0
+const STANDARD_HEALTH := 100
+## With health, Guts comes at this much Josh (30 health left), not at guts_josh's 150.
+const HEALTH_GUTS_JOSH := 70
 
 ## Guts (GDD B2): once per stock, a fighter whom a hit leaves at guts_josh or more, and who then
 ## keeps the stock for guts_delay_frames, gets guts_heal Josh back and guts_armor_frames of armor.
@@ -51,6 +58,19 @@ var signatures: PackedInt32Array = []
 ## fighter's team never changes during a match.
 var teams: PackedInt32Array = []
 
+## The ring (battle royale, docs/design/battle-royale-v1.md): it holds the whole level for
+## ring_hold_frames, then closes for ring_close_frames to ring_min_half (Fix) either side of x = 0
+## (Simulation.ring_half). A fighter outside it gains 1 Josh every ring_tick_frames and, at
+## max_josh, is rung out. ring_close_frames 0: no ring. At ring_min_half it waits
+## ring_end_hold_frames, then closes to nothing over ring_end_close_frames (0: it stays), which
+## ends any match: with nowhere inside, everyone's Josh rises until one side is left.
+var ring_hold_frames := 0
+var ring_close_frames := 0
+var ring_min_half := 6 * Fx.ONE
+var ring_tick_frames := 6
+var ring_end_hold_frames := 0
+var ring_end_close_frames := 0
+
 
 func signature_of(fighter: int) -> int:
 	return signatures[fighter] if fighter >= 0 and fighter < signatures.size() else Weapons.NONE
@@ -69,12 +89,48 @@ func has_teams() -> bool:
 	return false
 
 
+## These rules with STANDARD_HEALTH (MatchRules.WithHealth): a fighter knocked out at 0 health,
+## Guts at HEALTH_GUTS_JOSH and rage full at 0 health. Changes and returns these rules.
+func with_health() -> MatchRules:
+	health = STANDARD_HEALTH
+	guts_josh = HEALTH_GUTS_JOSH
+	rage_josh = STANDARD_HEALTH
+	return self
+
+
+## The Josh at which a fighter is knocked out where they stand: health, else max_josh (the ring's).
+func ko_josh() -> int:
+	return health if health > 0 else max_josh
+
+
 ## A room match (MatchRules.Room): the timed free-for-all with weapons, rage and the hidden
 ## second wind.
 static func room(stage_def: StageDefinition, minutes: int, signature_list := PackedInt32Array(), team_list := PackedInt32Array()) -> MatchRules:
 	var r := MatchRules.new()
 	r.stage = stage_def
 	r.time_limit_frames = minutes * 60 * Simulation.TICKS_PER_SECOND
+	r.with_health()
+	r.rage_percent = 50
+	r.respawn_shield = 20
+	r.weapons = true
+	r.hazards = true
+	r.flurry = true
+	r.signatures = signature_list
+	r.teams = team_list
+	return r
+
+
+## A battle royale (MatchRules.BattleRoyale): a stock match of `lives` each, the last fighter or
+## team standing wins, with the ring and the room match's rage, second wind, weapons and hazards.
+static func battle_royale(stage_def: StageDefinition, lives: int, signature_list := PackedInt32Array(), team_list := PackedInt32Array()) -> MatchRules:
+	var r := MatchRules.new()
+	r.stage = stage_def
+	r.stocks = lives
+	r.ring_hold_frames = 45 * Simulation.TICKS_PER_SECOND
+	r.ring_close_frames = 135 * Simulation.TICKS_PER_SECOND
+	r.ring_end_hold_frames = 20 * Simulation.TICKS_PER_SECOND
+	r.ring_end_close_frames = 20 * Simulation.TICKS_PER_SECOND
+	r.with_health()
 	r.rage_percent = 50
 	r.respawn_shield = 20
 	r.weapons = true
@@ -90,9 +146,11 @@ static func room(stage_def: StageDefinition, minutes: int, signature_list := Pac
 func fingerprint() -> int:
 	var h := StateHasher.new()
 	h.add_int(Simulation.SIM_VERSION)
-	for v in [stocks, respawn_frames, max_josh, guts, guts_josh, guts_delay_frames, guts_heal,
+	for v in [stocks, respawn_frames, max_josh, health, guts, guts_josh, guts_delay_frames, guts_heal,
 			guts_armor_frames, min_hit_stop, max_hit_stop, time_limit_frames, ko_credit_frames,
-			rage_percent, rage_josh, respawn_shield, weapons, flurry, hazards]:
+			rage_percent, rage_josh, respawn_shield, weapons, flurry, hazards,
+			ring_hold_frames, ring_close_frames, ring_min_half, ring_tick_frames,
+			ring_end_hold_frames, ring_end_close_frames]:
 		h.add_u64(int(v))
 	h.add_int(signatures.size())
 	for w in signatures:

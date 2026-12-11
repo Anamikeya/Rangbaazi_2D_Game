@@ -206,20 +206,116 @@ static func weapon_grip(weapon: int) -> Vector2:
 	return Vector2(float(g[0]), float(g[1]))
 
 
-## Decodes a .wbin (WebP, or PNG for a few parts) once and keeps it.
+## Decodes a .wbin (WebP, or PNG for a few parts) once and keeps it. One the warm-up has already
+## decoded only needs handing to the renderer.
 static func _texture(path: String) -> Texture2D:
 	if _textures.has(path):
 		return _textures[path]
-	var tex: Texture2D = null
-	var bytes := FileAccess.get_file_as_bytes(path)
-	if bytes.size() > 8:
-		var image := Image.new()
-		var err := ERR_FILE_UNRECOGNIZED
-		if bytes[0] == 0x89 and bytes[1] == 0x50: # PNG
-			err = image.load_png_from_buffer(bytes)
-		else:
-			err = image.load_webp_from_buffer(bytes)
-		if err == OK:
-			tex = ImageTexture.create_from_image(image)
+	var image: Image = null
+	if _warming.has(path):
+		_mutex.lock()
+		image = _decoded.get(path, null)
+		_decoded.erase(path)
+		_mutex.unlock()
+		_warming.erase(path)
+	if image == null:
+		image = _decode(path)
+	var tex: Texture2D = ImageTexture.create_from_image(image) if image != null else null
 	_textures[path] = tex
 	return tex
+
+
+## A .wbin's image, or null. Touches no shared state, so a worker thread may call it.
+static func _decode(path: String) -> Image:
+	var bytes := FileAccess.get_file_as_bytes(path)
+	if bytes.size() <= 8:
+		return null
+	var image := Image.new()
+	var err := ERR_FILE_UNRECOGNIZED
+	if bytes[0] == 0x89 and bytes[1] == 0x50: # PNG
+		err = image.load_png_from_buffer(bytes)
+	else:
+		err = image.load_webp_from_buffer(bytes)
+	return image if err == OK else null
+
+
+# --- Warm-up: decoding ahead of time, so a match never stops to decode a face or a weapon. ---
+# Decoding one image takes 20 to 400 ms on a phone. Asked for in the middle of a match, that is a
+# freeze; so the scene names what a match will need (warm_*), worker threads decode it, and pump()
+# hands a few finished images a frame to the renderer. On a build without threads (the web) pump()
+# decodes one image a frame instead, and only while `idle` (no match is being played).
+
+const WARM_UPLOADS := 4 # finished images handed to the renderer in one frame
+
+static var _mutex := Mutex.new()
+static var _warming: Dictionary = {} # path -> true: named, not yet a texture
+static var _decoded: Dictionary = {} # path -> Image (or null): decoded, waiting for pump()
+static var _queue: Array[String] = [] # without threads: still to decode, in order
+
+
+static func threaded() -> bool:
+	return not OS.has_feature("web") or OS.has_feature("threads")
+
+
+## Starts decoding these .wbin paths in the background. Ones already loaded or named are skipped.
+static func warm(paths: Array) -> void:
+	for path: String in paths:
+		if _textures.has(path) or _warming.has(path) or not FileAccess.file_exists(path):
+			continue
+		_warming[path] = true
+		if threaded():
+			WorkerThreadPool.add_task(_warm_task.bind(path), false, "decode art")
+		else:
+			_queue.append(path)
+
+
+static func _warm_task(path: String) -> void:
+	var image := _decode(path)
+	_mutex.lock()
+	_decoded[path] = image
+	_mutex.unlock()
+
+
+## Every frame, from the scene: turns finished images into textures, a few at a time.
+static func pump(idle: bool) -> void:
+	if _warming.is_empty():
+		return
+	if not threaded():
+		if idle and not _queue.is_empty():
+			_texture(_queue.pop_front())
+		elif _queue.is_empty():
+			_warming.clear()
+		return
+	_mutex.lock()
+	var ready: Array = _decoded.keys().slice(0, WARM_UPLOADS)
+	_mutex.unlock()
+	for path: String in ready:
+		_texture(path)
+
+
+## How many named images aren't textures yet.
+static func warming() -> int:
+	return _warming.size()
+
+
+static func warm_weapons() -> void:
+	var paths: Array = []
+	for weapon in range(1, WeaponTable.COUNT):
+		paths.append("%s/weapons/%d.wbin" % [ROOT, weapon])
+	warm(paths)
+
+
+## Every picture a fighter can show: each part's faces and smears, and their effects.
+static func warm_fighter(id: String) -> void:
+	if id == "":
+		return
+	var paths: Array = []
+	var parts: Dictionary = character(id).get("parts", {})
+	for part: String in parts.keys():
+		var textures: Dictionary = parts[part].get("textures", {})
+		for slot: String in textures.keys():
+			var file := str(textures[slot])
+			paths.append("%s/characters/%s" % [ROOT, file] if file.contains("/") else "%s/characters/%s/%s" % [ROOT, id, file])
+	for kind: String in ["hit", "dodge", "landing"]:
+		paths.append("%s/effects/%s-%s.wbin" % [ROOT, look(id), kind])
+	warm(paths)

@@ -74,6 +74,8 @@ public sealed class ArenaTests
         Assert.Equal("ARENA1", lobbyA.GetProperty("room").GetString());
         Assert.Equal(lobbyA.GetProperty("you").GetInt32(), lobbyA.GetProperty("host").GetInt32());
         Assert.Equal(15, lobbyA.GetProperty("max").GetInt32());
+        // A client newer than the server stops at a lobby with a lower protocol instead of misreading STATE.
+        Assert.Equal(ArenaLimits.ProtocolVersion, lobbyA.GetProperty("protocol").GetInt32());
 
         RelayClient b = await Connect(host, "arena1", false, "Simran<script>");
         JsonElement lobbyB = await NextJson(b, "lobby");
@@ -349,7 +351,7 @@ public sealed class ArenaTests
     [Fact]
     public void State_frames_have_the_protocol_5_layout()
     {
-        Assert.Equal(5, ArenaLimits.ProtocolVersion);
+        Assert.Equal(6, ArenaLimits.ProtocolVersion);
         Assert.Equal((34, 17), (ArenaBinary.FighterBytes, ArenaBinary.PropBytes));
         MatchRules rules = MatchRules.Room(Stages.Rooftops, 10);
         byte[] bytes = ArenaBinary.EncodeState(SharedState(rules), rules);

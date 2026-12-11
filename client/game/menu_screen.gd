@@ -10,6 +10,7 @@ extends Control
 ## in the top part of the screen. A tap outside the box puts the keyboard away.
 
 signal practice_requested
+signal royale_requested # an offline battle royale: you and the CPUs
 signal host_requested
 signal create_requested # a 1v1 duel room (OnlineSession)
 signal join_requested(code: String)
@@ -83,7 +84,7 @@ static func error_actions(code: String, room: String, web: bool, hosting := fals
 				return [["Try again", "host"], ["OK", "dismiss"]]
 			if room != "":
 				return [["Rejoin %s" % room, "rejoin"], ["OK", "dismiss"]]
-		"connect", "timeout", "busy":
+		"connect", "timeout", "busy", "old_server":
 			if hosting:
 				return [["Try again", "host"], ["OK", "dismiss"]]
 			if room != "":
@@ -122,7 +123,7 @@ func _ready() -> void:
 	title.add_theme_constant_override("outline_size", 10)
 	title.add_theme_color_override("font_outline_color", Color(0, 0, 0, 0.6))
 	heading.add_child(title)
-	heading.add_child(_label("Rooftop brawls for up to 15. Knock them off the edge.", 30, UiTheme.TEXT_DIM, HORIZONTAL_ALIGNMENT_LEFT))
+	heading.add_child(_label("Rooftop brawls for up to 15. Drain their health or knock them off.", 30, UiTheme.TEXT_DIM, HORIZONTAL_ALIGNMENT_LEFT))
 	var sideways := "Turn your phone sideways to play." if OS.has_feature("web_ios") else "Tap anywhere to play in landscape."
 	_sideways_hint = _label(sideways, 34, UiTheme.ACCENT, HORIZONTAL_ALIGNMENT_LEFT)
 	_sideways_hint.visible = false
@@ -254,6 +255,9 @@ func _ready() -> void:
 	_practice_button = _card("PRACTICE", "Fight the CPU. Works offline", false)
 	_practice_button.pressed.connect(func() -> void: practice_requested.emit())
 	more.add_child(_practice_button)
+	var royale := _card("BATTLE ROYALE", "Last one standing, offline", false)
+	royale.pressed.connect(func() -> void: royale_requested.emit())
+	more.add_child(royale)
 	var duel := _card("1v1 DUEL", "One friend, one link", false)
 	duel.pressed.connect(func() -> void: create_requested.emit())
 	more.add_child(duel)

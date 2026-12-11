@@ -13,8 +13,9 @@ const TICKS_PER_SECOND := 60
 ## refuse to play each other instead of desyncing.
 ## 8: the weapon table, prop slots by fighter count, fizzling shots, the placed-prop limit, the
 ## statuses' state, teams, the six-slot record and weighted crates (combat spec v0.4); team wins,
-## big stages (rooms v1).
-const SIM_VERSION := 8
+## big stages (rooms v1). 9: the ring, and a stock match one team can win (battle royale v1).
+## 10: health, a fighter knocked out where they stand at 0 (polish v1).
+const SIM_VERSION := 10
 
 ## Most fighters in one match: online rooms hold up to 15 players (one spare slot).
 const MAX_FIGHTERS := 16
@@ -1085,8 +1086,19 @@ static func _stun(f: Fighter, frames: int, weapon: int, rules: MatchRules) -> vo
 static func _check_blast_zone(state: GameState, index: int, rules: MatchRules) -> void:
 	var fighters := state.fighters
 	var f := fighters[index]
-	if not f.is_active() or rules.stage.blast_zone.contains(f.pos_x, f.pos_y):
+	if not f.is_active():
 		return
+	# With health, a fighter at 0 health is knocked out where they stand.
+	var spent := rules.health > 0 and f.josh >= rules.health
+	if not spent and rules.stage.blast_zone.contains(f.pos_x, f.pos_y):
+		# The ring (battle royale): outside it Josh rises, and at the most it can be (ko_josh) the
+		# fighter is rung out as if they had left the blast zone. A dodge is no protection.
+		if rules.ring_close_frames <= 0 or absi(f.pos_x) <= ring_half(rules, state.frame):
+			return
+		if state.frame % rules.ring_tick_frames == 0 and f.josh < rules.ko_josh():
+			f.josh += 1
+		if f.josh < rules.ko_josh():
+			return
 
 	# The KO goes to whoever hit this fighter last, if that was recent; a lone fall scores none,
 	# and so does a fall a teammate set up (whatever path set the credit).
@@ -1126,16 +1138,40 @@ static func _check_match_over(state: GameState, rules: MatchRules) -> void:
 
 	if state.fighters.size() < 2:
 		return
-	var alive := 0
-	var last := -1
+	# Over when everyone still in is on one side: one fighter, or fighters of one team. The winner
+	# is the first of them.
+	var first := -1
 	for i in state.fighters.size():
 		if state.fighters[i].action == A_ELIMINATED:
 			continue
-		alive += 1
-		last = i
-	if alive <= 1:
-		state.match_over = true
-		state.winner_index = last if alive == 1 else -1
+		if first < 0:
+			first = i
+		elif not allies(rules, first, i):
+			return
+	state.match_over = true
+	state.winner_index = first
+
+
+## The ring's half-width (Fix) on this frame, about x = 0: the whole level while it holds, then
+## closing at a steady speed to rules.ring_min_half. There it waits ring_end_hold_frames and then
+## closes to nothing over ring_end_close_frames (0: it stays), so that a match always ends. With no
+## ring (ring_close_frames 0) it is always the whole level. A pure function of the rules and the
+## frame, so the ring is no part of the state.
+static func ring_half(rules: MatchRules, frame: int) -> int:
+	var zone := rules.stage.blast_zone
+	var open := maxi(-zone.min_x, zone.max_x)
+	if rules.ring_close_frames <= 0 or frame <= rules.ring_hold_frames:
+		return open
+	var small := mini(open, rules.ring_min_half)
+	var into := frame - rules.ring_hold_frames
+	if into < rules.ring_close_frames:
+		return open - (open - small) * into / rules.ring_close_frames
+	into -= rules.ring_close_frames + rules.ring_end_hold_frames
+	if rules.ring_end_close_frames <= 0 or into <= 0:
+		return small
+	if into >= rules.ring_end_close_frames:
+		return 0
+	return small - small * into / rules.ring_end_close_frames
 
 
 ## Where the slot holding this weapon starts in state.weapon_stats, or -1.

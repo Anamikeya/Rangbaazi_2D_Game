@@ -68,6 +68,9 @@ var _mode: int = Mode.MENU
 var _rules: MatchRules = MatchRules.new()
 var _state: GameState
 var _p2_cpu := true
+## Practice is an offline battle royale: you and the CPUs (battle royale v1). Its cast, by fighter.
+var _royale := false
+var _royale_cast := PackedStringArray()
 var _cpu_level: int = SparringBot.Level.NORMAL
 var _guts := true
 var _inputs := PackedInt32Array([0, 0])
@@ -219,6 +222,11 @@ func _build_nodes() -> void:
 	_sound = SoundDirector.new()
 	_sound.name = "Sound"
 	add_child(_sound)
+	# Decode the weapons' pictures and load the sounds in the background from the start, so a match
+	# never stops for one (see ArtLibrary's warm-up).
+	_sound.warm_all()
+	ArtLibrary.warm_weapons()
+	ArtLibrary.warm_fighter(GameSettings.character)
 	# Every button in the game clicks when pressed (menus, the lobby, the panels).
 	get_tree().node_added.connect(func(node: Node) -> void:
 		var button := node as BaseButton
@@ -364,6 +372,7 @@ func _build_nodes() -> void:
 	_menu = MenuScreen.new()
 	menu_layer.add_child(_menu)
 	_menu.practice_requested.connect(_open_practice_picker)
+	_menu.royale_requested.connect(_open_royale_picker)
 	_menu.fighter_requested.connect(func() -> void: _circle.open(GameSettings.character))
 	_menu.create_requested.connect(func() -> void: _start_online(_new_room_code()))
 	_menu.host_requested.connect(_host_room)
@@ -374,8 +383,18 @@ func _build_nodes() -> void:
 
 ## The arena slider for practice, with the CPU skill chips (rooms v1, fix 28).
 func _open_practice_picker() -> void:
+	if _royale and _mode == Mode.PRACTICE:
+		_open_royale_picker() # "Change arena" from a battle royale's result or panel
+		return
 	_picker_for = "practice"
 	_arena_picker.open(GameSettings.arena, "Fight here", _cpu_level)
+
+
+## The same slider for an offline battle royale (battle royale v1, section 3), with the CPU skill
+## chips and the fighters and lives sliders.
+func _open_royale_picker() -> void:
+	_picker_for = "royale"
+	_arena_picker.open(GameSettings.arena, "Start the battle", _cpu_level, GameSettings.royale_fighters, GameSettings.royale_lives)
 
 
 func _host_room() -> void:
@@ -581,7 +600,7 @@ func _build_help() -> void:
 
 	column.add_child(UiTheme.heading("HOW TO PLAY"))
 	for line: String in [
-		"Knock everyone off the stage. The higher their %, the farther they fly.",
+		"Hit them until their health runs out, or knock them off the stage.",
 		"Crates drop weapons. Touch one to grab it; touch another to swap.",
 		"Dodge just as a hit lands to parry it and stun them.",
 	]:
@@ -752,7 +771,8 @@ func _fighting() -> bool:
 		return false
 	match _mode:
 		Mode.PRACTICE:
-			return _state != null and not _state.match_over
+			# Knocked out of a battle royale, you watch: no controls.
+			return _state != null and not _state.match_over and not (_royale and _state.fighters[0].action == Fighter.Action.ELIMINATED)
 		Mode.ONLINE:
 			return _phase_is("RUNNING") and _session.state != null and not (_session.state as GameState).match_over
 		Mode.ROOM:
@@ -791,7 +811,11 @@ func _start_practice() -> void:
 ## A new practice match with the current CPU and Guts settings.
 func _restart_practice() -> void:
 	_auto = false
-	_rules = MatchRules.new()
+	if _royale and _smoke == null:
+		_restart_royale()
+		return
+	_inputs = PackedInt32Array([0, 0])
+	_rules = MatchRules.new().with_health()
 	_rules.weapons = true
 	_rules.flurry = true
 	_rules.hazards = true
@@ -809,6 +833,34 @@ func _restart_practice() -> void:
 	_rules.guts = _guts
 	var match_seed: int = SceneSmoke.SEED if _smoke != null else _rng.randi()
 	_state = Simulation.create_initial_state(_rules, PLAYERS, match_seed)
+	_refresh()
+
+
+## A new offline battle royale (battle royale v1, section 3): you are fighter 0 and the CPUs get
+## fighters at random, no two alike while the cast lasts, on the big level of the arena picked.
+func _restart_royale() -> void:
+	var count := GameSettings.royale_fighters
+	var ids: Array = ArtLibrary.fighters().map(func(f: Dictionary) -> String: return str(f["id"]))
+	ids.erase(ArtLibrary.look(GameSettings.character))
+	var cast := PackedStringArray([GameSettings.character])
+	var pool := ids.duplicate()
+	while cast.size() < count:
+		if pool.is_empty():
+			pool = ids.duplicate()
+		cast.append(str(pool.pop_at(_rng.randi_range(0, pool.size() - 1))))
+	_royale_cast = cast
+	var signatures := PackedInt32Array()
+	for id in cast:
+		signatures.append(Weapons.signature_for(ArtLibrary.look(id)))
+	var stage := StageDefinition.by_id(GameSettings.arena, StageDefinition.SIZE_BIG)
+	if stage == null:
+		stage = StageDefinition.by_id("rooftops", StageDefinition.SIZE_BIG)
+	_rules = MatchRules.battle_royale(stage, GameSettings.royale_lives, signatures)
+	_rules.guts = _guts
+	_inputs = PackedInt32Array()
+	_inputs.resize(count)
+	_state = Simulation.create_initial_state(_rules, count, _rng.randi())
+	Standings.watch(null)
 	_refresh()
 
 
@@ -853,6 +905,12 @@ func _on_arena_chosen(id: String) -> void:
 		if _room_session != null:
 			_room_session.set_stage(id)
 		return
+	_royale = _picker_for == "royale"
+	if _royale:
+		var picked := _arena_picker.royale_values()
+		GameSettings.royale_fighters = clampi(int(picked[0]), GameSettings.ROYALE_FIGHTERS_MIN, GameSettings.ROYALE_FIGHTERS_MAX)
+		GameSettings.royale_lives = clampi(int(picked[1]), GameSettings.ROYALE_LIVES_MIN, GameSettings.ROYALE_LIVES_MAX)
+		_p2_cpu = true
 	GameSettings.arena = id
 	GameSettings.save()
 	_start_practice()
@@ -983,8 +1041,15 @@ func _practice_step() -> void:
 	if _state.match_over and _smoke == null:
 		return # the result stands still behind its panel (the view keeps the winner moving)
 	# Both fighters' buttons come from the same pre-advance state, the CPU's included.
-	for p in PLAYERS:
-		if p == 1 and _p2_cpu:
+	for p in _state.fighters.size():
+		if p >= 1 and _royale:
+			# A battle royale's CPUs think on alternate frames, half of them each frame, and hold their
+			# buttons in between: half the thinking, which is most of a 15-fighter frame on a phone.
+			if (p + _state.frame) % 2 == 0 or _state.frame < 2:
+				_inputs[p] = SparringBot.think(_state, _rules, p, _cpu_level)
+		elif p == 0 and _royale and _state.fighters[0].action == Fighter.Action.ELIMINATED:
+			_inputs[p] = 0 # knocked out: watching
+		elif p == 1 and _p2_cpu:
 			_inputs[p] = SparringBot.think(_state, _rules, p, _cpu_level)
 		elif p == 0 and _auto and _smoke == null:
 			_inputs[p] = _auto_buttons()
@@ -1128,7 +1193,7 @@ func _unhandled_input(event: InputEvent) -> void:
 	elif event.is_action_pressed(InputReader.RESTART):
 		_restart_practice()
 	elif event.is_action_pressed(InputReader.TOGGLE_CPU):
-		_p2_cpu = not _p2_cpu
+		_p2_cpu = not _p2_cpu or _royale # a battle royale's other fighters are always the CPU
 	elif event.is_action_pressed(InputReader.CPU_LEVEL):
 		_cpu_level = (_cpu_level + 1) % LEVEL_NAMES.size()
 	elif event.is_action_pressed(InputReader.TOGGLE_GUTS):
@@ -1541,7 +1606,7 @@ func _refresh() -> void:
 	_hud.visible = _mode != Mode.MENU
 	match _mode:
 		Mode.PRACTICE:
-			_arena.fighter_characters = PackedStringArray([GameSettings.character, _cpu_character])
+			_arena.fighter_characters = _royale_cast if _royale else PackedStringArray([GameSettings.character, _cpu_character])
 		Mode.ONLINE:
 			_arena.fighter_characters = PackedStringArray([GameSettings.character, "shahn"]) if _session == null or _session.local_slot != 1 \
 				else PackedStringArray(["shahn", GameSettings.character])
@@ -1549,7 +1614,8 @@ func _refresh() -> void:
 			_arena.fighter_characters = _room_session.fighter_characters if _room_session != null else PackedStringArray()
 		_:
 			_arena.fighter_characters = PackedStringArray()
-	_arena.room_mode = _mode == Mode.ROOM
+	# An offline battle royale is drawn like a room: the HUD strip, the whole level in view.
+	_arena.room_mode = _mode == Mode.ROOM or (_mode == Mode.PRACTICE and _royale)
 	_arena.shake_enabled = GameSettings.effects
 	_arena.show_hitboxes = GameSettings.show_hitboxes and SettingsScreen.developer_rows()
 	_arena.dynamic_camera = GameSettings.follow_camera
@@ -1590,6 +1656,7 @@ func _refresh() -> void:
 	elif _mode == Mode.ONLINE and _session != null:
 		mine = int(_session.local_slot)
 	var shown: GameState = _arena.state
+	Standings.watch(shown) # who is knocked out, in order (a battle royale's placings)
 	_touch.weapon = shown.fighters[mine].weapon if shown != null and mine >= 0 and mine < shown.fighters.size() else 0
 	_update_sound()
 	_refresh_result()
@@ -1604,7 +1671,7 @@ func _menu_rules() -> MatchRules:
 	if _menu_backdrop == null or _menu_backdrop_for != GameSettings.arena:
 		_menu_backdrop_for = GameSettings.arena
 		var stage := StageDefinition.by_id(GameSettings.arena) if _smoke == null else null
-		_menu_backdrop = MatchRules.new()
+		_menu_backdrop = MatchRules.new().with_health()
 		if stage != null:
 			_menu_backdrop.stage = stage
 	return _menu_backdrop
@@ -1801,7 +1868,16 @@ func _refresh_practice() -> void:
 	_arena.rules = _rules
 	var names := PackedStringArray()
 	var tags := PackedStringArray()
-	for i in PLAYERS:
+	if _royale:
+		# Everyone but you is the CPU, so only your tag says anything; the strip shows who is who.
+		for i in _state.fighters.size():
+			names.append(ArtLibrary.fighter_name(_royale_cast[i]) if i < _royale_cast.size() else "P%d" % (i + 1))
+			tags.append(("AUTO" if _auto else "YOU") if i == 0 else "")
+		_arena.you_index = 0
+		_arena.time_left_frames = 0
+	else:
+		_arena.you_index = -1 # the YOU tag says who you are
+	for i in (0 if _royale else PLAYERS):
 		var cpu := i == 1 and _p2_cpu
 		var you := i == 0 and _p2_cpu # with two people at one keyboard, nobody is "you"
 		# The fighter's own name on its box; the tag over its head says which is you.
@@ -1927,7 +2003,25 @@ func _begin_smoke() -> void:
 	_start_practice()
 
 
+var _warmed_cast := PackedStringArray()
+
+
+## Keeps the background loading going: the pictures of every fighter in the match are named as soon
+## as the cast is known, and a few finished ones a frame are handed over.
+func _warm_up() -> void:
+	if _arena == null or _sound == null:
+		return
+	if _arena.fighter_characters != _warmed_cast:
+		_warmed_cast = _arena.fighter_characters.duplicate()
+		for id in _warmed_cast:
+			ArtLibrary.warm_fighter(id)
+	var idle := _mode == Mode.MENU
+	ArtLibrary.pump(idle)
+	_sound.pump(idle)
+
+
 func _process(_delta: float) -> void:
+	_warm_up()
 	_measure_frame()
 	if _smoke != null and not _smoke_done and _smoke_tail >= 0:
 		_smoke_tail_tick()
@@ -1956,7 +2050,7 @@ func _measure_frame() -> void:
 
 
 func _finish_smoke() -> void:
-	var reference_rules := MatchRules.new()
+	var reference_rules := MatchRules.new().with_health()
 	reference_rules.weapons = true
 	reference_rules.flurry = true
 	reference_rules.hazards = true

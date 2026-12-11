@@ -204,6 +204,15 @@ var _shake := 0.0 # pixels, fading
 # Effects (sparks, dust, KO bursts, pop-up words): presentation only, made by watching the state.
 # Each: {kind, x, y (metres), age, life, who (art id), text, color, size}.
 var _fx: Array = []
+# Health shown (polish v1): per fighter, the Josh the health bar's pale "just lost" part reaches
+# down to, and how many frames it holds there before draining to the real health.
+var _hp_lag := {}
+var _hp_hold := {}
+# Per fighter, the frame its latest hit landed (the white flash), and the pose it was last drawn in
+# ([clip, frame, facing]) for its knocked-out ghost.
+var _hit_at := {}
+var _poses := {}
+var _flash := 0.0 # a heavy hit's whole-screen flash, fading
 # Per fighter, what the last frame showed: [josh, grounded, falls, active, x, y, action, weapon, kos].
 var _seen: Array = []
 var _seen_frame := -2
@@ -366,6 +375,7 @@ func _draw() -> void:
 		draw_rect(Rect2(Vector2.ZERO, size), sky_top)
 		_draw_layers(arena, false)
 		_draw_beyond_art(arena, sky, sky_top, size)
+	_draw_platform_supports(arena)
 	for i in rules.stage.platforms.size():
 		var platform: FxRect = rules.stage.platforms[i]
 		if not arena.is_empty() and _draw_platform_art(arena, i, platform):
@@ -393,6 +403,9 @@ func _draw() -> void:
 		_draw_blasts()
 		_draw_sprays()
 		_draw_fx(font)
+		if _flash > 0.02 and shake_enabled:
+			draw_rect(Rect2(Vector2.ZERO, size), Color(1.0, 0.97, 0.9, 0.16 * _flash))
+		_flash *= 0.72
 		# Hitboxes after every body, so a fighter drawn later doesn't hide the hit landing on it.
 		for f in state.fighters:
 			if not f.is_active() or not show_hitboxes:
@@ -402,6 +415,7 @@ func _draw() -> void:
 				draw_rect(_screen_rect(hitbox), HITBOX_COLOR)
 		if not arena.is_empty():
 			_draw_layers(arena, true)
+		_draw_ring(font, size)
 		_draw_tags(font, size)
 		_draw_bubbles(font)
 		_draw_offscreen_markers(size)
@@ -714,8 +728,8 @@ func _draw_player_box(font: Font, box: Rect2, k: float, i: int, f: Fighter, kill
 	var low_line := box.position.y + 92.0 * k
 
 	var out := f.action == Fighter.Action.ELIMINATED
-	var josh := "OUT" if out else "%d%%" % f.josh
-	var josh_color := DIM if out else Color.WHITE.lerp(DANGER, clampf(f.josh / DANGER_JOSH, 0.0, 1.0))
+	var josh := "OUT" if out else vital_text(f)
+	var josh_color := DIM if out else vital_color(f)
 	var josh_size := _hud_font(46, k)
 	var josh_width := font.get_string_size(josh, HORIZONTAL_ALIGNMENT_LEFT, -1, josh_size).x
 	draw_string(font, Vector2(right - josh_width, top_line + 4.0 * k), josh, HORIZONTAL_ALIGNMENT_LEFT, -1, josh_size, josh_color)
@@ -776,6 +790,10 @@ func _draw_player_box(font: Font, box: Rect2, k: float, i: int, f: Fighter, kill
 		var guts_size := _hud_font(20, k)
 		var guts_width := font.get_string_size(guts, HORIZONTAL_ALIGNMENT_LEFT, -1, guts_size).x
 		draw_string(font, Vector2(right - guts_width, low_line), guts, HORIZONTAL_ALIGNMENT_LEFT, -1, guts_size, guts_color)
+	# The health bar along the box's foot.
+	if rules.health > 0:
+		var hbar := Rect2(box.position.x + 14.0 * k, box.end.y - 13.0 * k, box.size.x - 28.0 * k, 7.0 * k)
+		_draw_health_bar(hbar, i, f, 1.0 if not out else 0.4)
 
 
 ## A small gold "AUTO" pill with its top-left at `at`: the CPU is playing your fighter.
@@ -1516,6 +1534,55 @@ func _screen_rect(r: FxRect) -> Rect2:
 ## plate, then a chip per member) in team order, the first half of the groups left of the clock; in a
 ## free-for-all a chip per fighter in fighter order, the first half left of the clock. Your chip is
 ## wider and carries your Josh, KOs and weapon. The result is the result panel's (ResultScreen).
+const RING_COLOR := Color("b55cff")
+const RING_WARN_FRAMES := 300 # the edges pulse and a countdown shows for the last 5 s before it closes
+const RING_NEWS_FRAMES := 150 # "The ring is closing!" stays up this long
+
+
+## What the ring's banner says on this frame, for the fighter `you` (-1: watching): "" for nothing.
+## Static, so tests can check it.
+static func ring_banner(match_state: GameState, match_rules: MatchRules, you: int) -> String:
+	if match_rules.ring_close_frames <= 0 or match_state.match_over:
+		return ""
+	var frame := match_state.frame
+	if you >= 0 and you < match_state.fighters.size():
+		var me := match_state.fighters[you]
+		if me.is_active() and absi(me.pos_x) > Simulation.ring_half(match_rules, frame):
+			return "Get inside the ring!"
+	var to_close := match_rules.ring_hold_frames - frame
+	if to_close > 0 and to_close <= RING_WARN_FRAMES:
+		return "The ring closes in %d" % ceili(to_close / 60.0)
+	if to_close <= 0 and to_close > -RING_NEWS_FRAMES:
+		return "The ring is closing!"
+	return ""
+
+
+## The ring (battle royale v1): the level outside it is tinted and a bright edge marks each side;
+## the edges pulse in the last seconds before it starts to close. Then its banner.
+func _draw_ring(font: Font, size: Vector2) -> void:
+	if rules.ring_close_frames <= 0:
+		return
+	var frame := state.frame
+	var half := Simulation.ring_half(rules, frame)
+	var left := _screen_point(-half, 0).x
+	var right := _screen_point(half, 0).x
+	var to_close := rules.ring_hold_frames - frame
+	var pulse := 0.5 + 0.5 * sin(frame * 0.3) if to_close > 0 and to_close <= RING_WARN_FRAMES else 1.0
+	var tint := Color(RING_COLOR, 0.3)
+	if left > 0.0:
+		draw_rect(Rect2(0.0, 0.0, left, size.y), tint)
+	if right < size.x:
+		draw_rect(Rect2(right, 0.0, size.x - right, size.y), tint)
+	var edge := Color(RING_COLOR.lightened(0.3), 0.35 + 0.6 * pulse)
+	draw_line(Vector2(left, 0.0), Vector2(left, size.y), edge, 6.0)
+	draw_line(Vector2(right, 0.0), Vector2(right, size.y), edge, 6.0)
+	var banner := ring_banner(state, rules, you_index)
+	if banner != "":
+		var outside := banner.begins_with("Get")
+		var flash := 0.65 + 0.35 * absf(sin(frame * 0.2)) if outside else 1.0
+		_text(font, banner, size.x / 2.0, _bar_bottom + 74.0, 50 if touch_text else 44, Color(DANGER if outside else Color.WHITE, flash))
+
+
 func _draw_room_hud(font: Font, size: Vector2) -> void:
 	var n := state.fighters.size()
 	var teams := PackedInt32Array()
@@ -1525,8 +1592,12 @@ func _draw_room_hud(font: Font, size: Vector2) -> void:
 		kos.append(state.fighters[i].kos)
 	var layout := hud_strip(size.x, hud_right_inset, teams, you_index, kos)
 
+	var royale := Standings.is_royale(rules)
 	var secs := ceili(time_left_frames / 60.0)
 	var clock := "%d:%02d" % [secs / 60, secs % 60]
+	if royale:
+		secs = 99 # no clock in a battle royale: the plate counts who is still in
+		clock = "%d left" % Standings.still_in(state)
 	# A dark plate behind the clock, so it reads on any sky; it throbs in the last ten seconds.
 	var throb := 1.0 + (0.08 * absf(sin(time_left_frames * 0.105)) if secs <= 10 and not state.match_over else 0.0)
 	var plate: Rect2 = layout["clock"]
@@ -1534,7 +1605,7 @@ func _draw_room_hud(font: Font, size: Vector2) -> void:
 	var clock_x := plate.get_center().x
 	draw_set_transform(Vector2(0.0, strip_drop(state.frame, 0.0)))
 	draw_style_box(_box_style(-1), plate)
-	_text(font, clock, plate.get_center().x, plate.position.y + 49.0, int(50 * throb), Color.WHITE if secs > 30 else DANGER, false)
+	_text(font, clock, plate.get_center().x, plate.position.y + (45.0 if royale else 49.0), 36 if royale else int(50 * throb), Color.WHITE if secs > 30 else DANGER, false)
 
 	var leader := _leading_team()
 	for item: Dictionary in layout["items"]:
@@ -1801,7 +1872,7 @@ func _draw_strip_chip(font: Font, r: Rect2, i: int) -> void:
 	var narrow := not mine and r.size.x < NARROW_CHIP
 	_draw_head(i, Rect2(r.position.x + 12.0, r.position.y + 3.0, HEAD_PX + 6.0, HEAD_PX - (6.0 if narrow else 0.0)), a)
 	var danger := clampf(f.josh / DANGER_JOSH, 0.0, 1.0)
-	var josh_color := Color.WHITE.lerp(DANGER, danger)
+	var josh_color := vital_color(f)
 	var ko := str(f.kos)
 	var ko_size := 18 if narrow else 22
 	var ko_w := font.get_string_size(ko, HORIZONTAL_ALIGNMENT_LEFT, -1, ko_size).x
@@ -1811,8 +1882,11 @@ func _draw_strip_chip(font: Font, r: Rect2, i: int) -> void:
 	# The Josh bar along the bottom: its length and colour (short of the KOs on a narrow chip).
 	var bar_end := r.end.x - 8.0 - ((ko_w + 8.0) if narrow and show_ko else 0.0)
 	var bar := Rect2(r.position.x + 12.0, r.end.y - 9.0, bar_end - r.position.x - 12.0, 4.0)
-	draw_rect(bar, Color(1, 1, 1, 0.15 * a))
-	draw_rect(Rect2(bar.position, Vector2(bar.size.x * maxf(0.04, danger), bar.size.y)), Color(josh_color, a))
+	if rules.health > 0:
+		_draw_health_bar(Rect2(bar.position.x, bar.position.y - 2.0, bar.size.x, 6.0), i, f, a)
+	else:
+		draw_rect(bar, Color(1, 1, 1, 0.15 * a))
+		draw_rect(Rect2(bar.position, Vector2(bar.size.x * maxf(0.04, danger), bar.size.y)), Color(josh_color, a))
 	# The KOs in a small dark badge: at the top-right corner of a wide chip, at the foot of a narrow
 	# one, and on yours at the top right, clear of your head, Josh and weapon.
 	var ko_at := Vector2(r.end.x - 7.0 - ko_w, r.position.y + 23.0)
@@ -1824,7 +1898,7 @@ func _draw_strip_chip(font: Font, r: Rect2, i: int) -> void:
 		draw_string(font, ko_at, ko, HORIZONTAL_ALIGNMENT_LEFT, -1, ko_size, Color(GOLD, a) if f.kos > 0 else Color(1, 1, 1, 0.85 * a))
 	if mine:
 		var x := r.position.x + 64.0
-		var josh := "%d%%" % f.josh if f.is_active() else "OUT"
+		var josh := vital_text(f) if f.is_active() else "OUT"
 		draw_string(font, Vector2(x, r.position.y + 27.0), josh, HORIZONTAL_ALIGNMENT_LEFT, -1, 26, josh_color if f.is_active() else DIM)
 		if f.weapon != Weapons.NONE and f.is_active():
 			var tex := ArtLibrary.weapon_texture(f.weapon)
@@ -1841,6 +1915,15 @@ func _draw_strip_chip(font: Font, r: Rect2, i: int) -> void:
 			_auto_badge(font, Vector2(r.position.x + 6.0, r.position.y - 12.0), 16)
 	if i < tags.size() and tags[i] == "CPU":
 		_text(font, "CPU", r.get_center().x, r.position.y + 14.0, 15, Color(1, 1, 1, 0.9))
+	# A battle royale: the lives left, as pips along the chip's foot; a cross once they are out.
+	if Standings.is_royale(rules):
+		if f.action == Fighter.Action.ELIMINATED:
+			var m := r.grow(-10.0)
+			draw_line(m.position, m.end, Color(DANGER, 0.9), 4.0)
+			draw_line(Vector2(m.end.x, m.position.y), Vector2(m.position.x, m.end.y), Color(DANGER, 0.9), 4.0)
+		else:
+			for s in mini(f.stocks, 5):
+				draw_circle(Vector2(r.position.x + 17.0 + s * 9.0, r.end.y - 15.0), 3.5, Color(GOLD, a))
 
 
 ## A chip's box: the dark fill, rounded; yours edged 3 px in white.
@@ -1919,15 +2002,16 @@ func _is_you(i: int) -> bool:
 ## and Josh for all.
 func tag_text(i: int) -> String:
 	var f := state.fighters[i]
+	var v := vital_text(f)
 	if _is_you(i):
-		return "YOU %d%%" % f.josh
+		return "YOU %s" % v
 	var who := names[i] if i < names.size() else "P%d" % (i + 1)
 	if state.fighters.size() > 6:
 		var mine := you_index
 		if mine >= 0 and rules.has_teams() and Simulation.allies(rules, mine, i):
-			return "%s %d%%" % [short_tag_name(who), f.josh]
-		return "%d%%" % f.josh
-	return "%s %d%%" % [who, f.josh]
+			return "%s %s" % [short_tag_name(who), v]
+		return v
+	return "%s %s" % [who, v]
 
 
 ## A teammate's name in a crowded tag: whole up to TAG_NAME_MAX letters (every display name in the
@@ -2018,8 +2102,12 @@ func _draw_tags(font: Font, size: Vector2) -> void:
 		if lead != "":
 			draw_string(font, Vector2(x, baseline), lead, HORIZONTAL_ALIGNMENT_LEFT, -1, font_size, GOLD if lead != "CPU " else Color(0.75, 0.85, 1.0))
 			x += font.get_string_size(lead, HORIZONTAL_ALIGNMENT_LEFT, -1, font_size).x
-		var josh_color := Color.WHITE.lerp(DANGER, clampf(state.fighters[i].josh / DANGER_JOSH, 0.0, 1.0))
+		var josh_color := vital_color(state.fighters[i])
 		draw_string(font, Vector2(x, baseline), texts[k], HORIZONTAL_ALIGNMENT_LEFT, -1, font_size, josh_color)
+		# With health, a slim health bar hangs under the pill.
+		if rules.health > 0:
+			var hb := Rect2(r.position.x + 6.0, r.end.y + 2.0, r.size.x - 12.0, 6.0 if mine else 5.0)
+			_draw_health_bar(hb, i, state.fighters[i], 1.0)
 		_tag_tops[i] = r.position.y
 	_tags.clear()
 
@@ -2134,11 +2222,31 @@ func _draw_fighter_art(font: Font, painter: FighterPainter, f: Fighter, i: int, 
 	painter.observe(f, frame)
 	var picked := painter.pick(f, frame, result, rules)
 	var alpha := (0.45 if Simulation.is_intangible(f, t) else 1.0) * seen
-	# A hit flashes the fighter red for as long as it freezes them.
-	var tint := Color(1.0, 0.5, 0.5) if f.hit_stop > 0 and f.frozen_by_hit else Color.WHITE
+	# A hit flashes the fighter white for its first frames, squashed by the blow, then red for as long
+	# as it freezes them.
+	var stretch := Vector2.ONE
+	var tint := Color.WHITE
+	if f.hit_stop > 0 and f.frozen_by_hit:
+		var since := state.frame - int(_hit_at.get(i, -100))
+		if since <= HIT_FLASH_FRAMES:
+			tint = Color(2.4, 2.4, 2.4)
+			stretch = Vector2(1.12, 0.9)
+		else:
+			tint = Color(1.0, 0.5, 0.5)
 	if tint == Color.WHITE and f.slow_frames > 0:
 		tint = SLOWED_TINT # slowed (soaked, chilled, stuck): a blue tint
-	painter.draw(self, feet, px, f.facing, picked[0], picked[1], alpha, tint)
+	# Launched hard: fading copies trail behind along the flight.
+	if f.action == Fighter.Action.HITSTUN and f.hit_stop == 0 and seen >= 1.0:
+		var vel := Vector2(Fx.to_float(f.vel_x), -Fx.to_float(f.vel_y)) * _ppm
+		var speed := vel.length() / _ppm
+		if speed > TRAIL_SPEED:
+			var c2 := c.lightened(0.5)
+			for g in range(TRAIL_COPIES, 0, -1):
+				var back := feet - vel * (TRAIL_GAP * g)
+				var ghost := 0.32 * (1.0 - float(g) / (TRAIL_COPIES + 1)) * minf(1.0, (speed - TRAIL_SPEED) * 4.0)
+				painter.draw(self, back, px, f.facing, picked[0], picked[1], ghost, Color(c2.r * 1.6, c2.g * 1.6, c2.b * 1.6))
+	painter.draw(self, feet, px, f.facing, picked[0], picked[1], alpha, tint, stretch)
+	_poses[i] = [picked[0], picked[1], f.facing]
 
 	var label_y := feet.y - 185.0 * px
 	if f.guts_timer > 0:
@@ -2439,6 +2547,23 @@ func _watch_fx() -> void:
 				_add_fx("hit", x, y + 0.95, 14, _character(by) if by >= 0 and by != i else who, 1.0 + minf(hurt, 25.0) / 18.0)
 				if hurt >= 8:
 					_shake = maxf(_shake, minf(12.0, hurt * 0.6))
+				# A real blow (not a poison tick or the ring): the white flash, and sparks flying the
+				# way it sends them.
+				if f.hit_count != int(s[9]):
+					_hit_at[i] = state.frame
+					var side := signf(Fx.to_float(f.vel_x))
+					if side == 0.0 and by >= 0 and by < n:
+						side = signf(x - Fx.to_float(state.fighters[by].pos_x))
+					if side == 0.0:
+						side = 1.0
+					var spark_c := _color_of(by).lightened(0.55) if by >= 0 and by != i else Color("fff3c4")
+					_fx.append({"kind": "impact", "x": x - side * 0.3, "y": y + 0.95, "age": 0, "life": 13, "dir": side,
+						"size": 0.8 + minf(hurt, 30.0) / 22.0, "color": spark_c, "seed": state.frame * 31 + i * 7})
+					if hurt >= HEAVY_HIT:
+						_flash = 1.0
+				# The damage rising off them, and the health bar's pale part holding.
+				_hp_hold[i] = HP_HOLD_FRAMES
+				_add_damage(i, x, y, hurt)
 			# A sweet spot shouts its name over the fighter it landed on.
 			if f.hit_count != int(s[9]) and f.last_hit_sweet and WeaponInfo.shout(f.last_hit_weapon) != "":
 				_fx.append({"kind": "word", "x": x, "y": y + 2.6, "age": 0, "life": 60, "text": WeaponInfo.shout(f.last_hit_weapon), "color": Color("ff5a4f"), "size": 1.5})
@@ -2454,6 +2579,13 @@ func _watch_fx() -> void:
 		if f.falls > int(s[2]):
 			_fx.append({"kind": "ko", "x": float(s[4]), "y": float(s[5]) + 0.9, "age": 0, "life": 46, "color": c, "size": 1.0})
 			_shake = maxf(_shake, 16.0)
+			# Knocked out where they stood (health gone, or the ring): their body flashes and
+			# floats up into the sky, thinning into wisps.
+			if _died_in_place(float(s[4]), float(s[5])) and _poses.has(i):
+				var pose: Array = _poses[i]
+				_fx.append({"kind": "soul", "i": i, "x": float(s[4]), "y": float(s[5]), "age": 0, "life": SOUL_FRAMES, "color": c,
+					"clip": pose[0], "frame": pose[1], "facing": pose[2], "size": 1.0})
+				_flash = maxf(_flash, 0.8)
 			var killer := -1
 			for j in n:
 				if j != i and state.fighters[j].kos > int(_seen[j][8]):
@@ -2461,6 +2593,7 @@ func _watch_fx() -> void:
 			_feed.append({"killer": killer, "victim": i, "age": 0})
 			if _feed.size() > 4:
 				_feed.pop_front()
+	_ease_health(n)
 	for i in n:
 		var f := state.fighters[i]
 		var s: Array = _seen[i]
@@ -2511,7 +2644,7 @@ func _add_spawn(i: int, x: float, y: float, age: int) -> void:
 
 func _add_fx(kind: String, x: float, y: float, life: int, who: String, fx_size: float) -> void:
 	_fx.append({"kind": kind, "x": x, "y": y, "age": 0, "life": life, "who": who, "size": fx_size})
-	if _fx.size() > 48:
+	if _fx.size() > 64:
 		_fx.pop_front()
 
 
@@ -2566,6 +2699,12 @@ func _draw_fx(font: Font) -> void:
 				draw_circle(at, reach * (1.0 - 0.5 * t), Color(1.0, 0.95, 0.8, 0.75 * (1.0 - t)))
 				draw_circle(at, reach, Color(c, fade), false, maxf(4.0, _ppm * 0.12), true)
 				_draw_burst(at, reach * 1.15, 10, Color(c, fade), maxf(3.0, _ppm * 0.08))
+			"impact":
+				_draw_impact(fx, at, t)
+			"dmg":
+				_draw_damage(font, fx, at, t)
+			"soul":
+				_draw_soul(fx, at, t)
 			"spawn":
 				# A white flash in the fighter's colour, then a ring racing out and fading: 0.3 s.
 				var c: Color = fx["color"]
@@ -2824,3 +2963,334 @@ func _draw_start_banner(font: Font, size: Vector2) -> void:
 func _banner(font: Font, text: String, size: Vector2, baseline_y: float, font_size: int, color: Color, fade := 1.0) -> void:
 	draw_rect(Rect2(0.0, baseline_y - font_size * 0.95, size.x, font_size * 1.3), Color(0.05, 0.045, 0.07, 0.5 * fade))
 	_text(font, text, size.x / 2, baseline_y, font_size, color)
+
+
+# ---- health (polish v1) ----
+
+const HEALTH_FULL := Color("5ee07a")
+const HEALTH_MID := Color("ffd23f")
+const HP_HOLD_FRAMES := 28     # the health bar's pale part waits this long after a hit, then drains
+const HP_DRAIN := 1.4          # health a frame
+
+
+## What a fighter's number says: its health with health on, else its Josh % (GDD B2).
+func vital_text(f: Fighter) -> String:
+	return str(health_left(f)) if rules.health > 0 else "%d%%" % f.josh
+
+
+## Health left, 0 to rules.health.
+func health_left(f: Fighter) -> int:
+	return clampi(rules.health - f.josh, 0, rules.health)
+
+
+## Its colour: with health green when full, gold at half, red near none; else white turning red as
+## Josh climbs.
+func vital_color(f: Fighter) -> Color:
+	if rules.health > 0:
+		return health_color(float(health_left(f)) / rules.health)
+	return Color.WHITE.lerp(DANGER, clampf(f.josh / DANGER_JOSH, 0.0, 1.0))
+
+
+static func health_color(part: float) -> Color:
+	if part > 0.5:
+		return HEALTH_MID.lerp(HEALTH_FULL, (part - 0.5) / 0.5)
+	return DANGER.lerp(HEALTH_MID, clampf((part - 0.15) / 0.35, 0.0, 1.0))
+
+
+## A health bar in r: a dark track, the pale part just lost (holding after a hit, then draining),
+## the health left in its colour with a light top edge, a dark rim; it pulses when nearly gone.
+func _draw_health_bar(r: Rect2, i: int, f: Fighter, alpha: float) -> void:
+	var total := float(rules.health)
+	var left := float(health_left(f)) / total
+	var was := clampf((total - float(_hp_lag.get(i, f.josh))) / total, 0.0, 1.0)
+	draw_rect(r.grow(1.5), Color(0, 0, 0, 0.75 * alpha))
+	draw_rect(r, Color(0.16, 0.13, 0.18, 0.95 * alpha))
+	if was > left:
+		draw_rect(Rect2(r.position.x + r.size.x * left, r.position.y, r.size.x * (was - left), r.size.y), Color(1.0, 0.93, 0.8, 0.9 * alpha))
+	if left > 0.0:
+		var c := health_color(left)
+		if left <= 0.25:
+			c = c.lerp(Color.WHITE, 0.35 * (0.5 + 0.5 * sin(_draws * 0.35)))
+		var fill := Rect2(r.position, Vector2(r.size.x * left, r.size.y))
+		draw_rect(fill, Color(c, alpha))
+		draw_rect(Rect2(fill.position, Vector2(fill.size.x, maxf(1.0, fill.size.y * 0.35))), Color(1, 1, 1, 0.3 * alpha))
+
+
+## One match frame of the health bars' pale part: it holds after a hit, then drains to the real
+## health; healing or a new life snaps it there. The lag is a Josh, trailing below the real one.
+func _ease_health(n: int) -> void:
+	for i in n:
+		var josh := float(state.fighters[i].josh)
+		var lag := float(_hp_lag.get(i, josh))
+		var hold := int(_hp_hold.get(i, 0))
+		if josh <= lag or not state.fighters[i].is_active():
+			lag = josh
+		elif hold > 0:
+			_hp_hold[i] = hold - 1
+		else:
+			lag = minf(josh, lag + HP_DRAIN)
+		_hp_lag[i] = lag
+
+
+# ---- strikes and knock-outs (polish v1) ----
+
+const HIT_FLASH_FRAMES := 2    # a hit's white flash, before the red of the freeze
+const HEAVY_HIT := 18          # damage from which a hit also flashes the screen
+const TRAIL_SPEED := 0.32      # metres a frame: launched faster than this leaves fading copies
+const TRAIL_COPIES := 3
+const TRAIL_GAP := 1.6         # frames of flight between copies
+const DAMAGE_FRAMES := 46
+const DAMAGE_JOIN_FRAMES := 24
+const SOUL_FRAMES := 84        # a knocked-out fighter's flash and rise
+const SOUL_FLASH := 0.12       # the part of it they flash, still standing
+const SOUL_RISE := 7.0         # metres they float up
+const SOUL_WISPS := 18
+
+
+## The damage rising off fighter i: a hit within DAMAGE_JOIN_FRAMES of the last adds to its number,
+## so a combo counts up ("-7", "-15", "-26") instead of stacking numbers.
+func _add_damage(i: int, x: float, y: float, hurt: int) -> void:
+	for fx: Dictionary in _fx:
+		if str(fx["kind"]) == "dmg" and int(fx["i"]) == i and int(fx["age"]) < DAMAGE_JOIN_FRAMES:
+			fx["amount"] = int(fx["amount"]) + hurt
+			fx["age"] = 0
+			fx["x"] = x
+			fx["y"] = y + 2.2
+			return
+	var jitter := 0.35 if (state.frame / 7) % 2 == 0 else -0.35
+	_fx.append({"kind": "dmg", "i": i, "x": x + jitter, "y": y + 2.2, "age": 0, "life": DAMAGE_FRAMES, "amount": hurt, "size": 1.0})
+
+
+## Whether a knock-out at (x, y) metres was where the fighter stood, not off an edge: a metre or
+## more inside the blast zone.
+func _died_in_place(x: float, y: float) -> bool:
+	var zone := rules.stage.blast_zone
+	return x > Fx.to_float(zone.min_x) + 1.0 and x < Fx.to_float(zone.max_x) - 1.0 and y > Fx.to_float(zone.min_y) + 1.0 and y < Fx.to_float(zone.max_y) - 1.0
+
+
+## A hit's impact: a bright core, a ring, and sparks thrown the way the blow sends the fighter
+## (a few backwards), in the attacker's colour, gone in a fifth of a second.
+func _draw_impact(fx: Dictionary, at: Vector2, t: float) -> void:
+	var dir := float(fx["dir"])
+	var c: Color = fx["color"]
+	var m := _ppm * float(fx["size"])
+	if t < 0.3:
+		draw_circle(at, m * 0.42 * (1.0 - t), Color(1, 1, 1, 0.95 * (1.0 - t / 0.3)))
+	draw_circle(at, m * (0.25 + 1.1 * t), Color(c, 0.8 * (1.0 - t)), false, maxf(2.0, m * 0.08 * (1.0 - t)), true)
+	var seed := int(fx["seed"])
+	for k in 10:
+		var r1 := _rand01(seed, k)
+		var r2 := _rand01(seed + 13, k)
+		var back := k >= 8
+		var a := (r1 - 0.5) * 2.2 + (PI if dir < 0.0 else 0.0)
+		if back:
+			a += PI
+		var v := Vector2(cos(a), sin(a) * 0.8 - 0.15)
+		var reach := m * (0.3 + (0.7 if back else 1.5) * (0.6 + 0.4 * r2) * ease_out(t))
+		var length := m * (0.3 if back else 0.55) * (1.0 - t)
+		var w := maxf(1.5, m * 0.07 * (1.0 - t))
+		draw_line(at + v * reach, at + v * (reach + length), Color(c.lerp(Color.WHITE, 0.4), 1.0 - t), w, true)
+
+
+## The damage rising off a fighter, popping in big and settling, coloured by how hard it was.
+func _draw_damage(font: Font, fx: Dictionary, at: Vector2, t: float) -> void:
+	var amount := int(fx["amount"])
+	var age := int(fx["age"])
+	var c := Color.WHITE if amount < 10 else (GOLD if amount < 22 else DANGER.lightened(0.1))
+	var pop := 1.0 + 0.6 * maxf(0.0, 1.0 - age / 6.0)
+	var font_size := int((38.0 + minf(amount, 45.0) * 0.8) * pop * (1.25 if _touch_text() else 1.0))
+	var fade := 1.0 - clampf((t - 0.6) / 0.4, 0.0, 1.0)
+	var text := ("-%d" % amount) if rules.health > 0 else ("+%d%%" % amount)
+	_text(font, text, at.x, at.y - ease_out(t) * _ppm * 1.1, font_size, Color(c, fade))
+
+
+## A fighter knocked out where they stood: a white flash where they are, then their body floats up
+## into the sky, thinning, glowing and fading, in a column of light, shedding wisps.
+func _draw_soul(fx: Dictionary, at: Vector2, t: float) -> void:
+	var i := int(fx["i"])
+	var c: Color = fx["color"]
+	var up := clampf((t - SOUL_FLASH) / (1.0 - SOUL_FLASH), 0.0, 1.0)
+	var rise := up * up * SOUL_RISE * _ppm
+	var feet := at - Vector2(0.0, rise)
+	# The light column, from where they stood up past the top of the screen.
+	var glow := (1.0 - up) * minf(1.0, t / SOUL_FLASH)
+	if glow > 0.01:
+		var half := _ppm * (0.55 + 0.35 * up)
+		var pale := c.lerp(Color.WHITE, 0.6)
+		draw_polygon(PackedVector2Array([Vector2(at.x - half, at.y), Vector2(at.x + half, at.y), Vector2(at.x + half * 0.4, -50.0), Vector2(at.x - half * 0.4, -50.0)]),
+			PackedColorArray([Color(pale, 0.34 * glow), Color(pale, 0.34 * glow), Color(pale, 0.0), Color(pale, 0.0)]))
+	# A ring on the ground where they fell.
+	if t < 0.45:
+		var ring := t / 0.45
+		draw_set_transform(at, 0.0, Vector2(1.0, 0.3))
+		draw_circle(Vector2.ZERO, _ppm * (0.4 + 1.6 * ring), Color(c.lightened(0.3), 0.8 * (1.0 - ring)), false, maxf(3.0, _ppm * 0.1), true)
+		draw_set_transform_matrix(Transform2D.IDENTITY)
+	# The body.
+	var painter := _painter(i) if i < fighter_characters.size() else null
+	if painter != null:
+		var px := _ppm / ART_PX_PER_M
+		var tint := Color(2.6, 2.6, 2.6) if t < SOUL_FLASH else Color.WHITE.lerp(Color(1.35, 1.45, 1.7), minf(1.0, up * 2.0))
+		var stretch := Vector2(1.1, 0.92) if t < SOUL_FLASH else Vector2(1.0 - 0.5 * up, 1.0 + 0.45 * up)
+		var sway := Vector2(sin(up * 9.0) * 0.12 * _ppm * up, 0.0)
+		painter.draw(self, feet + sway, px, int(fx["facing"]), str(fx["clip"]), int(fx["frame"]), 1.0 - up * up * up, tint, stretch)
+	# Wisps peeling off and drifting up faster than the body.
+	var seed := i * 97 + 11
+	for k in SOUL_WISPS:
+		var start := _rand01(seed, k) * 0.5
+		var w := (up - start) / (1.0 - start)
+		if w <= 0.0 or w >= 1.0:
+			continue
+		var ox := (_rand01(seed + 3, k) - 0.5) * 1.3 * _ppm
+		var oy := _rand01(seed + 5, k) * 1.8 * _ppm
+		var lift := w * (2.5 + 3.5 * _rand01(seed + 7, k)) * _ppm
+		var drift := sin(w * 6.0 + k) * 0.25 * _ppm
+		var p := at + Vector2(ox + drift, -oy - lift - rise * 0.6)
+		var r := _ppm * (0.05 + 0.1 * _rand01(seed + 9, k)) * (1.0 - w * 0.6)
+		draw_circle(p, r * 2.2, Color(c.lerp(Color.WHITE, 0.5), 0.18 * (1.0 - w)))
+		draw_circle(p, r, Color(1, 1, 1, 0.85 * (1.0 - w)))
+
+
+## A steady pseudo-random number in [0, 1) for (seed, k): the same every frame, so effects don't flicker.
+static func _rand01(seed: int, k: int) -> float:
+	var v := sin(float(seed) * 12.9898 + float(k) * 78.233) * 43758.5453
+	return v - floorf(v)
+
+
+static func ease_out(t: float) -> float:
+	return 1.0 - (1.0 - t) * (1.0 - t)
+
+
+# ---- platform supports (polish v1) ----
+
+const POST_W := 0.26           # metres
+const POST_INSET := 0.5        # from each end of a platform
+const POST_REACH := 7.0        # a support with further to go than this fades out...
+const POST_FADE := 3.0         # ...over its last this many metres
+const BRACE := 0.9             # the knee braces: this far down the post, and in along the platform
+const PLATFORM_SHADOW := 0.45  # metres of soft shadow under a platform
+
+static var _piece_colours := {}
+
+
+## The colour of platform `index`'s art, for its supports: the average of its middle tile (worked
+## out once per arena piece), or the plain platform colour.
+func _support_colour(arena: Dictionary, index: int) -> Color:
+	var kinds: Array = arena.get("platforms", [])
+	if index >= kinds.size():
+		return PLATFORM_COLOR
+	var key := "%s/%s" % [rules.stage.id, kinds[index]]
+	if _piece_colours.has(key):
+		return _piece_colours[key]
+	var colour := PLATFORM_COLOR
+	var piece: Dictionary = arena.get("pieces", {}).get(kinds[index], {})
+	var tex: Texture2D = ArtLibrary.arena_texture(rules.stage.id, str(piece.get("middle", ""))) if not piece.is_empty() else null
+	if tex == null:
+		return colour # not decoded yet: try again next frame
+	var img := tex.get_image()
+	if img != null and not img.is_empty():
+		if img.is_compressed():
+			img.decompress()
+		img.resize(8, 8, Image.INTERPOLATE_BILINEAR)
+		var r := 0.0
+		var g := 0.0
+		var b := 0.0
+		var weight := 0.0
+		for y in 8:
+			for x in 8:
+				var p := img.get_pixel(x, y)
+				r += p.r * p.a
+				g += p.g * p.a
+				b += p.b * p.a
+				weight += p.a
+		if weight > 0.5:
+			colour = Color(r / weight, g / weight, b / weight)
+	_piece_colours[key] = colour
+	return colour
+
+
+## Under every raised platform, before the platforms are drawn: a soft shadow on the scenery, and
+## posts in the platform's own colours down to whatever is under them (the next platform, or the
+## ground), with knee braces, so the platforms stand in the level instead of floating over it. A
+## post with a long way down fades out into the scenery.
+func _draw_platform_supports(arena: Dictionary) -> void:
+	var platforms := rules.stage.platforms
+	for i in platforms.size():
+		var p: FxRect = platforms[i]
+		var top := Fx.to_float(p.max_y)
+		if top < 0.3:
+			continue # the floor
+		var r := _screen_rect(p)
+		var base := _support_colour(arena, i) if not arena.is_empty() else PLATFORM_COLOR
+		var body := base.darkened(0.3)
+		var rim := base.darkened(0.65)
+		var light := base.lightened(0.18)
+		var under := r.position.y + maxf(r.size.y, 0.3 * _ppm)
+		var sh := PLATFORM_SHADOW * _ppm
+		draw_polygon(PackedVector2Array([Vector2(r.position.x + 4.0, under), Vector2(r.end.x - 4.0, under), Vector2(r.end.x - 4.0 - sh * 0.5, under + sh), Vector2(r.position.x + 4.0 + sh * 0.5, under + sh)]),
+			PackedColorArray([Color(0, 0, 0, 0.26), Color(0, 0, 0, 0.26), Color(0, 0, 0, 0.0), Color(0, 0, 0, 0.0)]))
+		var left := Fx.to_float(p.min_x)
+		var width := Fx.to_float(p.max_x - p.min_x)
+		var xs: Array[float] = []
+		if width < 2.2:
+			xs.append(left + width / 2.0)
+		else:
+			xs.append(left + POST_INSET)
+			xs.append(left + width - POST_INSET)
+			if width > 9.0:
+				xs.append(left + width / 2.0)
+		var hw := POST_W * _ppm / 2.0
+		for x in xs:
+			var below := surface_under(rules.stage, x, Fx.to_float(p.min_y), i)
+			var drop := top - below
+			var faded := drop > POST_REACH
+			var reach := POST_REACH if faded else drop
+			var sx := _origin.x + x * _ppm
+			var y0 := r.position.y + 2.0
+			var y1 := _origin.y - (top - reach) * _ppm
+			var yf := _origin.y - (top - reach + POST_FADE) * _ppm
+			_post(Rect2(sx - hw, y0, hw * 2.0, y1 - y0), yf, faded, body, rim, light)
+			# A knee brace from the post up to the platform's underside, towards its middle.
+			if xs.size() > 1 and reach > BRACE * 1.5 and absf(x - (left + width / 2.0)) > 0.5:
+				var inward := 1.0 if x < left + width / 2.0 else -1.0
+				var from := Vector2(sx, under + BRACE * _ppm * 0.9)
+				var to := Vector2(sx + inward * BRACE * _ppm, under - 1.0)
+				draw_line(from, to, rim, maxf(3.0, POST_W * _ppm * 0.62), true)
+				draw_line(from, to, body, maxf(2.0, POST_W * _ppm * 0.42), true)
+			# A small shadow where the post meets what it stands on.
+			if not faded:
+				draw_set_transform(Vector2(sx, y1), 0.0, Vector2(1.0, 0.3))
+				draw_circle(Vector2.ZERO, hw * 2.2, Color(0, 0, 0, 0.22))
+				draw_set_transform_matrix(Transform2D.IDENTITY)
+
+
+## One post down to rect's end: dark rim, body, a lit left edge; when `faded`, from fade_y down it
+## fades out.
+func _post(rect: Rect2, fade_y: float, faded: bool, body: Color, rim: Color, light: Color) -> void:
+	if rect.size.y <= 1.0:
+		return
+	if not faded:
+		draw_rect(rect.grow_individual(1.5, 0.0, 1.5, 0.0), rim)
+		draw_rect(rect, body)
+		draw_rect(Rect2(rect.position, Vector2(rect.size.x * 0.28, rect.size.y)), light)
+		return
+	var solid := Rect2(rect.position, Vector2(rect.size.x, maxf(0.0, fade_y - rect.position.y)))
+	if solid.size.y > 1.0:
+		_post(solid, 0.0, false, body, rim, light)
+	var a := Vector2(rect.position.x - 1.5, fade_y)
+	var b := Vector2(rect.end.x + 1.5, rect.end.y)
+	draw_polygon(PackedVector2Array([a, Vector2(b.x, a.y), b, Vector2(a.x, b.y)]),
+		PackedColorArray([body, body, Color(body, 0.0), Color(body, 0.0)]))
+
+
+## The top (metres) of the highest thing under x below height y: another platform spanning x, or
+## the ground (0). `skip` is the platform asking.
+static func surface_under(stage: StageDefinition, x: float, y: float, skip: int) -> float:
+	var best := 0.0
+	for j in stage.platforms.size():
+		if j == skip:
+			continue
+		var o: FxRect = stage.platforms[j]
+		var top := Fx.to_float(o.max_y)
+		if top < y - 0.05 and top > best and x >= Fx.to_float(o.min_x) and x <= Fx.to_float(o.max_x):
+			best = top
+	return best

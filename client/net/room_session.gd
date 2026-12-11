@@ -19,8 +19,9 @@ const PROP_BYTES := 17
 ## The arena protocol version sent as v= (ArenaLimits.ProtocolVersion): 2 added weapons, 3 the last hit and main weapon,
 ## 4 five more weapons and each prop's timer, 5 the layout for all 100 weapons (combat spec v0.4,
 ## section 3.4): statuses on a fighter, and a prop's 16-bit timer, owner, supply and wear; and
-## teams in lobby and start, where in a team match the STATE winner is the winning team's MVP.
-const PROTOCOL_VERSION := 5
+## teams in lobby and start, where in a team match the STATE winner is the winning team's MVP. 6 health:
+## the same messages, but the server knocks a fighter out at 0 health.
+const PROTOCOL_VERSION := 6
 # A fighter's status bits (byte 31 of a fighter in STATE).
 const STATUS_SLOWED := 1
 const STATUS_ROOTED := 2
@@ -62,7 +63,14 @@ const REFUSALS := {
 	"taken": "That room code is already in use.",
 	"no_room": "No room with that code. Check it with the host.",
 }
-const REFUSAL_CLOSE_CODES := {4000: "old_client", 4001: "full", 4002: "busy", 4004: "taken", 4005: "no_room"}
+## A server older than this game (no "protocol" in its lobby, or a lower one), or STATE frames this
+## game can't read: the session ends with code "old_server" instead of drawing frames it misreads.
+const OLD_SERVER := "The game server hasn't been updated for this version yet. Try again in a little while."
+## Unreadable STATE frames in a row before the session gives up (one second of them).
+const BAD_FRAMES_LIMIT := 60
+## A STATE main-weapon byte (low 7 bits) for an all-rounder (ArenaBinary.AllRounder, Nicknames.ALL_ROUNDER).
+const MAIN_ALL_ROUNDER := 127
+const REFUSAL_CLOSE_CODES :={4000: "old_client", 4001: "full", 4002: "busy", 4004: "taken", 4005: "no_room"}
 ## Ticks to wait for a closing socket to finish, so its close code can be read.
 const CLOSING_TICKS := 2 * 60
 
@@ -125,6 +133,8 @@ var _connect_tick := 0
 var _buffer: Array[PackedByteArray] = []
 var _playing_back := false
 var _last_sent := -1
+# STATE frames in a row that frame_ok turned down.
+var _bad_frames := 0
 # Auto play (autopilot_buttons): where our fighter was at the last frame seen, and its air jump.
 var _auto_x := 0
 var _auto_y := 0
@@ -373,6 +383,11 @@ func _on_text(text: String) -> void:
 		return
 	match str(msg.get("type", "")):
 		"lobby":
+			# The server's arena protocol (sent since 5). An older server would send STATE frames in
+			# its own layout, which this game would misread, so it ends here with a clear message.
+			if int(msg.get("protocol", 0)) < PROTOCOL_VERSION:
+				_end(OLD_SERVER, "old_server")
+				return
 			room = str(msg.get("room", room))
 			my_id = int(msg.get("you", my_id))
 			host_id = int(msg.get("host", -1))
@@ -440,6 +455,7 @@ func _begin_match(msg: Dictionary) -> void:
 	_buffer.clear()
 	_playing_back = false
 	_last_sent = -1
+	_bad_frames = 0
 	phase = Phase.PLAYING
 
 
@@ -490,16 +506,23 @@ func _apply(p: PackedByteArray) -> void:
 		status_bits.resize(p[11])
 	if decode_state(p, state, main_weapons, status_bits):
 		frames_left = p.decode_u32(5)
+		_bad_frames = 0
+	else:
+		# Dropped, so the state never holds values the view can't draw; a server that keeps sending
+		# frames this game can't read is a different version.
+		_bad_frames += 1
+		if _bad_frames >= BAD_FRAMES_LIMIT:
+			_end(OLD_SERVER, "old_server")
 
 
 ## Decodes a STATE frame into a state with as many fighters as the frame, filling `mains` (each
 ## fighter's main-weapon code) and `statuses` (each fighter's status bits). False for a frame that
-## is too short. A status bit sets that status's frames to 1: the frame says that it is on, not for
-## how long.
+## isn't one this game can read (frame_ok), and then `into` is left as it was. A status bit sets
+## that status's frames to 1: the frame says that it is on, not for how long.
 static func decode_state(p: PackedByteArray, into: GameState, mains: PackedInt32Array, statuses: PackedInt32Array) -> bool:
-	var n := p[11]
-	if n != into.fighters.size() or p.size() < HEADER_BYTES + FIGHTER_BYTES * n:
+	if p.size() < HEADER_BYTES or not frame_ok(p, into.fighters.size(), into.props.size()):
 		return false
+	var n := p[11]
 	into.frame = p.decode_u32(1)
 	into.match_over = (p[9] & 1) != 0
 	into.winner_index = p.decode_s8(10)
@@ -564,6 +587,47 @@ static func decode_state(p: PackedByteArray, into: GameState, mains: PackedInt32
 		prop.ignore_fighter = p[at + 16] # a shot's wear; 0 on a box
 		at += PROP_BYTES
 	return true
+
+
+## Whether a STATE frame is one this game can draw: `fighters` fighters, exactly as long as its
+## layout says (12 + 34 a fighter + 1 + 17 a prop, at most `prop_slots` props), with every action,
+## move, weapon and prop kind one this game knows. A frame from another protocol version, or a
+## damaged one, fails, instead of filling the state with values that break the view.
+static func frame_ok(p: PackedByteArray, fighters: int, prop_slots: int) -> bool:
+	if p.size() < HEADER_BYTES or p[11] != fighters:
+		return false
+	var at := HEADER_BYTES + FIGHTER_BYTES * fighters
+	if p.size() <= at:
+		return false
+	var count := p[at]
+	if count > prop_slots or p.size() != at + 1 + PROP_BYTES * count:
+		return false
+	var winner := p.decode_s8(10)
+	if winner < -1 or winner >= fighters:
+		return false
+	for i in fighters:
+		var o := HEADER_BYTES + FIGHTER_BYTES * i
+		var action := p[o + 9]
+		var move := p[o + 10]
+		if action >= Fighter.Action.size() or not _move_known(move) \
+				or (action == Fighter.Action.ATTACK and move == MoveData.Id.NONE):
+			return false
+		if p[o + 26] >= WeaponTable.COUNT or (p[o + 28] & 127) >= WeaponTable.COUNT \
+				or p[o + 32] >= WeaponTable.COUNT or p[o + 33] >= WeaponTable.COUNT:
+			return false
+		var main := p[o + 30] & 127
+		if main >= WeaponTable.COUNT and main != MAIN_ALL_ROUNDER:
+			return false
+	at += 1
+	for i in count:
+		if p[at] > Weapons.PROP_SHOT or p[at + 1] >= WeaponTable.COUNT or p[at + 2] > WeaponTable.FLIGHT_DECOY:
+			return false
+		at += PROP_BYTES
+	return true
+
+
+static func _move_known(move: int) -> bool:
+	return move <= MoveData.Id.GROUND_SLAM or move == MoveData.Id.WEAPON_THROW or Weapons.row_of_move(move) != 0
 
 
 ## The relay's refusal code from a close ("" when the close isn't a refusal): the reason when it is

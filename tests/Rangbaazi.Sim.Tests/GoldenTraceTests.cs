@@ -32,7 +32,8 @@ public class GoldenTraceTests
     /// </summary>
     private sealed record Scenario(string Name, int Players, ulong Seed, int Frames, bool Guts, CpuLevel[]? Bots, ulong InputSeed, int TimeLimit = 0,
         bool Weapons = false, WeaponId[]? Signatures = null, bool ArmNewer = false, int ArmEvery = 0, int HoldLight = 0, int[]? Teams = null,
-        int Stocks = 3, WeaponId[][]? ArmLists = null, int PressEvery = 30, StageSize Size = StageSize.Normal);
+        int Stocks = 3, WeaponId[][]? ArmLists = null, int PressEvery = 30, StageSize Size = StageSize.Normal, int RingHold = 0, int RingClose = 0,
+        int RingEndHold = 0, int RingEndClose = 0);
 
     /// <summary>The all-weapons traces give each weapon 90 frames: they grow as crates hold more.</summary>
     private static readonly int AllWeaponsFrames = 90 * Weapons.CrateList.Length;
@@ -81,7 +82,7 @@ public class GoldenTraceTests
             Weapons: true, Signatures: SomeSignatures, ArmEvery: 90, Stocks: 99),
         // Fifteen fighters under room rules, all firing: the placed limit of a big room (2), a full
         // prop table, shots that replace a bullet or their firer's own placed prop, and shots that fizzle.
-        new("big_room_props_15p", 15, 59, 1800, true, null, 61, TimeLimit: 1800, Weapons: true, ArmEvery: 30, HoldLight: 15,
+        new("big_room_props_15p", 15, 62, 1800, true, null, 61, TimeLimit: 1800, Weapons: true, ArmEvery: 30, HoldLight: 15,
             ArmLists: BigRoomLists, PressEvery: 6),
         new("all_weapons_room_6p", 6, 47, AllWeaponsFrames + 60, true,
             new[] { CpuLevel.Hard, CpuLevel.Hard, CpuLevel.Normal, CpuLevel.Normal, CpuLevel.Easy, CpuLevel.Hard }, 0, TimeLimit: AllWeaponsFrames,
@@ -95,11 +96,32 @@ public class GoldenTraceTests
             new[] { CpuLevel.Hard, CpuLevel.Normal, CpuLevel.Hard, CpuLevel.Easy, CpuLevel.Normal, CpuLevel.Hard, CpuLevel.Hard, CpuLevel.Normal,
                 CpuLevel.Easy, CpuLevel.Hard, CpuLevel.Normal, CpuLevel.Hard, CpuLevel.Normal, CpuLevel.Hard, CpuLevel.Easy }, 0, TimeLimit: 2400,
             Weapons: true, Signatures: SomeSignatures, Teams: new[] { 1, 1, 1, 1, 2, 2, 2, 2, 3, 3, 3, 3, 4, 4, 4 }, Size: StageSize.Big),
+        // Battle royale v1: a stock match on the big level with a ring (RingClose > 0 plays under
+        // MatchRules.BattleRoyale with a short ring). Four teams of two CPUs, two lives each.
+        new("royale_bots_teams_8p", 8, 71, 3600, true,
+            new[] { CpuLevel.Hard, CpuLevel.Normal, CpuLevel.Hard, CpuLevel.Easy, CpuLevel.Normal, CpuLevel.Hard, CpuLevel.Hard, CpuLevel.Normal }, 0,
+            Weapons: true, Signatures: SomeSignatures, Teams: new[] { 1, 1, 2, 2, 3, 3, 4, 4 }, Stocks: 2, RingHold: 300, RingClose: 1500,
+            RingEndHold: 300, RingEndClose: 600),
+        // Six mashing fighters with one life: they stray outside the ring and it rings them out; the
+        // ring closes to nothing by frame 1320, which ends the match.
+        new("royale_random_6p", 6, 73, 3300, true, null, 79, Weapons: true, Stocks: 1, RingHold: 120, RingClose: 600, RingEndHold: 120, RingEndClose: 480),
     };
 
     /// <summary>The rules a scenario plays under; room scenarios copy <see cref="MatchRules.Room"/> with a short clock.</summary>
     private static MatchRules RulesFor(Scenario s)
     {
+        if (s.RingClose > 0)
+        {
+            MatchRules royale = MatchRules.BattleRoyale(Stages.ById(Stages.Rooftops.Id, StageSize.Big)!, s.Stocks, s.Signatures, s.Teams);
+            return new MatchRules
+            {
+                Stage = royale.Stage, Guts = s.Guts, Stocks = royale.Stocks, RagePercent = royale.RagePercent, RespawnShield = royale.RespawnShield,
+                Health = royale.Health, GutsJosh = royale.GutsJosh, RageJosh = royale.RageJosh,
+                Weapons = true, Flurry = true, Hazards = true, Signatures = s.Signatures, Teams = s.Teams,
+                RingHoldFrames = s.RingHold, RingCloseFrames = s.RingClose, RingMinHalf = royale.RingMinHalf, RingTickFrames = royale.RingTickFrames,
+                RingEndHoldFrames = s.RingEndHold, RingEndCloseFrames = s.RingEndClose,
+            };
+        }
         if (s.TimeLimit <= 0)
             return new MatchRules { Stage = Stages.Graybox, Guts = s.Guts, Weapons = s.Weapons, Flurry = s.Weapons, Signatures = s.Signatures, Teams = s.Teams, Stocks = s.Stocks };
         MatchRules room = MatchRules.Room(Stages.Rooftops, 1);
@@ -110,6 +132,9 @@ public class GoldenTraceTests
             TimeLimitFrames = s.TimeLimit,
             RagePercent = room.RagePercent,
             RespawnShield = room.RespawnShield,
+            Health = room.Health,
+            GutsJosh = room.GutsJosh,
+            RageJosh = room.RageJosh,
             Weapons = s.Weapons,
             Flurry = s.Weapons,
             Hazards = true,
@@ -145,6 +170,7 @@ public class GoldenTraceTests
         json.Append($"  \"guts\": {(s.Guts ? "true" : "false")},\n");
         json.Append($"  \"stage\": \"{rules.Stage.Id}\",\n");
         if (rules.Stage.Size == StageSize.Big) json.Append("  \"stage_size\": \"big\",\n"); // only here, so the other traces keep their bytes
+        if (rules.RingCloseFrames > 0) json.Append($"  \"ring\": [{rules.RingHoldFrames}, {rules.RingCloseFrames}, {rules.RingEndHoldFrames}, {rules.RingEndCloseFrames}],\n"); // only here, as above
         json.Append($"  \"time_limit_frames\": {rules.TimeLimitFrames},\n");
         json.Append($"  \"stocks\": {rules.Stocks},\n");
         json.Append($"  \"weapons\": {(rules.Weapons ? "true" : "false")},\n");
@@ -298,6 +324,9 @@ public class GoldenTraceTests
             if (!ok) failures.Add($"{s.Name}: {what}");
         }
         if (s.TimeLimit <= 0 && s.Stocks > 3) Need(!c.MatchOverEarly, "ended before its last frame");
+        // A ring that closes to nothing ends the match, whatever the fighters do.
+        if (s.RingEndClose > 0 && s.Frames > s.RingHold + s.RingClose + s.RingEndHold + s.RingEndClose + 1900)
+            Need(c.MatchOverEarly, "the closed ring didn't end the match");
         if (s.Name == "all_weapons_random_4p")
         {
             Need(unplayed == "", $"rows never played: {unplayed}");

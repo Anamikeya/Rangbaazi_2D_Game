@@ -9,6 +9,8 @@ extends SceneTree
 ##   --size=WxH    the window, e.g. --size=2400x1080 (default 1600x900)
 ##   --touch       lay the arena out for the touch controls (the floor on the line above the thumbs;
 ##                 the controls themselves are main.gd's and aren't drawn)
+##   --doom        at frame 200 leave fighter 1 with 3 health, so the next hit knocks them out where
+##                 they stand (the knock-out pictures then show them floating away)
 ##   --lift        hold fighter 1 19 m up for two seconds from frame 600, so the camera pulls back
 ## More than 4 fighters, --teams or --big draw the match as a room does: the HUD strip, the clock,
 ## pill tags, the whole level, with the room's insets for Chat and the menu. Rooms are timed (40 s
@@ -38,6 +40,7 @@ var _over_shot := -1
 var _cast: Array = []
 var _room := false
 var _lift := false
+var _doom := false
 var _started_usec := 0
 var _result: ResultScreen
 
@@ -60,6 +63,8 @@ func _init() -> void:
 			touch = true
 		elif a == "--lift":
 			_lift = true
+		elif a == "--doom":
+			_doom = true
 		elif a.begins_with("--size="):
 			var wh := a.trim_prefix("--size=").split("x")
 			window = Vector2i(int(wh[0]), int(wh[1]))
@@ -97,7 +102,7 @@ func _init() -> void:
 		_rules = MatchRules.room(stage, 10, sigs, team_list)
 		_rules.time_limit_frames = ROOM_SECONDS * Simulation.TICKS_PER_SECOND
 	else:
-		_rules = MatchRules.new()
+		_rules = MatchRules.new().with_health()
 		_rules.weapons = true
 		_rules.hazards = true
 		_rules.flurry = true
@@ -134,6 +139,9 @@ func _step() -> void:
 	for i in _cast.size():
 		inputs.append(SparringBot.think(_state, _rules, i, SparringBot.Level.HARD))
 	Simulation.advance(_state, _rules, inputs)
+	if _doom and _frame == 200 and _state.fighters.size() > 1 and _rules.health > 0:
+		# Only this tool does this, to show a knock-out in place: the game never sets health by hand.
+		_state.fighters[1].josh = _rules.health - 3
 	if _lift and _frame >= LIFT_FROM and _frame < LIFT_FROM + LIFT_FRAMES and _state.fighters.size() > 1:
 		# Only this tool does this, to show the pull-back: the game never moves a fighter by hand.
 		var f := _state.fighters[1]
@@ -147,7 +155,7 @@ func _step() -> void:
 	for f in _state.fighters:
 		falls += f.falls
 	if falls > _falls and _ko_shot < 0:
-		_ko_shot = _frame + 12
+		_ko_shot = _frame + 4
 	_falls = falls
 	if _state.match_over and _over_shot < 0:
 		_over_shot = _frame + 70
@@ -161,6 +169,10 @@ func _step() -> void:
 		_save("lift")
 	if _frame == _ko_shot:
 		_save("ko")
+	if _ko_shot >= 0 and _frame == _ko_shot + 34:
+		_save("ko_rise")
+	if _ko_shot >= 0 and _frame == _ko_shot + 58:
+		_save("ko_gone")
 	if _frame == _over_shot or _frame == LAST:
 		_save("over")
 		var ms := (Time.get_ticks_usec() - _started_usec) / 1000.0 / maxf(1.0, _frame)

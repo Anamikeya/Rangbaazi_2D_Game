@@ -40,6 +40,14 @@ const ROOM_MINUTES_MIN := 10
 const ROOM_MINUTES_MAX := 15
 static var room_teams := 0
 static var room_minutes := 10
+## Battle royale (docs/design/battle-royale-v1.md): how many fighters an offline one has (you and
+## the CPUs) and the lives each gets, there and as the host's default in a room.
+const ROYALE_FIGHTERS_MIN := 4
+const ROYALE_FIGHTERS_MAX := 15
+const ROYALE_LIVES_MIN := 1
+const ROYALE_LIVES_MAX := 5
+static var royale_fighters := 8
+static var royale_lives := 3
 
 static var _loaded := false
 
@@ -72,6 +80,8 @@ static func load_settings() -> void:
 	touch_alpha = _one_of(float(cfg.get_value("touch", "alpha", 1.0)), TOUCH_ALPHAS)
 	room_teams = room_teams_choice(int(cfg.get_value("room", "teams", 0)))
 	room_minutes = room_minutes_choice(int(cfg.get_value("room", "minutes", ROOM_MINUTES_MIN)))
+	royale_fighters = clampi(int(cfg.get_value("royale", "fighters", 8)), ROYALE_FIGHTERS_MIN, ROYALE_FIGHTERS_MAX)
+	royale_lives = clampi(int(cfg.get_value("royale", "lives", 3)), ROYALE_LIVES_MIN, ROYALE_LIVES_MAX)
 
 
 ## A saved team choice if it is one of the mode chips' (0, 2, 3, 4), else free-for-all.
@@ -122,6 +132,8 @@ static func save() -> void:
 	cfg.set_value("touch", "alpha", touch_alpha)
 	cfg.set_value("room", "teams", room_teams)
 	cfg.set_value("room", "minutes", room_minutes)
+	cfg.set_value("royale", "fighters", royale_fighters)
+	cfg.set_value("royale", "lives", royale_lives)
 	cfg.save(PATH)
 
 

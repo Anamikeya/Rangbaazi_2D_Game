@@ -255,11 +255,14 @@ func _draw_title(font: Font, y: float, teams: bool) -> float:
 		color = GOLD if w == you or not practice else Color.WHITE
 		if practice and you >= 0 and w != you:
 			color = Color("ff8a80")
+		# A battle royale you didn't win says where you came.
+		if Standings.is_royale(rules) and you >= 0 and w != you and not Simulation.allies(rules, w, you):
+			title = "YOU PLACED %s OF %d" % [Standings.ordinal(Standings.royale_place(state, you)).to_upper(), state.fighters.size()]
 	_centred(font, title, cx, y, 68, color)
 	y += 52.0
 	if not practice:
 		y = _draw_tiebreak(font, y, cx)
-	var draw_line_text := draw_line_for(state, names) if w < 0 and not practice else ""
+	var draw_line_text := draw_line_for(state, names) if w < 0 and not practice and not Standings.is_royale(rules) else ""
 	if draw_line_text != "":
 		var fit := font.get_string_size(draw_line_text, HORIZONTAL_ALIGNMENT_LEFT, -1, 34).x
 		var line_size := 34 if fit <= _panel.size.x - 60.0 else maxi(20, int(34 * (_panel.size.x - 60.0) / fit))
@@ -282,8 +285,8 @@ func _draw_tiebreak(font: Font, y: float, cx: float) -> float:
 ## "on fewer falls (11 v 12)" when the winner (a team, or in a free-for-all a fighter) is level on KOs
 ## with the next best and won on fewer falls, so the result says why (final round); else "".
 static func tiebreak_line(match_state: GameState, match_rules: MatchRules) -> String:
-	if match_state == null or match_state.winner_index < 0:
-		return ""
+	if match_state == null or match_state.winner_index < 0 or Standings.is_royale(match_rules):
+		return "" # a battle royale is won by being the last in, never on falls
 	if match_rules != null and match_rules.has_teams():
 		var ranked := Standings.teams_ranked(match_state, match_rules)
 		if ranked.size() >= 2 and int(ranked[0]["kos"]) == int(ranked[1]["kos"]) and int(ranked[0]["falls"]) < int(ranked[1]["falls"]):
@@ -323,7 +326,8 @@ static func draw_line_for(match_state: GameState, fighter_names: PackedStringArr
 ## Everyone ranked: place, face, name, KOs and falls, the winner on top, your row lit; two columns
 ## past 8 fighters.
 func _draw_ranked(font: Font, top: float) -> void:
-	var order := Standings.fighters_ranked(state)
+	var order := Standings.fighters_ranked(state, rules)
+	var royale := Standings.is_royale(rules) # every place is its own: 1st to last
 	var n := order.size()
 	var cols := 2 if n > 8 else 1
 	var per_col := ceili(float(n) / cols)
@@ -339,7 +343,7 @@ func _draw_ranked(font: Font, top: float) -> void:
 	for k in n:
 		var i: int = order[k]
 		# Fighters level on KOs and falls share a place.
-		if k == 0 or state.fighters[i].kos != state.fighters[order[k - 1]].kos or state.fighters[i].falls != state.fighters[order[k - 1]].falls:
+		if royale or k == 0 or state.fighters[i].kos != state.fighters[order[k - 1]].kos or state.fighters[i].falls != state.fighters[order[k - 1]].falls:
 			place = k + 1
 		var col := k / per_col
 		var r := Rect2(x0 + col * (col_w + col_gap), top + (k % per_col) * row_h, col_w, row_h - 6.0)

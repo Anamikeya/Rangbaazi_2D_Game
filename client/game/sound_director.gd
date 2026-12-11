@@ -113,8 +113,54 @@ func _one_shot(path: String, volume_db: float, pitch: float) -> void:
 
 func _stream(path: String) -> AudioStream:
 	if not _streams.has(path):
-		_streams[path] = load(path) if ResourceLoader.exists(path) else null
+		# One the warm-up asked for is taken from it (waiting for it if it is still loading).
+		if _requested.has(path):
+			_requested.erase(path)
+			_streams[path] = ResourceLoader.load_threaded_get(path) as AudioStream
+		else:
+			_streams[path] = load(path) if ResourceLoader.exists(path) else null
 	return _streams[path]
+
+
+# --- Warm-up: loading sounds ahead of time, so the first shot of a weapon doesn't stop the match. ---
+# Loading one sound takes 10 to 60 ms on a phone. warm_all() names every effect, footstep and jingle
+# when the game starts; they load on worker threads, a few at a time, and pump() collects them. On a
+# build without threads (the web) pump() loads one a frame instead, only while `idle`.
+
+const WARM_FOLDERS: Array[String] = ["res://audio/sfx", "res://audio/foley", "res://audio/cheer"]
+const WARM_AT_ONCE := 4
+
+var _to_warm: Array[String] = []
+var _requested: Dictionary = {} # path -> true: loading on a worker thread
+
+
+func warm_all() -> void:
+	for folder in WARM_FOLDERS:
+		for file in DirAccess.get_files_at(folder):
+			# An exported build lists "<name>.wav.import"; the editor lists both.
+			var path := "%s/%s" % [folder, file.trim_suffix(".import")]
+			if path.ends_with(".wav") and not _streams.has(path) and not _to_warm.has(path):
+				_to_warm.append(path)
+
+
+## Every frame, from the scene.
+func pump(idle: bool) -> void:
+	if not ArtLibrary.threaded():
+		if idle and not _to_warm.is_empty():
+			_stream(_to_warm.pop_back())
+		return
+	for path: String in _requested.keys():
+		if ResourceLoader.load_threaded_get_status(path) != ResourceLoader.THREAD_LOAD_IN_PROGRESS:
+			_stream(path)
+	while _requested.size() < WARM_AT_ONCE and not _to_warm.is_empty():
+		var path: String = _to_warm.pop_back()
+		if not _streams.has(path) and ResourceLoader.load_threaded_request(path) == OK:
+			_requested[path] = true
+
+
+## How many sounds are still to load.
+func warming() -> int:
+	return _to_warm.size() + _requested.size()
 
 
 ## Plays what changed since the last frame. characters: each fighter's art id; you: the local

@@ -11,6 +11,8 @@ signal chosen(stage_id: String)
 signal cancelled
 ## A CPU skill chip was tapped (only shown when opened for practice): SparringBot.Level.
 signal skill_picked(level: int)
+signal fighters_picked(count: int)
+signal lives_picked(lives: int)
 
 const CARD := Vector2(720, 405)
 const GAP := 60.0
@@ -34,6 +36,8 @@ var _owner: Label
 var _count: Label
 var _pick: Button
 var _skill_row: ChoiceRow
+var _fighters_box: VBoxContainer
+var _lives_box: VBoxContainer
 var _syncing := false
 var _confirm_text := "Fight here"
 
@@ -106,6 +110,12 @@ func _ready() -> void:
 	_skill_row.visible = false
 	skill_center.add_child(_skill_row)
 
+	# Battle royale only: how many fighters and how many lives, a slider each, in the top corners.
+	_fighters_box = _royale_slider(Control.PRESET_TOP_LEFT, 40.0, GameSettings.ROYALE_FIGHTERS_MIN, GameSettings.ROYALE_FIGHTERS_MAX,
+		func(v: int) -> void: fighters_picked.emit(v))
+	_lives_box = _royale_slider(Control.PRESET_TOP_RIGHT, -40.0 - ROYALE_BOX.x, GameSettings.ROYALE_LIVES_MIN, GameSettings.ROYALE_LIVES_MAX,
+		func(v: int) -> void: lives_picked.emit(v))
+
 	var bottom := HBoxContainer.new()
 	bottom.set_anchors_and_offsets_preset(Control.PRESET_BOTTOM_WIDE)
 	bottom.offset_top = -138
@@ -128,10 +138,62 @@ func _ready() -> void:
 	bottom.add_child(right)
 
 
+const ROYALE_BOX := Vector2(440, 130)
+
+
+## A labelled slider in a top corner; its label is set by _royale_labels().
+func _royale_slider(corner: int, left: float, from: int, to: int, picked: Callable) -> VBoxContainer:
+	var box := VBoxContainer.new()
+	box.set_anchors_and_offsets_preset(corner)
+	box.offset_left = left
+	box.offset_right = left + ROYALE_BOX.x
+	box.offset_top = 24
+	box.offset_bottom = 24 + ROYALE_BOX.y
+	box.visible = false
+	add_child(box)
+	var label := Label.new()
+	label.add_theme_font_size_override("font_size", 34)
+	label.add_theme_color_override("font_color", UiTheme.TEXT)
+	box.add_child(label)
+	var slider := HSlider.new()
+	slider.min_value = from
+	slider.max_value = to
+	slider.step = 1
+	slider.custom_minimum_size = Vector2(ROYALE_BOX.x, 76)
+	slider.focus_mode = Control.FOCUS_NONE
+	slider.value_changed.connect(func(v: float) -> void:
+		_royale_labels()
+		if not _syncing:
+			picked.call(int(v)))
+	box.add_child(slider)
+	return box
+
+
+func _royale_labels() -> void:
+	var fighters := int((_fighters_box.get_child(1) as HSlider).value)
+	(_fighters_box.get_child(0) as Label).text = "Fighters: %d (you and %d CPUs)" % [fighters, fighters - 1]
+	var lives := int((_lives_box.get_child(1) as HSlider).value)
+	(_lives_box.get_child(0) as Label).text = "Lives each: %d" % lives
+
+
+## The battle royale sliders' values: [fighters, lives].
+func royale_values() -> Array:
+	return [int((_fighters_box.get_child(1) as HSlider).value), int((_lives_box.get_child(1) as HSlider).value)]
+
+
 ## Opens on this arena; confirm_text labels the pick button ("Fight here", "Use this arena").
-## skill >= 0 (practice) shows the CPU skill chips with that level lit.
-func open(stage_id: String, confirm_text := "Fight here", skill := -1) -> void:
+## skill >= 0 (practice) shows the CPU skill chips with that level lit. fighters > 0 (an offline
+## battle royale) shows the fighters and lives sliders at those values.
+func open(stage_id: String, confirm_text := "Fight here", skill := -1, fighters := 0, lives := 0) -> void:
 	_confirm_text = confirm_text
+	_fighters_box.visible = fighters > 0
+	_lives_box.visible = fighters > 0
+	if fighters > 0:
+		_syncing = true
+		(_fighters_box.get_child(1) as HSlider).value = fighters
+		(_lives_box.get_child(1) as HSlider).value = lives
+		_syncing = false
+		_royale_labels()
 	var i := 0
 	for k in _arenas.size():
 		if _arenas[k]["id"] == stage_id:
