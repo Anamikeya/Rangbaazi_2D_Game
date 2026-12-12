@@ -154,7 +154,7 @@ public sealed class MoveSet
         {
             Startup = 4, Active = 3, Recovery = 8,
             Damage = 6,
-            BaseKnockback = Fix.FromRatio(12, 100), KnockbackGrowth = Fix.FromRatio(3, 1000),
+            BaseKnockback = Fix.FromRatio(12, 100), KnockbackGrowth = Fix.FromRatio(1, 1000),
             LaunchX = Fix.FromRatio(7071, 10000), LaunchY = Fix.FromRatio(7071, 10000), // 45 degrees
             HitboxNear = Fix.FromRatio(1, 5), HitboxFar = Fix.FromRatio(11, 10),
             HitboxBottom = Fix.FromRatio(3, 5), HitboxTop = Fix.FromRatio(7, 5),
@@ -163,7 +163,7 @@ public sealed class MoveSet
         {
             Startup = 14, Active = 4, Recovery = 22,
             Damage = 14,
-            BaseKnockback = Fix.FromRatio(16, 100), KnockbackGrowth = Fix.FromRatio(225, 100000),
+            BaseKnockback = Fix.FromRatio(16, 100), KnockbackGrowth = Fix.FromRatio(28, 10000),
             LaunchX = Fix.FromRatio(7660, 10000), LaunchY = Fix.FromRatio(6428, 10000), // 40 degrees
             HitstunBonus = 4,
             HitboxNear = Fix.FromRatio(1, 5), HitboxFar = Fix.FromRatio(7, 5),
@@ -173,7 +173,7 @@ public sealed class MoveSet
         {
             Startup = 16, Active = 5, Recovery = 24,
             Damage = 16,
-            BaseKnockback = Fix.FromRatio(156, 1000), KnockbackGrowth = Fix.FromRatio(23, 10000),
+            BaseKnockback = Fix.FromRatio(156, 1000), KnockbackGrowth = Fix.FromRatio(32, 10000),
             LaunchX = Fix.FromRatio(8660, 10000), LaunchY = Fix.Half, // 30 degrees: flatter, for ring-outs
             HitstunBonus = 4,
             HitboxNear = Fix.FromRatio(3, 10), HitboxFar = Fix.FromRatio(3, 2),
@@ -196,7 +196,7 @@ public sealed class MoveSet
         {
             Startup = 12, Active = 4, Recovery = 22,
             Damage = 12,
-            BaseKnockback = Fix.FromRatio(15, 100), KnockbackGrowth = Fix.FromRatio(18, 10000),
+            BaseKnockback = Fix.FromRatio(15, 100), KnockbackGrowth = Fix.FromRatio(24, 10000),
             LaunchX = Fix.FromRatio(9063, 10000), LaunchY = Fix.FromRatio(4226, 10000), // 25 degrees
             HitstunBonus = 2,
             HitboxNear = Fix.Zero, HitboxFar = Fix.FromRatio(13, 10),

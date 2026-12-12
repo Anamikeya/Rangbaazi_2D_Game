@@ -15,7 +15,10 @@ const TICKS_PER_SECOND := 60
 ## statuses' state, teams, the six-slot record and weighted crates (combat spec v0.4); team wins,
 ## big stages (rooms v1). 9: the ring, and a stock match one team can win (battle royale v1).
 ## 10: health, a fighter knocked out where they stand at 0 (polish v1).
-const SIM_VERSION := 10
+## 11: balance v1 (docs/design/balance-v1.md): the jab launches less and the heavies more, Guts
+## under health pays out after 2 s, the big level's spawns start in the middle, and the CPU
+## finishes with heavies.
+const SIM_VERSION := 11
 
 ## Most fighters in one match: online rooms hold up to 15 players (one spare slot).
 const MAX_FIGHTERS := 16

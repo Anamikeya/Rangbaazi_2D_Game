@@ -228,7 +228,7 @@ public static class StageScaling
 - `Id` the same, `Size = Big`.
 - **Platforms**: `new FixRect(ScaleX(p.MinX), p.MinY, ScaleX(p.MaxX), p.MaxY)`.
 - **Hazards keep their width**, on a scaled centre: `c = (MinX.Raw + MaxX.Raw) / 2 * 3 / 2`, `half = (MaxX.Raw - MinX.Raw) / 2`, zone `c - half .. c + half`, y unchanged. The hazard art still fits, because its platform grew around the same scaled centre.
-- **Spawn points**: 15, 3 m apart on the 48 m floor, at y = 2, in an order that spreads any first n (9 to 15) across it: `k = 0, 14, 7, 3, 11, 1, 13, 5, 9, 2, 12, 6, 8, 4, 10`, `x = -21 + 3k` (the first 9: -21, 21, 0, -12, 12, -18, 18, -6, 6).
+- **Spawn points**: 15, 3 m apart on the 48 m floor, at y = 2, in an order that spreads any first n (9 to 15) across it: `k = 0, 14, 7, 3, 11, 1, 13, 5, 9, 2, 12, 6, 8, 4, 10`, `x = -21 + 3k` (the first 9: -21, 21, 0, -12, 12, -18, 18, -6, 6). **Changed by balance v1** (`balance-v1.md`): 2.8 m apart, filled from the middle out, `k = 7, 3, 11, 5, 9, 1, 13, 2, 12, 6, 8, 4, 10, 0, 14`, `x = -19.6 + 2.8k`, so the end slots are 5.6 m inside the blast line and are used last.
 - **Blast zone**: x ±25.2 (`Fix.FromRatio(±126, 5)`), y -10 to 22.
 
 `Simulation.Spawn` (`index % SpawnPoints.Count`), `SparringBot` (platform 0 edges), crate placement (by platform width) and the blast checks work unchanged.

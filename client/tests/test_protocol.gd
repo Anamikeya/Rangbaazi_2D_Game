@@ -51,7 +51,7 @@ func test_relay_url() -> void:
 
 
 func test_a_state_frame_of_protocol_5_is_read() -> void:
-	check_eq(RoomSession.PROTOCOL_VERSION, 6, "the arena protocol version")
+	check_eq(RoomSession.PROTOCOL_VERSION, 7, "the arena protocol version")
 	check_eq([RoomSession.FIGHTER_BYTES, RoomSession.PROP_BYTES], [34, 17], "a fighter's and a prop's bytes")
 	var frame := SHARED_FRAME.hex_decode()
 	check_eq(frame.size(), RoomSession.HEADER_BYTES + 2 * RoomSession.FIGHTER_BYTES + 1 + 5 * RoomSession.PROP_BYTES, "the frame's size")

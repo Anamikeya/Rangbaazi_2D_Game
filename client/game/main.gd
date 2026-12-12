@@ -186,6 +186,46 @@ var _seen_team := -1
 var _team_asked_msec := -100000
 var _meter := FrameMeter.new()
 
+## The local players' buttons pass through one filter each on their way to the sim (InputFilter:
+## quick taps kept for a tick, early presses replayed in practice). _read_local: whether they were
+## read this tick (if not, remembered taps are dropped so they can't fire later).
+var _filters: Array[InputFilter] = [InputFilter.new(), InputFilter.new()]
+var _read_local := false
+## A duel takes no input on a tick it stalls or waits for the other side (OnlineSession._run), and
+## what was read on it used to be lost. _fed_taps: the taps P1's filter was last given; _net_sent:
+## the buttons the session last took; _net_carry: the presses the filter then still owed (its
+## release-then-press); _net_taps: taps to give again; _net_missed: such ticks in a row.
+const NET_KEEP_TICKS := 10
+var _fed_taps := 0
+var _net_sent := 0
+var _net_carry := 0
+var _net_taps := 0
+var _net_missed := 0
+## Screen changes (audit ui-ux-2): a quick wipe across the screen when a match starts or ends. It
+## never takes input.
+var _wipe: ColorRect
+const WIPE_SEC := 0.24
+var _room_phase_seen := -1
+var _chat_seen := -1 # the tick of the last quick chat heard
+## The roots of the match panel and the how-to-play card, and their first buttons (for focus).
+var _panel_root: Control
+var _help_root: Control
+var _resume_button: Button
+var _help_ok: Button
+## The safe-area insets the HUD was last laid out for (UiTheme.safe_insets).
+var _safe_laid := Vector4(-1, -1, -1, -1)
+## The wait panel's runner and when the wait began.
+var _wait_fighter: ArtPreview
+var _wait_since_msec := 0
+## Knocked out of an offline battle royale: when, so the banner shows for a moment (input-touch-10).
+var _out_msec := 0
+const OUT_BANNER_MSEC := 2500
+# The beat between the last knock-out and the result panel (FinishBeat), the frame a press cut it
+# short on (that press does nothing else), and the pulses of your own fighter's fight.
+var _finish := FinishBeat.new()
+var _skip_frame := -1
+var _haptic_watch := CombatHaptics.new()
+
 
 func _ready() -> void:
 	# One physics tick = one sim frame.
@@ -199,6 +239,9 @@ func _ready() -> void:
 	GameSettings.apply()
 	_rng.randomize()
 	_prefer_touch = TouchControls.wanted() and _smoke == null
+	UiFx.instant = _smoke != null
+	_finish.instant = _smoke != null # the smoke test checks the result panel at once
+	UiFx.focusable = not TouchControls.wanted()
 	if TouchControls.forced():
 		Input.emulate_touch_from_mouse = true # test the touch controls with a mouse
 	_build_nodes()
@@ -227,11 +270,10 @@ func _build_nodes() -> void:
 	_sound.warm_all()
 	ArtLibrary.warm_weapons()
 	ArtLibrary.warm_fighter(GameSettings.character)
-	# Every button in the game clicks when pressed (menus, the lobby, the panels).
-	get_tree().node_added.connect(func(node: Node) -> void:
-		var button := node as BaseButton
-		if button != null:
-			button.pressed.connect(func() -> void: _sound.play("click", -6.0)))
+	# Every button in the game dips, pops and sounds by its role when pressed, and every slider
+	# ticks (menus, the lobby, the panels): UiFx.wire.
+	UiFx.sound = _sound
+	get_tree().node_added.connect(UiFx.wire)
 	_arena = ArenaView.new()
 	_arena.name = "Arena"
 	add_child(_arena)
@@ -289,6 +331,7 @@ func _build_nodes() -> void:
 	_result.change_fighter_pressed.connect(func() -> void: _circle.open(GameSettings.character))
 	_result.change_arena_pressed.connect(_open_practice_picker)
 	_result.menu_pressed.connect(_go_to_menu.bind(""))
+	_result.tick.connect(func() -> void: UiFx.ui_sound("tick"))
 
 	_build_panel()
 	_build_help()
@@ -330,6 +373,7 @@ func _build_nodes() -> void:
 	picker_layer.add_child(_circle)
 	_circle.chosen.connect(_on_fighter_chosen)
 	_circle.cancelled.connect(func() -> void: _circle.hide())
+	_circle.front_changed.connect(func(_id: String) -> void: UiFx.ui_sound("tick"))
 	_creator = CharacterCreator.new()
 	_creator.visible = false
 	picker_layer.add_child(_creator)
@@ -348,6 +392,7 @@ func _build_nodes() -> void:
 	picker_layer.add_child(_arena_picker)
 	_arena_picker.chosen.connect(_on_arena_chosen)
 	_arena_picker.cancelled.connect(func() -> void: _arena_picker.hide())
+	_arena_picker.front_changed.connect(func(_id: String) -> void: UiFx.ui_sound("tick"))
 	_arena_picker.skill_picked.connect(func(level: int) -> void:
 		_cpu_level = level
 		_refresh())
@@ -379,6 +424,38 @@ func _build_nodes() -> void:
 	_menu.join_requested.connect(func(code: String) -> void: _start_room(code, false))
 	_menu.settings_requested.connect(func() -> void: _settings_screen.open())
 	_menu.error_action.connect(_on_error_action)
+	_menu.help_requested.connect(_open_help)
+	_settings_screen.effects_sample.connect(func() -> void: _sound.play("hit", -2.0))
+
+	# The wipe across a screen change, over everything; it ignores the mouse and touches.
+	var wipe_layer := CanvasLayer.new()
+	wipe_layer.name = "Wipe"
+	wipe_layer.layer = 9
+	add_child(wipe_layer)
+	_wipe = ColorRect.new()
+	_wipe.color = UiTheme.ACCENT
+	_wipe.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
+	_wipe.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	_wipe.visible = false
+	wipe_layer.add_child(_wipe)
+
+
+## A quick wipe over a screen change: the new screen is already there under it and takes input at
+## once; the accent sheet slides off to the right in WIPE_SEC.
+func _play_wipe() -> void:
+	if _smoke != null or _wipe == null:
+		return
+	var w := get_viewport_rect().size.x
+	_wipe.visible = true
+	_wipe.position.x = 0.0
+	_wipe.modulate.a = 0.92
+	var t := UiFx._fresh_tween(_wipe, &"ui_enter").set_parallel(true)
+	t.tween_property(_wipe, "position:x", w, WIPE_SEC).set_trans(Tween.TRANS_CUBIC).set_ease(Tween.EASE_IN)
+	t.tween_property(_wipe, "modulate:a", 0.5, WIPE_SEC)
+	t.chain().tween_callback(func() -> void:
+		_wipe.visible = false
+		_wipe.position.x = 0.0)
+	UiFx.ui_sound("whoosh")
 
 
 ## The arena slider for practice, with the CPU skill chips (rooms v1, fix 28).
@@ -450,6 +527,7 @@ func _build_panel() -> void:
 	root.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
 	root.theme = UiTheme.build()
 	_panel_layer.add_child(root)
+	_panel_root = root
 
 	var backdrop := ColorRect.new()
 	backdrop.color = Color(0.05, 0.045, 0.07, 0.6)
@@ -480,11 +558,12 @@ func _build_panel() -> void:
 	_panel_note.text = "The match keeps going while this is open."
 	_panel_note.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
 	_panel_note.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
-	_panel_note.add_theme_font_size_override("font_size", 26)
+	_panel_note.add_theme_font_size_override("font_size", UiTheme.SMALL)
 	_panel_note.add_theme_color_override("font_color", UiTheme.TEXT_DIM)
 	column.add_child(_panel_note)
 
-	UiTheme.make_primary(_panel_button(column, "Resume", _close_panel))
+	_resume_button = _panel_button(column, "Resume", _close_panel)
+	UiTheme.make_primary(_resume_button)
 	# How to play and Settings side by side (Settings opens over the panel, fix 19).
 	var help_row := HBoxContainer.new()
 	help_row.add_theme_constant_override("separation", 14)
@@ -574,6 +653,7 @@ func _build_help() -> void:
 	root.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
 	root.theme = UiTheme.build()
 	_help_layer.add_child(root)
+	_help_root = root
 	var backdrop := ColorRect.new()
 	backdrop.color = Color(0.05, 0.045, 0.07, 0.72)
 	backdrop.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
@@ -608,15 +688,17 @@ func _build_help() -> void:
 		l.text = line
 		l.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
 		l.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
-		l.add_theme_font_size_override("font_size", 32)
+		l.add_theme_font_size_override("font_size", UiTheme.BODY)
 		column.add_child(l)
 	_help_controls = Label.new()
 	_help_controls.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
 	_help_controls.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
-	_help_controls.add_theme_font_size_override("font_size", 32)
+	_help_controls.add_theme_font_size_override("font_size", UiTheme.BODY)
 	_help_controls.add_theme_color_override("font_color", UiTheme.TEXT)
 	column.add_child(_help_controls)
 	var ok := _hud_button(column, "Got it", _close_help)
+	UiFx.focus_ready(ok)
+	_help_ok = ok
 	UiTheme.make_primary(ok)
 	ok.custom_minimum_size = Vector2(0, 110)
 	ok.add_theme_font_size_override("font_size", 44)
@@ -628,8 +710,15 @@ func _build_help() -> void:
 func _open_help() -> void:
 	var touch := _prefer_touch and _mode != Mode.MENU
 	_help_controls.visible = not touch
-	_help_controls.text = "A / D move   Space jump (twice)   J Kick: attack or use your weapon   K Heavy (W + K leaps back)\n" \
-		+ "L Dodge   I Combo (a flurry)   U Throw your weapon   Esc pause"
+	if _prefer_touch:
+		# From the menu on a phone: the buttons are named on screen before the first match.
+		_help_controls.text = "Left thumb: the pad moves you; slide up or down off it to aim.\n" \
+			+ "Right thumb: Kick, Jump, Heavy, Dodge and Combo. Each is named before your first match."
+	else:
+		_help_controls.text = "A / D or the arrows move   Space, W or Up jump (twice)   J or Z Kick: attack or use your weapon\n" \
+			+ "K or X Heavy (W + K leaps back)   L or C Dodge   I Combo (a flurry)   U or V Throw your weapon   Esc pause"
+		if not Input.get_connected_joypads().is_empty():
+			_help_controls.text += "\nGamepad: stick or d-pad move   A jump   X Kick   Y Heavy   RB Dodge   B Combo   LB Throw   Start pause"
 	_help_callouts.visible = touch
 	# The card in the top part of the screen on touch, so the buttons and callouts show below it.
 	_help_callouts.size = get_viewport_rect().size
@@ -638,13 +727,15 @@ func _open_help() -> void:
 	_help_center.offset_bottom = 0
 	_help_backdrop.color = Color(0.05, 0.045, 0.07, 0.5 if touch else 0.72)
 	_help_layer.show()
+	UiFx.enter(_help_root, 0.0)
 	_update_touch()
 	_help_callouts.queue_redraw()
 
 
 func _close_help() -> void:
 	_help_layer.hide()
-	if not GameSettings.seen_help:
+	# Read from the menu it doesn't count as seen: the first match still names the buttons.
+	if not GameSettings.seen_help and _mode != Mode.MENU:
 		GameSettings.seen_help = true
 		GameSettings.save()
 	get_viewport().gui_release_focus()
@@ -653,6 +744,7 @@ func _close_help() -> void:
 
 func _panel_button(parent: Control, text: String, on_pressed: Callable) -> Button:
 	var b := _hud_button(parent, text, on_pressed)
+	UiFx.focus_ready(b) # the panel is over the match: keys and a pad can work it
 	b.custom_minimum_size = Vector2(0, 96)
 	b.add_theme_font_size_override("font_size", 40)
 	return b
@@ -667,6 +759,7 @@ func _open_panel() -> void:
 		return
 	_chat_layer.hide()
 	_panel_layer.show()
+	UiFx.enter(_panel_root, 0.0)
 	_update_touch()
 	_refresh()
 
@@ -786,6 +879,8 @@ func _fighting() -> bool:
 ## Back to the menu. message, code and room say why a session ended (the error banner's text and
 ## its next-step buttons, MenuScreen.error_actions).
 func _go_to_menu(message: String = "", code := "", room := "", hosting := false) -> void:
+	if _mode != Mode.MENU:
+		_play_wipe()
 	_close_session()
 	_close_room()
 	_mode = Mode.MENU
@@ -796,7 +891,7 @@ func _go_to_menu(message: String = "", code := "", room := "", hosting := false)
 	_help_layer.hide()
 	_touch.hide()
 	# Keyboard / pad users get focus on the first button; on touch screens a focus ring is noise.
-	_menu.open(message, not _prefer_touch, code, room, hosting)
+	_menu.open(message, UiFx.focusable, code, room, hosting)
 	_refresh()
 
 
@@ -811,6 +906,8 @@ func _start_practice() -> void:
 ## A new practice match with the current CPU and Guts settings.
 func _restart_practice() -> void:
 	_auto = false
+	_drop_taps()
+	_out_msec = 0
 	if _royale and _smoke == null:
 		_restart_royale()
 		return
@@ -900,7 +997,6 @@ func _on_fighter_chosen(id: String) -> void:
 
 func _on_arena_chosen(id: String) -> void:
 	_arena_picker.hide()
-	_sound.play("click")
 	if _picker_for == "room":
 		if _room_session != null:
 			_room_session.set_stage(id)
@@ -949,6 +1045,11 @@ func _enter_game() -> void:
 	_menu.hide()
 	get_viewport().gui_release_focus() # or Space would press the focused menu button again
 	_panel_layer.hide()
+	_drop_taps()
+	_wait_since_msec = Time.get_ticks_msec()
+	_room_phase_seen = -1
+	_chat_seen = -1
+	_play_wipe()
 	if not GameSettings.seen_help and _smoke == null:
 		_open_help() # the first match starts with the how-to-play card
 	_update_touch()
@@ -1019,6 +1120,9 @@ func _physics_process(_delta: float) -> void:
 			_online_step()
 		Mode.ROOM:
 			_room_step()
+	if not _read_local:
+		_drop_taps() # nobody read the buttons this tick: a tap made now must not fire later
+	_read_local = false
 	_refresh()
 
 
@@ -1068,8 +1172,35 @@ func _practice_step() -> void:
 func _online_step() -> void:
 	if _session == null:
 		return
-	_session.tick(_auto_buttons() if _auto else _local_buttons(0))
+	if _auto:
+		_session.tick(_auto_buttons())
+	else:
+		var buttons := _local_buttons(0, _net_taps)
+		var taps := _fed_taps | _net_carry
+		var before := _online_frame()
+		_session.tick(buttons)
+		var running: bool = _phase_is("RUNNING") and before >= 0 and not _session.core.state.match_over
+		if running and _online_frame() == before and _net_missed < NET_KEEP_TICKS:
+			# Nothing was taken: put the filter back as the session last saw it and give the taps
+			# (and the press it owed) again on the next tick.
+			_net_missed += 1
+			_net_taps = taps
+			_net_carry = 0
+			_filters[0].reset()
+			_filters[0].step(_net_sent, 0)
+		else:
+			_net_carry = taps & _net_sent & InputFilter.EDGE_BUTTONS
+			_net_sent = buttons
+			_net_taps = 0
+			_net_missed = 0
 	_stalled_ticks = _stalled_ticks + 1 if _session.stalled else 0
+
+
+## The frame a running duel is at, or -1.
+func _online_frame() -> int:
+	if _session == null or _session.core == null or _session.core.state == null:
+		return -1
+	return _session.core.state.frame
 
 
 func _room_step() -> void:
@@ -1144,13 +1275,103 @@ func _can_auto() -> bool:
 
 
 ## A person's buttons on this device: P1 is keyboard, first pad and the touch controls. With one
-## person here (online, or practice against the CPU) P1 gets every pad.
-func _local_buttons(player: int) -> int:
+## person here (online, or practice against the CPU) P1 gets every pad, and the arrow keys and
+## Z / X / C / V too (InputReader's solo keys). They pass through the player's InputFilter: a tap
+## shorter than a tick still counts, and in practice (where the state on screen is exactly what the
+## sim steps next) a press a few frames early is sent again when the fighter can act.
+func _local_buttons(player: int, more_taps := 0) -> int:
 	var one_person := _mode == Mode.ONLINE or _mode == Mode.ROOM or _p2_cpu
-	var b := InputReader.read(player, one_person)
+	if _smoke != null:
+		# The smoke test spells the bot's buttons on P1's keys and checks they arrive unchanged.
+		var plain := InputReader.read(player, one_person)
+		if player == 0:
+			plain |= _touch.buttons()
+		return plain & Buttons.KNOWN
+	_read_local = true
+	var held := InputReader.read(player, one_person, one_person)
+	var tapped := InputReader.take_tapped(player, one_person, one_person) | more_taps
+	if UiFx.focusable and _top_screen() != null:
+		# A panel is open and has the keys and the pad: they work it, not the fighter.
+		held = 0
+		tapped = 0
 	if player == 0:
-		b |= _touch.buttons()
-	return b & Buttons.KNOWN
+		held |= _touch.buttons()
+		tapped |= _touch.take_tapped()
+	var f: Fighter = null
+	if _mode == Mode.PRACTICE and _state != null and player < _state.fighters.size():
+		f = _state.fighters[player]
+		if f.root_frames > 0:
+			# Rooted, the sim counts every attack press, mid-attack and in hitstun too
+			# (Simulation._update_fighter): none is "early", so none is kept to be sent again.
+			f = null
+	if player == 0:
+		_fed_taps = tapped
+	return _filters[player].step(held, tapped, f)
+
+
+## Forgets remembered taps and early presses (a new match, or a tick nobody read the buttons on).
+func _drop_taps() -> void:
+	InputReader.clear_tapped()
+	if _touch != null:
+		_touch.take_tapped()
+	for filter in _filters:
+		filter.reset()
+	_fed_taps = 0
+	_net_sent = 0
+	_net_carry = 0
+	_net_taps = 0
+	_net_missed = 0
+
+
+## The screen or panel on top that takes keys and a pad, or null (a fight, or nothing open): the
+## creator, the circle, the arena slider, Settings, How to play, the match panel, the lobby, the
+## result, the wait panel, the menu.
+func _top_screen() -> Control:
+	if _creator.visible:
+		return _creator
+	if _circle.visible:
+		return _circle
+	if _arena_picker.visible:
+		return _arena_picker
+	if _settings_screen.visible:
+		return _settings_screen
+	if _help_layer.visible:
+		return _help_root
+	if _panel_layer.visible:
+		return _panel_root
+	if _room_screen.visible:
+		return _room_screen
+	if _result.visible:
+		return _result
+	if _wait_panel.visible:
+		return _wait_panel
+	if _menu.visible:
+		return _menu
+	return null
+
+
+## Keyboard and pad focus (audit ui-ux-6, input-touch-7): only the screen on top holds it. Focus
+## left on a screen underneath, or on anything during a fight (where Space and the arrows belong to
+## the fighter), is let go; with keys or a pad in use and nothing focused, the top screen's main
+## control takes it.
+func _tend_focus() -> void:
+	if _smoke != null:
+		return
+	var top := _top_screen()
+	var owner := get_viewport().gui_get_focus_owner()
+	if owner != null and (top == null or not top.is_ancestor_of(owner)):
+		owner.release_focus()
+		owner = null
+	if owner != null or top == null or not UiFx.focusable:
+		return
+	if top.has_method("focus_default"):
+		top.call("focus_default")
+	elif top == _panel_root:
+		UiFx.grab(_resume_button)
+	elif top == _help_root:
+		UiFx.grab(_help_ok)
+	elif top == _wait_panel:
+		UiFx.grab(_wait_cancel)
 
 
 # ---- input ----
@@ -1161,6 +1382,24 @@ func _local_buttons(player: int) -> int:
 func _input(event: InputEvent) -> void:
 	if _smoke != null or not event.is_pressed():
 		return
+	# A tap, a click, a key or a pad button while the result is held back for the last knock-out
+	# brings it in now, and does nothing else (FinishBeat.skip).
+	if (event is InputEventScreenTouch or event is InputEventMouseButton or event is InputEventJoypadButton \
+			or (event is InputEventKey and not event.is_echo())) and _finish.skip(Time.get_ticks_msec()):
+		_skip_frame = Engine.get_process_frames()
+		_refresh()
+	if _skip_frame == Engine.get_process_frames():
+		# The press that brought the result in (and the mouse press a touch is also sent as, in
+		# the same frame) stops here: it must not also press the button the panel puts under it.
+		get_viewport().set_input_as_handled()
+	if _fighting():
+		InputReader.note(event) # a quick tap of a key or pad button still reaches the sim
+	# Focus rings and focus itself follow the input in use: keys and pads have them, fingers and
+	# the mouse don't.
+	if event is InputEventScreenTouch or event is InputEventMouseButton:
+		UiFx.set_focusable(get_tree(), false)
+	elif event is InputEventKey or event is InputEventJoypadButton or event is InputEventJoypadMotion:
+		UiFx.set_focusable(get_tree(), true)
 	if event is InputEventScreenTouch:
 		_prefer_touch = true
 	elif (event is InputEventKey or event is InputEventJoypadButton) \
@@ -1179,8 +1418,14 @@ func _input(event: InputEvent) -> void:
 func _unhandled_input(event: InputEvent) -> void:
 	if _smoke != null:
 		return
+	if _skip_frame == Engine.get_process_frames():
+		return # this press brought the result in: it doesn't also restart, pause or leave
 	if event.is_action_pressed(InputReader.BACK):
 		_on_back() # Esc and a pad's Back: the same chain as Android's back button
+	elif event.is_action_pressed(InputReader.PAUSE):
+		_on_pause() # a pad's Start
+	elif event is InputEventJoypadButton and event.is_action_pressed(&"ui_cancel") and _top_screen() != null:
+		_on_back() # a pad's B backs out of a screen or panel (in a fight it is Combo)
 	elif _mode == Mode.MENU:
 		return
 	elif _mode == Mode.ROOM:
@@ -1203,6 +1448,36 @@ func _unhandled_input(event: InputEvent) -> void:
 		return
 	get_viewport().set_input_as_handled()
 	_refresh()
+
+
+## A pad's Start (audit input-touch-7: it used to restart practice at once, mid-match). In a match
+## it opens the match menu, and closes it again; once a match is over it plays again; in the lobby
+## it is the host's START MATCH.
+func _on_pause() -> void:
+	if _finish.held(Time.get_ticks_msec()):
+		return # the last knock-out is being shown: Start waits for the result like everything else
+	match _mode:
+		Mode.MENU:
+			return
+		Mode.PRACTICE:
+			if _state != null and _state.match_over and _top_screen() == _result:
+				_restart_practice()
+				return
+		Mode.ONLINE:
+			if _can_rematch() and _top_screen() == null:
+				_on_rematch()
+				return
+		Mode.ROOM:
+			if _room_session != null and _room_session.phase == RoomSession.Phase.LOBBY:
+				if _top_screen() == _room_screen and _room_session.is_host() and not _room_screen.leave_asked() \
+						and not _room_screen.start_button().disabled:
+					UiFx.ui_sound("confirm")
+					_room_session.start_match()
+				return
+	if _panel_open():
+		_close_panel()
+	elif _top_screen() == null or _top_screen() == _result:
+		_open_panel()
 
 
 ## "Play again" in the middle once a match is over: a new practice match, or a rematch online.
@@ -1502,6 +1777,7 @@ func _notification(what: int) -> void:
 			# so the fighter doesn't keep running. (The touch controls do the same for fingers.)
 			if _smoke == null:
 				InputReader.release_all()
+				_drop_taps()
 		NOTIFICATION_WM_GO_BACK_REQUEST:
 			# Android's back button (quit_on_go_back is off): never quits from here.
 			if _smoke == null:
@@ -1582,6 +1858,8 @@ static func share_link_for(origin: String, path: String, code: String, relay := 
 
 ## Hands the arena what to draw and shows the HUD buttons that apply. Reads state only.
 func _refresh() -> void:
+	if _finish.track(_over_now(), Time.get_ticks_msec()):
+		_on_match_end()
 	if _smoke == null:
 		_update_touch() # the controls go as soon as they would do nothing (the match ended, say)
 	_arena.names = PackedStringArray()
@@ -1599,8 +1877,13 @@ func _refresh() -> void:
 	_arena.touch_text = _prefer_touch or TouchControls.handheld()
 	# The HUD keeps clear of the top-right buttons: the menu, and in a room Chat too (rooms v1, 3.1),
 	# with a gap before Chat's edge so the last chip and Chat aren't one tap target.
-	_arena.hud_right_inset = 2.0 * MENU_MARGIN + 2.6 * MENU_BUTTON + HUD_GAP if _mode == Mode.ROOM else MENU_BUTTON + MENU_MARGIN
-	_arena.hud_top_inset = MENU_MARGIN + MENU_BUTTON + 10.0
+	# On a phone everything also keeps clear of the notch and the rounded corners (UiTheme.safe_insets).
+	var safe := UiTheme.safe_insets()
+	_layout_hud(safe)
+	_arena.hud_right_inset = safe.z + (2.0 * MENU_MARGIN + 2.6 * MENU_BUTTON + HUD_GAP if _mode == Mode.ROOM else MENU_BUTTON + MENU_MARGIN)
+	_arena.hud_top_inset = safe.y + MENU_MARGIN + MENU_BUTTON + 10.0
+	if "hud_left_inset" in _arena:
+		_arena.set("hud_left_inset", safe.x)
 	_arena.auto_on = _auto
 	_arena.show_banner = _mode == Mode.ONLINE # practice and rooms have the result panel
 	_hud.visible = _mode != Mode.MENU
@@ -1617,12 +1900,15 @@ func _refresh() -> void:
 	# An offline battle royale is drawn like a room: the HUD strip, the whole level in view.
 	_arena.room_mode = _mode == Mode.ROOM or (_mode == Mode.PRACTICE and _royale)
 	_arena.shake_enabled = GameSettings.effects
+	_arena.flash_enabled = GameSettings.flashes # Settings' Flashes, apart from the shake
 	_arena.show_hitboxes = GameSettings.show_hitboxes and SettingsScreen.developer_rows()
 	_arena.dynamic_camera = GameSettings.follow_camera
 	_chat_button.visible = _mode == Mode.ROOM and _room_session != null \
 		and _room_session.phase == RoomSession.Phase.PLAYING and not _panel_open()
 	# Each set once per refresh: hiding a button, even for an instant, cancels a press in progress.
-	_again_button.visible = not _panel_open() and _mode == Mode.ONLINE and _can_play_again()
+	# A duel's Play again waits for the last knock-out's beat, as the result panel does.
+	_again_button.visible = not _panel_open() and ((_mode == Mode.ONLINE and _can_play_again() \
+		and not _finish.held(Time.get_ticks_msec())) or _watching_out())
 
 	match _mode:
 		Mode.MENU:
@@ -1657,13 +1943,73 @@ func _refresh() -> void:
 		mine = int(_session.local_slot)
 	var shown: GameState = _arena.state
 	Standings.watch(shown) # who is knocked out, in order (a battle royale's placings)
-	_touch.weapon = shown.fighters[mine].weapon if shown != null and mine >= 0 and mine < shown.fighters.size() else 0
+	# ...and its charges, Dodge's cooldown and the recovery (TouchControls.show_fighter: reading only).
+	# A recovery only counts towards dropping the Up + Heavy prompt when a person did it on the touch
+	# controls (not a CPU, Auto play or the smoke test, which would also write the settings file).
+	_touch.show_fighter(shown.fighters[mine] if shown != null and mine >= 0 and mine < shown.fighters.size() else null, _arena.rules,
+		_smoke == null and not _auto and _touch.visible)
+	# ...and the phone buzzes for that fighter's hits, knock-outs and pick-ups (CombatHaptics; with
+	# two people at one keyboard nobody is "you").
+	if _smoke == null and GameSettings.haptics:
+		_haptic_watch.observe(shown, -1 if _mode == Mode.PRACTICE and not _p2_cpu else mine)
 	_update_sound()
 	_refresh_result()
 	_place_again_button()
 	_refresh_panel()
+	_tend_focus()
 	_sync_web_copy()
 	_arena.queue_redraw()
+
+
+## The top-right HUD buttons and the chat strip, in from the screen's cut-outs (only when the
+## insets change: a phone turned the other way round, a resize).
+func _layout_hud(safe: Vector4) -> void:
+	if safe == _safe_laid:
+		return
+	_safe_laid = safe
+	var right := MENU_MARGIN + safe.z
+	var top := MENU_MARGIN + safe.y
+	_menu_button.offset_left = -(right + MENU_BUTTON)
+	_menu_button.offset_right = -right
+	_menu_button.offset_top = top
+	_menu_button.offset_bottom = top + MENU_BUTTON
+	_chat_button.offset_left = -(right + MENU_MARGIN + MENU_BUTTON + MENU_BUTTON * 1.6)
+	_chat_button.offset_right = -(right + MENU_MARGIN + MENU_BUTTON)
+	_chat_button.offset_top = top
+	_chat_button.offset_bottom = top + MENU_BUTTON
+	_chat_strip.offset_left = MENU_MARGIN + safe.x
+	_chat_strip.offset_right = -right
+	_chat_strip.offset_top = top + MENU_BUTTON + 10.0
+
+
+## Whether the match of the mode we are in is over (its own state, not the arena's copy, so it is
+## right before the mode's refresh has run).
+func _over_now() -> bool:
+	match _mode:
+		Mode.PRACTICE:
+			return _state != null and _state.match_over
+		Mode.ONLINE:
+			return _phase_is("RUNNING") and _session.state != null and (_session.state as GameState).match_over
+		Mode.ROOM:
+			return _room_session != null and _room_session.phase == RoomSession.Phase.PLAYING \
+				and _room_session.state != null and _room_session.state.match_over
+	return false
+
+
+## The frame a match is first seen over (audit combat-feel-5, match-vfx-1, ui-ux-1). The arena
+## plays the last knock-out's beat itself, where it happened (ArenaView.final_ko_beat, on its first
+## draw of the finished match), and the SoundDirector its sting and the winner's jingle; here the
+## phone buzzes, and FinishBeat holds the result panel back while that is seen.
+func _on_match_end() -> void:
+	if _smoke != null:
+		return
+	UiFx.haptic("ko")
+
+
+## Knocked out of an offline battle royale that is still going: you watch the rest (input-touch-10).
+func _watching_out() -> bool:
+	return _mode == Mode.PRACTICE and _royale and _state != null and not _state.match_over \
+		and _state.fighters[0].action == Fighter.Action.ELIMINATED and _smoke == null
 
 
 ## Behind the menu: the arena picked for practice, in its art (no match, so it just stands there).
@@ -1730,20 +2076,29 @@ func _build_wait_panel() -> void:
 	column.add_theme_constant_override("separation", 14)
 	column.custom_minimum_size = Vector2(900, 0)
 	box.add_child(column)
+	# Your fighter runs on the spot while you wait (audit ui-ux-12): something is happening.
+	_wait_fighter = ArtPreview.new()
+	_wait_fighter.custom_minimum_size = Vector2(0, 190)
+	_wait_fighter.framed = false
+	_wait_fighter.clip = "run"
+	_wait_fighter.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	column.add_child(_wait_fighter)
 	_wait_title = _wait_label(column, 56, UiTheme.ACCENT)
-	_wait_note = _wait_label(column, 32, UiTheme.TEXT)
+	_wait_note = _wait_label(column, UiTheme.BODY, UiTheme.TEXT)
 	_wait_note.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
-	_wait_code_caption = _wait_label(column, 28, UiTheme.TEXT_DIM)
+	_wait_code_caption = _wait_label(column, UiTheme.SMALL, UiTheme.TEXT_DIM)
 	_wait_code_caption.text = "ROOM CODE"
 	_wait_code = _wait_label(column, 110, UiTheme.TEXT)
 	var row := HBoxContainer.new()
 	row.add_theme_constant_override("separation", 20)
 	column.add_child(row)
 	_wait_cancel = _hud_button(row, "Cancel", _go_to_menu.bind(""))
+	UiFx.focus_ready(_wait_cancel)
 	_wait_cancel.custom_minimum_size = Vector2(0, 104)
 	_wait_cancel.add_theme_font_size_override("font_size", 40)
 	_wait_cancel.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	_copy_button = _hud_button(row, "Copy link", _on_copy)
+	UiFx.focus_ready(_copy_button)
 	_copy_button.custom_minimum_size = Vector2(0, 104)
 	_copy_button.add_theme_font_size_override("font_size", 40)
 	_copy_button.size_flags_horizontal = Control.SIZE_EXPAND_FILL
@@ -1781,10 +2136,16 @@ func _refresh_wait() -> bool:
 		title = "Connecting"
 		note = "Opening your room." if _room_host else "Joining the room."
 	var show := title != "" and not _panel_open()
+	if show and not _wait_panel.visible:
+		UiFx.enter(_wait_panel, 0.0)
 	_wait_panel.visible = show
 	if show:
 		_wait_title.text = title + UiTheme.dots()
+		# A long wait to connect says so, so the player knows it hasn't frozen.
+		if title == "Connecting" and Time.get_ticks_msec() - _wait_since_msec > 6000:
+			note += "\nStill trying... check your connection."
 		_wait_note.text = note
+		_wait_fighter.fighter_id = GameSettings.character
 		_wait_code.text = _room
 		_copy_button.visible = copy
 		_copy_button.text = _copy_label()
@@ -1805,6 +2166,8 @@ func _place_again_button() -> void:
 	var shown: GameState = _arena.state
 	var y := view.y * ArenaView.WINNER_Y + 90.0 if shown != null and shown.match_over else _arena.status_bottom() + 10.0
 	_again_button.reset_size()
+	if _watching_out():
+		y = view.y - _again_button.size.y - 40.0 - UiTheme.safe_insets().w # where the thumbs were
 	_again_button.position = Vector2((view.x - _again_button.size.x) / 2, y)
 
 
@@ -1844,12 +2207,20 @@ func _winner_nick(s: GameState, code := -1) -> String:
 ## controls hidden, _fighting), hidden otherwise. A duel keeps its banner and Play again.
 func _refresh_result() -> void:
 	var shown: GameState = _arena.state
-	var want := shown != null and shown.match_over and (_mode == Mode.PRACTICE or _mode == Mode.ROOM)
+	# Held back for the last knock-out's beat (FinishBeat): the fight view, tags and all, stays as
+	# it is until then, and a tap brings the panel in early.
+	var now := Time.get_ticks_msec()
+	var want := shown != null and shown.match_over and (_mode == Mode.PRACTICE or _mode == Mode.ROOM) and _finish.showing(now)
 	_arena.hide_tags = want
 	if not want:
 		if _result.visible:
 			_result.hide()
 		return
+	if _finish.take_reveal(now) and _smoke == null:
+		UiFx.ui_sound("whoosh")
+		# A draw's own cue has just played (SoundDirector.observe); a win or a loss gets the panel's.
+		if SoundDirector.result_sting(shown, _arena.rules, _arena.you_index if _mode == Mode.ROOM else (0 if _p2_cpu else -1)) != "":
+			UiFx.sting("result")
 	if _mode == Mode.PRACTICE:
 		var you := 0 if _p2_cpu else -1
 		_result.show_practice(shown, _arena.rules, _arena.names, _arena.fighter_characters, you, _winner_nick(shown),
@@ -1888,6 +2259,15 @@ func _refresh_practice() -> void:
 	_arena.tags = tags
 	var nick := _winner_nick(_state)
 	_arena.over_hint = (nick + "   " if nick != "" else "") + _keys_hint("R / F5 / Restart = play again   Esc = menu")
+	if _watching_out():
+		# Knocked out of the battle royale: say so, where you came, and that you are watching now.
+		if _out_msec == 0:
+			_out_msec = Time.get_ticks_msec()
+			UiFx.haptic("ko")
+		var place := Standings.ordinal(Standings.royale_place(_state, 0))
+		if Time.get_ticks_msec() - _out_msec < OUT_BANNER_MSEC:
+			_arena.status_big = "YOU'RE OUT"
+		_arena.status_small = PackedStringArray(["You placed %s of %d. Watching the rest of the fight." % [place, _state.fighters.size()]])
 	var checksum := StateHasher.hex(_state.checksum())
 	if _smoke != null:
 		_arena.debug_text = "SMOKE TEST (bots)   frame %d/%d   checksum %s" % [_state.frame, _smoke.frames(), checksum]
@@ -1901,7 +2281,23 @@ func _refresh_room() -> void:
 	if s == null:
 		return
 	var playing := s.phase == RoomSession.Phase.PLAYING
-	_room_screen.visible = s.phase == RoomSession.Phase.LOBBY and not _panel_open()
+	# The lobby gives way to the match (or the match to the lobby): a wipe, and for a guest who
+	# looked away, a sound and a buzz.
+	if _room_phase_seen >= 0 and s.phase != _room_phase_seen and (playing or _room_phase_seen == RoomSession.Phase.PLAYING):
+		_play_wipe()
+		if playing:
+			UiFx.room_event("start")
+			UiFx.haptic("start")
+	_room_phase_seen = s.phase
+	# A new quick chat, by its tick: the log is cut at 20 lines, so its length says nothing then.
+	var last_chat := int((s.chat_log[-1] as Dictionary)["tick"]) if not s.chat_log.is_empty() else -1
+	if last_chat > _chat_seen and playing:
+		UiFx.room_event("chat")
+	_chat_seen = last_chat
+	var lobby_shows := s.phase == RoomSession.Phase.LOBBY and not _panel_open()
+	if lobby_shows and not _room_screen.visible:
+		_room_screen.opened()
+	_room_screen.visible = lobby_shows
 	if s.phase == RoomSession.Phase.LOBBY and s.room_phase == "lobby":
 		if _room_teams_pending and s.is_host():
 			_room_teams_pending = false

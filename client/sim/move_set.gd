@@ -34,7 +34,7 @@ static func all_rounder() -> MoveSet:
 	s.jab = MoveData.make({
 		startup = 4, active = 3, recovery = 8,
 		damage = 6,
-		base_knockback = Fx.ratio(12, 100), knockback_growth = Fx.ratio(3, 1000),
+		base_knockback = Fx.ratio(12, 100), knockback_growth = Fx.ratio(1, 1000),
 		launch_x = Fx.ratio(7071, 10000), launch_y = Fx.ratio(7071, 10000), # 45 degrees
 		hitbox_near = Fx.ratio(1, 5), hitbox_far = Fx.ratio(11, 10),
 		hitbox_bottom = Fx.ratio(3, 5), hitbox_top = Fx.ratio(7, 5),
@@ -42,7 +42,7 @@ static func all_rounder() -> MoveSet:
 	s.neutral_heavy = MoveData.make({
 		startup = 14, active = 4, recovery = 22,
 		damage = 14,
-		base_knockback = Fx.ratio(16, 100), knockback_growth = Fx.ratio(225, 100000),
+		base_knockback = Fx.ratio(16, 100), knockback_growth = Fx.ratio(28, 10000),
 		launch_x = Fx.ratio(7660, 10000), launch_y = Fx.ratio(6428, 10000), # 40 degrees
 		hitstun_bonus = 4,
 		hitbox_near = Fx.ratio(1, 5), hitbox_far = Fx.ratio(7, 5),
@@ -51,7 +51,7 @@ static func all_rounder() -> MoveSet:
 	s.side_heavy = MoveData.make({
 		startup = 16, active = 5, recovery = 24,
 		damage = 16,
-		base_knockback = Fx.ratio(156, 1000), knockback_growth = Fx.ratio(23, 10000),
+		base_knockback = Fx.ratio(156, 1000), knockback_growth = Fx.ratio(32, 10000),
 		launch_x = Fx.ratio(8660, 10000), launch_y = Fx.HALF, # 30 degrees: flatter, for ring-outs
 		hitstun_bonus = 4,
 		hitbox_near = Fx.ratio(3, 10), hitbox_far = Fx.ratio(3, 2),
@@ -72,7 +72,7 @@ static func all_rounder() -> MoveSet:
 	s.down_heavy = MoveData.make({
 		startup = 12, active = 4, recovery = 22,
 		damage = 12,
-		base_knockback = Fx.ratio(15, 100), knockback_growth = Fx.ratio(18, 10000),
+		base_knockback = Fx.ratio(15, 100), knockback_growth = Fx.ratio(24, 10000),
 		launch_x = Fx.ratio(9063, 10000), launch_y = Fx.ratio(4226, 10000), # 25 degrees
 		hitstun_bonus = 2,
 		hitbox_near = 0, hitbox_far = Fx.ratio(13, 10),

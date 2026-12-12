@@ -27,6 +27,18 @@ extends Control
 ## corners below (the constants are Medium), and GameSettings.touch_alpha the fills and rings. The
 ## floor line (floor_clear_y) follows, so the arena moves with the buttons.
 ##
+## Feel and state (audit: input-touch-1, -2, -4, -8, -9):
+##   a button dips while held, pops back on release and sends a ring out on the press, with a short
+##     vibration on a phone (UiFx.haptic "tap");
+##   Dodge shows its cooldown as a dark wedge that drains, and flashes when it is back; pressed too
+##     early it shakes instead of dipping. Kick shows the weapon's charges left, its ring red on the
+##     last one and "Throw it" once it is empty. The Up arrow greys while the recovery is spent, and
+##     pulses gold with Heavy ("Up + Heavy") while you are off the stage and still have it
+##     (show_fighter, which only reads the fighter the scene hands it);
+##   a tap shorter than a sim tick is kept for the scene (take_tapped, see InputFilter);
+##   everything keeps clear of the notch, the camera cut-out and the rounded corners on a phone
+##     (UiTheme.safe_insets: zero on a desktop and in a browser).
+##
 ## Lives in its own CanvasLayer, full screen, and ignores the mouse (mouse_filter IGNORE), so it
 ## never blocks the HUD buttons. Reading only: it never touches GameState.
 
@@ -87,6 +99,22 @@ const LABEL_MIN := 20
 const ZONE_FILL := Color(0.05, 0.045, 0.07, 0.22)
 
 const ARMED_RING := Color(1, 0.82, 0.25, 0.9)
+## Kick's ring on a weapon's last charge, and an empty one.
+const LAST_RING := Color(1.0, 0.42, 0.38, 0.95)
+## The wedge over Dodge while it cools down.
+const COOL_FILL := Color(0, 0, 0, 0.5)
+## Press feel, in seconds: the dip while held, the pop on release, the ring a press sends out, the
+## shake of a press that can't work, and Dodge's flash when it is back.
+const DIP_SEC := 0.05
+const DIP_SCALE := 0.92
+const POP_SEC := 0.14
+const POP_SCALE := 1.06
+const RIPPLE_SEC := 0.18
+const SHAKE_SEC := 0.12
+const READY_SEC := 0.25
+## The Up arrow's own small disc in the notch at the top of the pad (as a fraction of the pad's
+## radius), so it reads as a control at rest.
+const UP_DISC := 0.4
 ## The weapon's verb under "Kick" while armed.
 const CAPTION_SIZE := 28
 
@@ -97,6 +125,18 @@ var weapon := 0:
 		if value != weapon:
 			weapon = value
 			queue_redraw()
+
+## Dodge's cooldown still to run, 1 (just used) to 0 (ready), and whether it can't be used at all
+## now (the air dodge is spent).
+var dodge_wait := 0.0
+var dodge_spent := false
+## The weapon's charges left and when full (0 and 0 unarmed).
+var ammo := 0
+var ammo_full := 0
+## The recovery (Up + Heavy) is spent until you land: the Up arrow greys.
+var up_spent := false
+## Off the stage with the recovery still in hand: the Up arrow and Heavy pulse gold.
+var up_prompt := false
 
 ## Shown but asleep: drawn dimmed, pressing nothing (under the how-to-play callouts, fix 27).
 var frozen := false:
@@ -110,6 +150,19 @@ var frozen := false:
 var _targets: Dictionary[int, int] = {}
 ## touch index -> where the finger is now, for fingers on the move pad.
 var _move_fingers: Dictionary[int, Vector2] = {}
+## Buttons pressed since the scene last took them (take_tapped), held or not.
+var _tapped := 0
+## Per PAD_BUTTONS index: when it was last pressed and let go (msec; far in the past for never),
+## and whether that press could do nothing (Dodge on cooldown).
+var _pressed_msec := PackedInt64Array()
+var _released_msec := PackedInt64Array()
+var _dead_press := PackedByteArray()
+var _dodge_ready_msec := -100000
+var _seen_recovery := false
+var _stage: StageDefinition
+var _stage_left := 0.0
+var _stage_right := 0.0
+var _stage_floor := 0.0
 
 
 ## Whether this device wants on-screen controls: a touchscreen, a phone or tablet (app or
@@ -132,6 +185,91 @@ func _ready() -> void:
 	set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
 	mouse_filter = Control.MOUSE_FILTER_IGNORE
 	visibility_changed.connect(release_all)
+	_ensure_marks()
+
+
+func _ensure_marks() -> void:
+	if _pressed_msec.size() == PAD_BUTTONS.size():
+		return
+	_pressed_msec.resize(PAD_BUTTONS.size())
+	_released_msec.resize(PAD_BUTTONS.size())
+	_dead_press.resize(PAD_BUTTONS.size())
+	_pressed_msec.fill(-100000)
+	_released_msec.fill(-100000)
+
+
+## Redraws while something on the controls is moving (a press settling, Dodge cooling down, the
+## Up + Heavy prompt), and only then.
+func _process(_delta: float) -> void:
+	if not is_visible_in_tree():
+		return
+	if dodge_wait > 0.0 or up_prompt or _animating(Time.get_ticks_msec()):
+		queue_redraw()
+
+
+func _animating(now: int) -> bool:
+	if now - _dodge_ready_msec < int(READY_SEC * 1000.0):
+		return true
+	for i in _pressed_msec.size():
+		if now - _pressed_msec[i] < 260 or now - _released_msec[i] < 260:
+			return true
+	return false
+
+
+## Shows the local fighter's state on the buttons: the weapon in hand and its charges, Dodge's
+## cooldown, the recovery spent, and the Up + Heavy prompt off the stage. Reads only; null clears.
+## `count_use`: the person did the recovery themselves on these controls, so it counts towards
+## dropping the prompt (GameSettings.up_hints_left).
+func show_fighter(f: Fighter, rules: MatchRules, count_use := false) -> void:
+	if f == null or rules == null or not f.is_active():
+		weapon = 0
+		_set_state(0.0, false, 0, 0, false, false)
+		return
+	weapon = f.weapon
+	var cool := float(f.dodge_cooldown) / maxf(1.0, float(rules.tuning.dodge_cooldown_frames))
+	var have := f.weapon > 0 and f.weapon < WeaponTable.COUNT
+	var airborne := not f.grounded
+	# The recovery just went: one use nearer to not needing the prompt.
+	if count_use and f.recovery_used and not _seen_recovery and GameSettings.up_hints_left > 0:
+		GameSettings.up_hints_left -= 1
+		GameSettings.save()
+	_seen_recovery = f.recovery_used
+	var prompt := airborne and not f.recovery_used and f.root_frames == 0 and GameSettings.up_hints_left > 0 \
+		and f.action == Fighter.Action.IDLE and _off_stage(f, rules.stage)
+	_set_state(clampf(cool, 0.0, 1.0), airborne and f.air_dodge_used, f.weapon_supply if have else 0,
+		Weapons.supply_of(f.weapon) if have else 0, airborne and f.recovery_used, prompt)
+
+
+func _set_state(cool: float, spent: bool, charges: int, full: int, no_up: bool, prompt: bool) -> void:
+	if dodge_wait > 0.0 and cool <= 0.0:
+		_dodge_ready_msec = Time.get_ticks_msec()
+	if cool == dodge_wait and spent == dodge_spent and charges == ammo and full == ammo_full and no_up == up_spent and prompt == up_prompt:
+		return
+	dodge_wait = cool
+	dodge_spent = spent
+	ammo = charges
+	ammo_full = full
+	up_spent = no_up
+	up_prompt = prompt
+	queue_redraw()
+
+
+## Whether the fighter is past the stage's sides or under its lowest floor (where only the
+## recovery gets you back).
+func _off_stage(f: Fighter, stage: StageDefinition) -> bool:
+	if stage == null or stage.platforms.is_empty():
+		return false
+	if stage != _stage:
+		_stage = stage
+		_stage_left = INF
+		_stage_right = -INF
+		_stage_floor = INF
+		for p in stage.platforms:
+			_stage_left = minf(_stage_left, Fx.to_float(p.min_x))
+			_stage_right = maxf(_stage_right, Fx.to_float(p.max_x))
+			_stage_floor = minf(_stage_floor, Fx.to_float(p.max_y))
+	var x := Fx.to_float(f.pos_x)
+	return x < _stage_left - 0.3 or x > _stage_right + 0.3 or Fx.to_float(f.pos_y) < _stage_floor - 0.2
 
 
 ## Whether a weapon is in hand (Throw shows, Kick shows the weapon).
@@ -173,10 +311,21 @@ func buttons() -> int:
 	return b & Buttons.KNOWN
 
 
+## The buttons pressed since the last call, still held or not (a tap shorter than a sim tick), then
+## forgets them. Nothing while hidden or frozen.
+func take_tapped() -> int:
+	var b := _tapped
+	_tapped = 0
+	if not is_visible_in_tree() or frozen:
+		return Buttons.NONE
+	return b & Buttons.KNOWN
+
+
 ## Lets go of everything, e.g. when hidden or when the app loses focus mid-touch.
 func release_all() -> void:
 	_targets.clear()
 	_move_fingers.clear()
+	_tapped = 0
 	queue_redraw()
 
 
@@ -202,9 +351,17 @@ func handle(event: InputEvent) -> void:
 			_targets[touch.index] = target
 			if target == MOVE:
 				_move_fingers[touch.index] = pos
+				_tapped |= _move_buttons(pos)
 			else:
 				_move_fingers.erase(touch.index)
+			if target >= 0:
+				_mark_press(target)
+			if target != NOTHING:
+				UiFx.haptic("tap")
 		else:
+			var was: int = _targets.get(touch.index, NOTHING)
+			if was >= 0:
+				_mark_release(was)
 			_targets.erase(touch.index)
 			_move_fingers.erase(touch.index)
 		queue_redraw()
@@ -216,8 +373,45 @@ func handle(event: InputEvent) -> void:
 		if _targets[drag.index] == MOVE:
 			_move_fingers[drag.index] = pos
 		else:
-			_targets[drag.index] = _button_at(pos) # slide between buttons; off them presses nothing
+			var before: int = _targets[drag.index]
+			var now := _button_at(pos) # slide between buttons; off them presses nothing
+			_targets[drag.index] = now
+			if now != before:
+				if before >= 0:
+					_mark_release(before)
+				if now >= 0:
+					_mark_press(now)
+					UiFx.haptic("tap")
 		queue_redraw()
+
+
+## A finger came down on button i: remembered for the scene (take_tapped) and for the press feel.
+func _mark_press(i: int) -> void:
+	_ensure_marks()
+	var button: int = PAD_BUTTONS[i][0]
+	_tapped |= button
+	_pressed_msec[i] = Time.get_ticks_msec()
+	_dead_press[i] = 1 if button == Buttons.DODGE and (dodge_wait > 0.0 or dodge_spent) else 0
+
+
+func _mark_release(i: int) -> void:
+	_ensure_marks()
+	_released_msec[i] = Time.get_ticks_msec()
+
+
+## How big button i is drawn now (1 at rest): it dips while held and pops back on release.
+func press_scale(i: int, held: bool, now: int) -> float:
+	if _pressed_msec.size() != PAD_BUTTONS.size():
+		return 1.0
+	if held:
+		if _dead_press[i] != 0:
+			return 1.0
+		return lerpf(1.0, DIP_SCALE, clampf((now - _pressed_msec[i]) / (DIP_SEC * 1000.0), 0.0, 1.0))
+	var t := (now - _released_msec[i]) / (POP_SEC * 1000.0)
+	if t < 0.0 or t >= 1.0:
+		return 1.0
+	# Up from the dip past its size, then back: one smooth hump.
+	return lerpf(DIP_SCALE, 1.0, minf(1.0, t * 2.5)) + (POP_SCALE - 1.0) * sin(PI * t)
 
 
 ## Event position (viewport coordinates) in this control's coordinates.
@@ -266,10 +460,11 @@ static func floor_clear_y(view: Vector2) -> float:
 ## covers nobody.
 static func free_band(view: Vector2) -> Rect2:
 	var k := scale_k()
-	var left := (MOVE_FROM_CORNER.x + MOVE_RADIUS * 3.0 + MOVE_GAP + MOVE_REACH) * k + 16.0
+	var safe := UiTheme.safe_insets()
+	var left := safe.x + (MOVE_FROM_CORNER.x + MOVE_RADIUS * 3.0 + MOVE_GAP + MOVE_REACH) * k + 16.0
 	var right := view.x
 	for b: Array in PAD_BUTTONS:
-		right = minf(right, view.x - ((b[3] as Vector2).x + float(b[2])) * k - 16.0)
+		right = minf(right, view.x - safe.z - ((b[3] as Vector2).x + float(b[2])) * k - 16.0)
 	var top := floor_clear_y(view)
 	return Rect2(left, top, maxf(0.0, right - left), view.y - top)
 
@@ -278,11 +473,24 @@ static func free_band(view: Vector2) -> Rect2:
 ## button's (Throw included).
 static func drawn_circles(view: Vector2) -> Array:
 	var k := scale_k()
-	var left := Vector2(MOVE_FROM_CORNER.x * k, view.y - MOVE_FROM_CORNER.y * k)
+	var left := pad_corner(view)
 	var out: Array = [[left, MOVE_RADIUS * k], [left + Vector2((MOVE_RADIUS * 2 + MOVE_GAP) * k, 0), MOVE_RADIUS * k]]
-	for b: Array in PAD_BUTTONS:
-		out.append([view - (b[3] as Vector2) * k, float(b[2]) * k])
+	for i in PAD_BUTTONS.size():
+		out.append([button_corner(i, view), float(PAD_BUTTONS[i][2]) * k])
 	return out
+
+
+## The Left button's centre in a view of this size: MOVE_FROM_CORNER from the bottom-left corner,
+## in from the screen's cut-outs (UiTheme.safe_insets; zero off a phone).
+static func pad_corner(view: Vector2) -> Vector2:
+	var safe := UiTheme.safe_insets()
+	return Vector2(safe.x + MOVE_FROM_CORNER.x * scale_k(), view.y - safe.w - MOVE_FROM_CORNER.y * scale_k())
+
+
+## PAD_BUTTONS[i]'s centre in a view of this size, in from the cut-outs likewise.
+static func button_corner(i: int, view: Vector2) -> Vector2:
+	var safe := UiTheme.safe_insets()
+	return view - Vector2(safe.z, safe.w) - (PAD_BUTTONS[i][3] as Vector2) * scale_k()
 
 
 ## The screen rectangles the controls cover in a view of this size (each button's circle as its
@@ -290,19 +498,19 @@ static func drawn_circles(view: Vector2) -> Array:
 static func covered_rects(view: Vector2) -> Array[Rect2]:
 	var k := scale_k()
 	var out: Array[Rect2] = []
-	var left := Vector2(MOVE_FROM_CORNER.x * k, view.y - MOVE_FROM_CORNER.y * k)
+	var left := pad_corner(view)
 	var pad_w := (MOVE_RADIUS * 4.0 + MOVE_GAP) * k
 	var top := left.y - (MOVE_RADIUS + UP_ZONE) * k
 	out.append(Rect2(left.x - MOVE_RADIUS * k, top, pad_w, view.y - top))
-	for b: Array in PAD_BUTTONS:
-		var r: float = float(b[2]) * k
-		var c: Vector2 = view - (b[3] as Vector2) * k
+	for i in PAD_BUTTONS.size():
+		var r: float = float(PAD_BUTTONS[i][2]) * k
+		var c := button_corner(i, view)
 		out.append(Rect2(c - Vector2(r, r), Vector2(r, r) * 2.0))
 	return out
 
 
 func _left_center() -> Vector2:
-	return Vector2(MOVE_FROM_CORNER.x * scale_k(), size.y - MOVE_FROM_CORNER.y * scale_k())
+	return pad_corner(size)
 
 
 func _right_center() -> Vector2:
@@ -325,8 +533,7 @@ func _down_zone() -> float:
 
 
 func _button_center(i: int) -> Vector2:
-	var from_corner: Vector2 = PAD_BUTTONS[i][3]
-	return size - from_corner * scale_k()
+	return button_corner(i, size)
 
 
 ## Whether button i is on screen now: Throw only while armed.
@@ -404,8 +611,7 @@ func _draw() -> void:
 		var depth: float = v[1]
 		var lit := (held & (v[2] as int)) != 0
 		if dir < 0.0 and not lit:
-			_draw_arrow(up_arrow_at(), Vector2.UP, ARROW_SIZE * k / 1.6, LABEL, true)
-			continue
+			continue # at rest the Up arrow has its own small disc, drawn over the pad below
 		var base_y := middle.y + dir * mr * 0.55
 		var pts := PackedVector2Array()
 		for step in 25:
@@ -426,6 +632,28 @@ func _draw() -> void:
 		_draw_arrow(c, half[1], mr * 0.42, LABEL, true)
 	for index: int in _move_fingers:
 		draw_circle(_move_fingers[index], mr * 0.3, FILL_PRESSED)
+	var now := Time.get_ticks_msec()
+	var pulse := 0.5 + 0.5 * sin(now / 1000.0 * TAU * 2.0)
+	if (held & Buttons.UP) == 0:
+		# The Up arrow at rest: a small disc of its own in the notch at the top of the pad, so it
+		# reads as a control (it stays under the floor line). Grey while the recovery is spent; gold
+		# and pulsing, with "Up + Heavy", while you are off the stage and still have it.
+		var at := up_arrow_at()
+		var disc := mr * UP_DISC
+		draw_circle(at, disc, Color(0.05, 0.045, 0.07, minf(1.0, 0.62 * GameSettings.touch_alpha)))
+		var up_ring := ring_colour
+		var up_colour := LABEL
+		if up_spent:
+			up_ring = Color(ring_colour, ring_colour.a * 0.4)
+			up_colour = Color(1, 1, 1, 0.3)
+		elif up_prompt:
+			up_ring = Color(ARMED_RING, 0.5 + 0.5 * pulse)
+			up_colour = ARMED_RING
+			draw_circle(at, disc + 6.0 + 8.0 * pulse, Color(ARMED_RING, 0.35 * (1.0 - pulse)), false, 5.0, true)
+		draw_circle(at, disc, up_ring, false, 3.0, true)
+		_draw_arrow(at + Vector2(0, disc * 0.08), Vector2.UP, disc * 0.62, up_colour, true)
+		if up_prompt:
+			_label(font, Vector2(middle.x, at.y - disc - 16.0), "Up + Heavy", maxi(UiTheme.SMALL, int(34 * k)), ARMED_RING)
 
 	# Action buttons.
 	var armed_now := armed()
@@ -433,12 +661,38 @@ func _draw() -> void:
 		if not _shown(i):
 			continue
 		var center := _button_center(i)
-		var radius := radius_of(i)
 		var button: int = PAD_BUTTONS[i][0]
 		var lit := (held & button) == button
-		draw_circle(center, radius, FILL_PRESSED if lit else fill)
-		var ring := ARMED_RING if armed_now and (button == Buttons.LIGHT or button == Buttons.DROP_WEAPON) else ring_colour
+		var rest := radius_of(i)
+		var radius := rest * press_scale(i, lit, now)
+		var since_press := (now - _pressed_msec[i]) / 1000.0 if i < _pressed_msec.size() else 1000.0
+		var dead := i < _dead_press.size() and _dead_press[i] != 0
+		if dead and since_press < SHAKE_SEC:
+			# A press that can't work (Dodge still cooling down) shakes instead of dipping.
+			center.x += sin(since_press / SHAKE_SEC * TAU * 2.0) * 5.0 * k
+		var cooling := button == Buttons.DODGE and (dodge_wait > 0.0 or dodge_spent)
+		draw_circle(center, radius, FILL_PRESSED if lit and not dead else fill)
+		var ring := ring_colour
+		var last_charge := armed_now and ammo_full > 0 and ammo <= 1
+		if armed_now and (button == Buttons.LIGHT or button == Buttons.DROP_WEAPON):
+			ring = LAST_RING if last_charge and button == Buttons.LIGHT else ARMED_RING
+		elif button == Buttons.HEAVY and up_prompt:
+			ring = Color(ARMED_RING, 0.5 + 0.5 * pulse)
+		elif cooling:
+			ring = Color(ring_colour, ring_colour.a * 0.45)
 		draw_circle(center, radius, ring, false, 4.0 if button != Buttons.DROP_WEAPON else 5.0, true)
+		if cooling:
+			# The cooldown as a dark wedge that drains clockwise (one thick arc: no polygon to build).
+			var part := 1.0 if dodge_spent and dodge_wait <= 0.0 else dodge_wait
+			draw_arc(center, radius * 0.5, -PI / 2.0, -PI / 2.0 + TAU * part, 28, COOL_FILL, radius - 3.0)
+		elif button == Buttons.DODGE:
+			var back := (now - _dodge_ready_msec) / (READY_SEC * 1000.0)
+			if back >= 0.0 and back < 1.0:
+				draw_circle(center, radius + 10.0 * back, Color(1, 1, 1, 0.8 * (1.0 - back)), false, 5.0, true)
+		# The ring a press sends out.
+		if since_press >= 0.0 and since_press < RIPPLE_SEC and not dead:
+			var out := since_press / RIPPLE_SEC
+			draw_circle(center, rest * lerpf(1.0, 1.35, out), Color(1, 1, 1, 0.5 * (1.0 - out)), false, 4.0, true)
 		var text: String = PAD_BUTTONS[i][1]
 		var font_size := maxi(30, int(radius * 0.34)) # the small buttons' labels stay readable
 		var text_y := font_size * 0.35
@@ -456,12 +710,31 @@ func _draw() -> void:
 				draw_texture_rect(tex, Rect2(center + Vector2(-w / 2, -h / 2 - lift), Vector2(w, h)), false, Color(1, 1, 1, 0.95))
 			if button == Buttons.LIGHT:
 				text_y = radius * 0.2
-				_label(font, center + Vector2(0, radius * 0.62), WeaponInfo.verb(weapon), CAPTION_SIZE, ARMED_RING)
+				# Empty, Kick throws it (the sim's rule): say so in place of the verb.
+				var empty := ammo_full > 0 and ammo <= 0
+				_label(font, center + Vector2(0, radius * 0.62), EMPTY_VERB if empty else WeaponInfo.verb(weapon), CAPTION_SIZE,
+					LAST_RING if empty else ARMED_RING)
+				if ammo_full > 1 and ammo > 0:
+					_draw_charges(font, center + Vector2(radius * 0.72, -radius * 0.72), k, last_charge)
 			else:
 				text_y = radius * 0.72
 				font_size = 26
 		font_size = label_fit(font, text, font_size, radius, text_y)
-		_label(font, center + Vector2(0, text_y), text, font_size, LABEL)
+		_label(font, center + Vector2(0, text_y), text, font_size, Color(LABEL, 0.45) if cooling else LABEL)
+
+
+## What Kick says under its name once the weapon in hand is empty (Kick throws it then).
+const EMPTY_VERB := "Throw it"
+
+
+## The weapon's charges left, in a small badge on Kick's shoulder (red on the last one).
+func _draw_charges(font: Font, at: Vector2, k: float, last: bool) -> void:
+	var r := 26.0 * k
+	draw_circle(at, r, Color(0.05, 0.045, 0.07, 0.9))
+	draw_circle(at, r, LAST_RING if last else ARMED_RING, false, 3.0, true)
+	var text := str(mini(ammo, 99))
+	var font_size := int(30 * k) if text.length() < 2 else int(24 * k)
+	_label(font, at + Vector2(0, font_size * 0.36), text, font_size, Color.WHITE)
 
 
 ## The font size at which `text`, its baseline text_y below a button's centre, fits inside the

@@ -20,8 +20,9 @@ var size := SIZE_NORMAL
 const SIZE_NORMAL := 0
 const SIZE_BIG := 1
 const BIG_FROM_PLAYERS := 9
-## The order the 15 big-level spawn slots are used in, so any first 9 to 15 spread over the floor.
-const BIG_SPAWN_ORDER := [0, 14, 7, 3, 11, 1, 13, 5, 9, 2, 12, 6, 8, 4, 10]
+## The order the 15 big-level spawn slots are used in: from the middle out, so any first 2 to 15
+## spread over the floor and the two end slots are the last ones used (balance v1).
+const BIG_SPAWN_ORDER := [7, 3, 11, 5, 9, 1, 13, 2, 12, 6, 8, 4, 10, 0, 14]
 
 static var _graybox: StageDefinition
 ## Arena id -> its big level, built on first use.
@@ -75,8 +76,8 @@ static func size_for(players: int) -> int:
 
 
 ## The big level (StageScaling.Big, rooms v1 section 2.3): x stretched by 3/2 (truncated toward
-## zero), heights kept; hazards as wide as before on a centre moved out by 3/2; 15 spawn points 3 m
-## apart at y = 2; the blast zone's sides at +-25.2 m.
+## zero), heights kept; hazards as wide as before on a centre moved out by 3/2; 15 spawn points 2.8 m
+## apart at y = 2, the end ones 5.6 m inside the blast zone's sides at +-25.2 m.
 static func big(base: StageDefinition) -> StageDefinition:
 	var s := StageDefinition.new()
 	s.id = base.id
@@ -97,7 +98,7 @@ static func big(base: StageDefinition) -> StageDefinition:
 	var xs := PackedInt64Array()
 	var ys := PackedInt64Array()
 	for k: int in BIG_SPAWN_ORDER:
-		xs.append(Fx.from_int(-21 + 3 * k))
+		xs.append(Fx.ratio(-98 + 14 * k, 5)) # -19.6 + 2.8 k
 		ys.append(Fx.from_int(2))
 	s.spawn_x = xs
 	s.spawn_y = ys

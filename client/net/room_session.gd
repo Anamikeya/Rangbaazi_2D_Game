@@ -20,8 +20,9 @@ const PROP_BYTES := 17
 ## 4 five more weapons and each prop's timer, 5 the layout for all 100 weapons (combat spec v0.4,
 ## section 3.4): statuses on a fighter, and a prop's 16-bit timer, owner, supply and wear; and
 ## teams in lobby and start, where in a team match the STATE winner is the winning team's MVP. 6 health:
-## the same messages, but the server knocks a fighter out at 0 health.
-const PROTOCOL_VERSION := 6
+## the same messages, but the server knocks a fighter out at 0 health. 7 balance v1: the same
+## messages, but the server's sim has new knockback, spawns and Guts timing (sim version 11).
+const PROTOCOL_VERSION := 7
 # A fighter's status bits (byte 31 of a fighter in STATE).
 const STATUS_SLOWED := 1
 const STATUS_ROOTED := 2

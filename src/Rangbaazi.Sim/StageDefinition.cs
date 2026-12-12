@@ -78,7 +78,8 @@ public enum StageSize : byte { Normal = 0, Big = 1 }
 /// The big level (rooms v1, section 2.3): an arena's layout stretched in x only, by 3/2, as a pure
 /// function of the stage, so it adds nothing to the rollback state. Platforms are 1.5 times as wide
 /// at the same heights (the widest gap to a platform grows from 1.9 m to 2.85 m, inside a jump);
-/// hazards keep their width on a centre moved out by 1.5; 15 spawn points 3 m apart; the side blast
+/// hazards keep their width on a centre moved out by 1.5; 15 spawn points 2.8 m apart, the end ones
+/// 5.6 m inside the side blast zones (balance v1); the side blast
 /// zones 1.2 m past the 48 m floor's painted edge. The server picks the size once, at the start.
 /// Same numbers as client/sim/stage_definition.gd (big).
 /// </summary>
@@ -87,8 +88,11 @@ public static class StageScaling
     public const int BigFromPlayers = 9;
     public const int Num = 3, Den = 2;
 
-    /// <summary>The order the 15 spawn slots are used in, so any first 9 to 15 spread over the floor.</summary>
-    private static readonly int[] SpawnOrder = { 0, 14, 7, 3, 11, 1, 13, 5, 9, 2, 12, 6, 8, 4, 10 };
+    /// <summary>
+    /// The order the 15 spawn slots are used in: from the middle out, so any first 2 to 15 spread over
+    /// the floor and the two end slots are the last ones used (balance v1).
+    /// </summary>
+    private static readonly int[] SpawnOrder = { 7, 3, 11, 5, 9, 1, 13, 2, 12, 6, 8, 4, 10, 0, 14 };
 
     private static readonly FixVec2[] BigSpawns = MakeSpawns();
 
@@ -127,7 +131,7 @@ public static class StageScaling
     private static FixVec2[] MakeSpawns()
     {
         var spawns = new FixVec2[SpawnOrder.Length];
-        for (int i = 0; i < spawns.Length; i++) spawns[i] = new FixVec2(Fix.FromInt(-21 + 3 * SpawnOrder[i]), Fix.FromInt(2));
+        for (int i = 0; i < spawns.Length; i++) spawns[i] = new FixVec2(Fix.FromRatio(-98 + 14 * SpawnOrder[i], 5), Fix.FromInt(2)); // -19.6 + 2.8 k
         return spawns;
     }
 

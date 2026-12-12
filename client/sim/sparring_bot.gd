@@ -8,14 +8,21 @@ class_name SparringBot
 ##
 ## Walks to the nearest opponent, faces them, attacks in reach, jumps after them onto platforms
 ## above, walks off a floating platform if they're below, and recovers (air jump, up heavy, air
-## dodge). Jabs by default; heavies to punish and as finishers at high Josh. Spot-dodges attacks
+## dodge). Jabs by default; heavies to punish and as finishers: at high Josh, or at less on a target
+## near the stage's end, at jab range or with the side heavy's lunge from just outside it. Spot-dodges attacks
 ## about to hit it, timed to parry. Levels set attack odds, reaction time and dodge odds.
 
 enum Level { EASY, NORMAL, HARD }
 
 const RING_MARGIN := 2 * Fx.ONE # how close to the ring's edge a bot will stand
-const FINISHER_JOSH := 70
+## A heavy as a finisher (balance v1): jabs no longer launch far, so the ring-out is a heavy's job.
+## At FINISHER_JOSH anywhere, or from EDGE_FINISHER_JOSH on a target within EDGE_FINISHER_REACH of
+## the main stage's end the hit would launch them towards; 1 time in the odds.
+const FINISHER_JOSH := 60
 const FINISHER_ODDS := 3
+const EDGE_FINISHER_JOSH := 40
+const EDGE_FINISHER_ODDS := 2
+const EDGE_FINISHER_REACH := 8 * Fx.ONE
 const PARRY_LEAD := 3
 
 const HESITATE_SALT := -6510698340416275396 # 0xA5A55A5AC3C33C3C
@@ -35,6 +42,8 @@ static var EDGE_MARGIN := Fx.ONE
 static var STOP_DISTANCE := Fx.ratio(1, 8)
 static var LANDING_MARGIN := Fx.HALF
 static var LUNGE_ROOM := Fx.ratio(3, 2)
+## The side heavy's lunge reaches a target this far ahead (its 0.7 m of travel and 1.5 m hitbox).
+static var LUNGE_REACH := Fx.ratio(11, 5)
 static var THREAT_PADDING := Fx.HALF
 ## A weapon the bot throws (its row's cpuMax is -1) is thrown at an opponent lined up this close.
 static var THROW_RANGE := Fx.from_int(5)
@@ -155,7 +164,10 @@ static func think(state: GameState, rules: MatchRules, self_index: int, level: i
 		elif absi(dy) < Fx.ONE and not _hesitates(state.frame, self_index, skill[0]):
 			# Lunge room is measured on whatever it stands on: a floating platform's end is an edge too.
 			var ground: FxRect = rules.stage.platforms[floor_index] if floor_index >= 0 else stage
-			b |= _attack(me, op, ground, t, state.frame, self_index, toward, can_jab, can_heavy)
+			b |= _attack(me, op, ground, stage, t, state.frame, self_index, toward, can_jab, can_heavy)
+	elif floor_index >= 0 and can_heavy and me.weapon == Weapons.NONE and absi(dx) <= LUNGE_REACH and absi(dy) < Fx.ONE \
+			and _lunge_finisher(me, op, dir, rules.stage.platforms[floor_index], stage, state.frame, self_index, skill[0]):
+		b |= Buttons.HEAVY | toward # past jab range: the side heavy's lunge as a finisher
 	else:
 		# Walk after them, but only as far as the edge margin.
 		var goal := clampi(op.pos_x, stage.min_x + EDGE_MARGIN, stage.max_x - EDGE_MARGIN)
@@ -171,7 +183,30 @@ static func think(state: GameState, rules: MatchRules, self_index: int, level: i
 	return b
 
 
-static func _attack(me: Fighter, op: Fighter, ground: FxRect, t: FighterTuning, frame: int, self_index: int,
+## The finisher's odds on this target, launched in direction dir: EDGE_FINISHER_ODDS, FINISHER_ODDS,
+## or 0 when a heavy wouldn't ring them out yet.
+static func _finisher_odds(op: Fighter, dir: int, stage: FxRect) -> int:
+	var to_edge := stage.max_x - op.pos_x if dir > 0 else op.pos_x - stage.min_x
+	if op.josh >= EDGE_FINISHER_JOSH and to_edge <= EDGE_FINISHER_REACH:
+		return EDGE_FINISHER_ODDS
+	return FINISHER_ODDS if op.josh >= FINISHER_JOSH else 0
+
+
+## Whether to lunge with the side heavy at a target past jab range (the caller has checked the
+## reach, the height and the bot's hands): only as a finisher, with room for the lunge on the
+## platform it stands on, and only at a target who can't get a jab in first: one in the air, in
+## hitstun or in a dodge.
+static func _lunge_finisher(me: Fighter, op: Fighter, dir: int, ground: FxRect, stage: FxRect, frame: int, self_index: int, attack_odds: int) -> bool:
+	if op.grounded and op.action != Fighter.Action.HITSTUN and op.action != Fighter.Action.DODGE:
+		return false
+	var lunge_end := me.pos_x + LUNGE_ROOM * dir
+	if lunge_end <= ground.min_x or lunge_end >= ground.max_x:
+		return false
+	var odds := _finisher_odds(op, dir, stage)
+	return odds > 0 and not _hesitates(frame, self_index, attack_odds) and _picks_heavy(frame, self_index, odds)
+
+
+static func _attack(me: Fighter, op: Fighter, ground: FxRect, stage: FxRect, t: FighterTuning, frame: int, self_index: int,
 		toward: int, can_jab: bool, can_heavy: bool) -> int:
 	if me.grounded and can_heavy:
 		if op.action == A_STUNNED:
@@ -191,7 +226,8 @@ static func _attack(me: Fighter, op: Fighter, ground: FxRect, t: FighterTuning, 
 				return Buttons.HEAVY | toward
 			if left > t.moves.neutral_heavy.startup:
 				return Buttons.HEAVY
-		if op.josh >= FINISHER_JOSH and _picks_heavy(frame, self_index):
+		var odds := _finisher_odds(op, me.facing, stage)
+		if odds > 0 and _picks_heavy(frame, self_index, odds):
 			return Buttons.HEAVY | toward if room else Buttons.HEAVY
 	return Buttons.LIGHT if can_jab else Buttons.NONE
 
@@ -397,9 +433,9 @@ static func _hesitates(frame: int, self_index: int, odds: int) -> bool:
 	return roll.chance(odds - 1, odds)
 
 
-static func _picks_heavy(frame: int, self_index: int) -> bool:
+static func _picks_heavy(frame: int, self_index: int, odds: int) -> bool:
 	var roll := SimRandom.new(((frame & 0xFFFFFFFF) << 8) ^ (self_index & 0xFFFFFFFF) ^ HEAVY_SALT)
-	return roll.chance(1, FINISHER_ODDS)
+	return roll.chance(1, odds)
 
 
 ## Dodges 1 attack in `odds`, rolled once per attack (keyed by when it started and who threw it).

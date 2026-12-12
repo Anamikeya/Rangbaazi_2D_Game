@@ -28,7 +28,7 @@ static func make(title: String, options: Array, selected: int, on_pick: Callable
 		chip.toggle_mode = true
 		chip.button_group = row._group
 		chip.button_pressed = i == selected
-		chip.focus_mode = Control.FOCUS_NONE
+		UiFx.focus_ready(chip)
 		chip.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 		chip.custom_minimum_size = Vector2(0, height)
 		chip.add_theme_font_size_override("font_size", 34)

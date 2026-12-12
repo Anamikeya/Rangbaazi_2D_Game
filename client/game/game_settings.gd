@@ -15,8 +15,14 @@ static var arena := "rooftops"
 static var custom := ""
 ## Frames drawn per second (60 or 30). The game itself always runs at 60; 30 saves battery.
 static var max_fps := 60
-## Effects: shake on a hit you take. Off is calmer and a little cheaper.
+## Screen shake on a hit (Settings' "Screen shake"; the key keeps its first name, "effects"). Off
+## is calmer and a little cheaper.
 static var effects := true
+## The whole-screen flash on a heavy hit or a KO (Settings' "Flashes"), apart from the shake, so
+## someone who minds flashing light can turn it off and keep the shake.
+static var flashes := true
+## Vibration on a phone (Settings' "Vibration"): touch presses, hits and KOs (UiFx.haptic).
+static var haptics := true
 static var show_hitboxes := false
 static var show_debug := false
 ## The camera follows the fight (zooming in on it); off, the whole arena is always shown.
@@ -33,6 +39,9 @@ const TOUCH_SCALES := [0.85, 1.0, 1.15]
 const TOUCH_ALPHAS := [0.55, 1.0, 1.8]
 static var touch_scale := 1.0
 static var touch_alpha := 1.0
+## How many more times the touch controls prompt "Up + Heavy" off the stage: the prompt stops once
+## the recovery has been used this many times.
+static var up_hints_left := 3
 ## The host's last room choices, used when they host the next room (rooms v1, polish 4): the mode
 ## chip (0 free-for-all, or 2 to 4 teams) and the match length in minutes.
 const ROOM_TEAM_CHOICES := [0, 2, 3, 4]
@@ -67,6 +76,9 @@ static func load_settings() -> void:
 	if not FPS_CHOICES.has(max_fps):
 		max_fps = 60
 	effects = bool(cfg.get_value("graphics", "effects", true))
+	flashes = bool(cfg.get_value("graphics", "flashes", true))
+	haptics = bool(cfg.get_value("touch", "haptics", true))
+	up_hints_left = clampi(int(cfg.get_value("touch", "up_hints_left", 3)), 0, 3)
 	show_hitboxes = bool(cfg.get_value("graphics", "show_hitboxes", false))
 	# Settings saved before version 2 had the debug hitboxes on by default: turn them off once.
 	if int(cfg.get_value("player", "settings_version", 1)) < SETTINGS_VERSION:
@@ -121,6 +133,9 @@ static func save() -> void:
 	cfg.set_value("player", "custom", custom)
 	cfg.set_value("graphics", "max_fps", max_fps)
 	cfg.set_value("graphics", "effects", effects)
+	cfg.set_value("graphics", "flashes", flashes)
+	cfg.set_value("touch", "haptics", haptics)
+	cfg.set_value("touch", "up_hints_left", up_hints_left)
 	cfg.set_value("graphics", "show_hitboxes", show_hitboxes)
 	cfg.set_value("player", "settings_version", SETTINGS_VERSION)
 	cfg.set_value("graphics", "follow_camera", follow_camera)

@@ -202,8 +202,11 @@ public sealed class ArenaTests
             await SendInput(guest, Buttons.Right);
             await Task.Delay(5);
         }
+        // The next STATE in the queue may be from before the server read the first input (they
+        // were sent while states kept arriving), so read on for a few frames.
         byte[] later = await NextState(guest);
         Assert.True(Frame(later) > Frame(first));
+        for (int i = 0; i < 20 && X(later, 1) <= x0; i++) later = await NextState(guest);
         Assert.True(X(later, 1) > x0, $"x {X(later, 1)} should be > {x0}");
 
         // The host sends the room back to the lobby.
@@ -351,7 +354,7 @@ public sealed class ArenaTests
     [Fact]
     public void State_frames_have_the_protocol_5_layout()
     {
-        Assert.Equal(6, ArenaLimits.ProtocolVersion);
+        Assert.Equal(7, ArenaLimits.ProtocolVersion);
         Assert.Equal((34, 17), (ArenaBinary.FighterBytes, ArenaBinary.PropBytes));
         MatchRules rules = MatchRules.Room(Stages.Rooftops, 10);
         byte[] bytes = ArenaBinary.EncodeState(SharedState(rules), rules);

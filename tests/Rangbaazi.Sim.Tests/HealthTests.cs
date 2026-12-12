@@ -38,6 +38,7 @@ public class HealthTests
         Assert.Equal(MatchRules.StandardHealth, rules.Health);
         Assert.Equal(100, rules.Health);
         Assert.Equal(MatchRules.HealthGutsJosh, rules.GutsJosh);
+        Assert.Equal(MatchRules.HealthGutsDelayFrames, rules.GutsDelayFrames);
         Assert.Equal(rules.Health, rules.RageJosh);
         Assert.Equal(rules.Health, rules.KoJosh());
         Assert.Equal(4, rules.Stocks); // the rest is kept
@@ -45,6 +46,36 @@ public class HealthTests
         Assert.Equal(300, new MatchRules { Stage = TestStages.Wide }.KoJosh());
         Assert.Equal(MatchRules.StandardHealth, MatchRules.Room(TestStages.Wide, 1).Health);
         Assert.Equal(MatchRules.StandardHealth, MatchRules.BattleRoyale(TestStages.Wide, 3).Health);
+    }
+
+    /// <summary>
+    /// Balance v1: under health Guts pays out 2 s after the hit that started it, not 3 s (in rooms
+    /// and battle royale too); without health it stays 3 s.
+    /// </summary>
+    [Fact]
+    public void UnderHealthGutsPaysOutAfterTwoSeconds()
+    {
+        Assert.Equal(120, MatchRules.HealthGutsDelayFrames);
+        Assert.Equal(180, new MatchRules { Stage = TestStages.Wide }.GutsDelayFrames);
+        Assert.Equal(120, MatchRules.Room(TestStages.Wide, 1).GutsDelayFrames);
+        Assert.Equal(120, MatchRules.BattleRoyale(TestStages.Wide, 3).GutsDelayFrames);
+
+        MatchRules rules = WithHealth();
+        GameState s = Standing(rules, 0, 80);
+        s.Fighters[1].Josh = MatchRules.HealthGutsJosh - 4;
+        var jab = new[] { Buttons.Light, Buttons.None };
+        Simulation.Advance(s, rules, jab);
+        for (int f = 0; f < 20 && !s.Fighters[1].GutsUsed; f++) Idle(s, rules, 1);
+        int josh = s.Fighters[1].Josh;
+        Assert.True(josh >= MatchRules.HealthGutsJosh);
+        Assert.Equal(120, s.Fighters[1].GutsTimer);
+
+        Idle(s, rules, s.Fighters[1].HitStop + 119); // timers wait out the hit-stop
+        Assert.Equal(1, s.Fighters[1].GutsTimer);
+        Assert.Equal(0, s.Fighters[1].ArmorFrames);
+        Idle(s, rules, 1);
+        Assert.Equal(josh - rules.GutsHeal, s.Fighters[1].Josh);
+        Assert.Equal(rules.GutsArmorFrames, s.Fighters[1].ArmorFrames);
     }
 
     [Fact]

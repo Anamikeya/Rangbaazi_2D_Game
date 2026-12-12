@@ -430,6 +430,7 @@ internal sealed class ArenaRoom
             {
                 Stage = rules.Stage, TimeLimitFrames = MatchFrames, RagePercent = rules.RagePercent, RespawnShield = rules.RespawnShield,
                 Weapons = rules.Weapons, Hazards = rules.Hazards, Flurry = rules.Flurry, Signatures = rules.Signatures, Teams = rules.Teams,
+                Health = rules.Health, GutsJosh = rules.GutsJosh, GutsDelayFrames = rules.GutsDelayFrames, RageJosh = rules.RageJosh,
             };
         }
         Rules = rules;

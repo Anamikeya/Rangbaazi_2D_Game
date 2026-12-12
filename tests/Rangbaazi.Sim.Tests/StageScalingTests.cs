@@ -53,7 +53,7 @@ public class StageScalingTests
     }
 
     [Fact]
-    public void Fifteen_spawns_spread_over_the_floor_three_metres_apart()
+    public void Fifteen_spawns_spread_from_the_middle_out_and_nobody_starts_beside_the_blast_line()
     {
         StageDefinition big = Stages.ById("rooftops", StageSize.Big)!;
         FixRect floor = big.Platforms[0];
@@ -64,13 +64,22 @@ public class StageScalingTests
         {
             Assert.InRange(p.X.Raw, floor.MinX.Raw, floor.MaxX.Raw);
             Assert.Equal(Fix.FromInt(2), p.Y);
+            // Balance v1: 5.6 m or more from the side blast lines (it was 4.2 m, and slot 0 was the far left one).
+            Fix clear = Fix.FromRatio(28, 5) - Fix.FromRaw(1); // a fixed-point step of rounding
+            Assert.True(p.X - big.BlastZone.MinX >= clear && big.BlastZone.MaxX - p.X >= clear, $"{p.X} is beside the blast line");
         }
         var sorted = xs.OrderBy(x => x.Raw).ToList();
-        for (int i = 1; i < sorted.Count; i++) Assert.True(sorted[i] - sorted[i - 1] >= Fix.FromInt(3));
-        var first9 = xs.Take(9).ToList();
-        Assert.True(first9.Max() - first9.Min() >= Fix.FromInt(40), "the first 9 should span the floor");
-        // Every first n from 9 to 15 keeps its fighters at least 3 m apart (they are all distinct slots).
-        Assert.Equal(new[] { -21, 21, 0, -12, 12, -18, 18, -6, 6 }, first9.Select(x => (int)(x.Raw >> 16)).ToArray());
+        for (int i = 1; i < sorted.Count; i++) Assert.InRange((sorted[i] - sorted[i - 1]).Raw, Fix.FromRatio(14, 5).Raw - 1, Fix.FromRatio(14, 5).Raw + 1); // 2.8 m apart
+        // From the middle out: fighter 0 (the player, offline) starts in the centre, the first 9
+        // still span the floor, and the two end slots are the last ones used.
+        Assert.Equal(new[] { 0, -112, 112, -56, 56, -168, 168, -140, 140 }.Select(tenths => Fix.FromRatio(tenths, 10)), xs.Take(9));
+        Assert.Equal(Fix.FromRatio(-98, 5), xs[13]);
+        Assert.Equal(Fix.FromRatio(98, 5), xs[14]);
+        // The slots fill in mirrored pairs, so no first n leans to one side by more than one fighter.
+        for (int n = 1; n <= 15; n += 2)
+        {
+            Assert.InRange(xs.Take(n).Sum(x => x.Raw), -8, 8);
+        }
         // Every arena shares them.
         Assert.All(StageScaling.BigAll, s => Assert.Same(big.SpawnPoints, s.SpawnPoints));
     }

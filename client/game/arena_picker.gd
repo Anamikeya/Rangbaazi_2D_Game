@@ -11,6 +11,8 @@ signal chosen(stage_id: String)
 signal cancelled
 ## A CPU skill chip was tapped (only shown when opened for practice): SparringBot.Level.
 signal skill_picked(level: int)
+## Another arena came to the middle (a swipe, the slider, an arrow): the scene ticks.
+signal front_changed(stage_id: String)
 signal fighters_picked(count: int)
 signal lives_picked(lives: int)
 
@@ -36,8 +38,18 @@ var _owner: Label
 var _count: Label
 var _pick: Button
 var _skill_row: ChoiceRow
-var _fighters_box: VBoxContainer
-var _lives_box: VBoxContainer
+## Battle royale only (audit ui-ux-9): one row over the CPU skill chips, "Fighters" as a slider
+## with its ends labelled and "Lives each" as five chips, in place of two sliders stranded in the
+## top corners.
+var _royale_row: HBoxContainer
+var _fighters_label: Label
+var _fighters_slider: HSlider
+var _lives_row: ChoiceRow
+var _legend: Label
+var _front_seen := ""
+## How far the arena slider and the cards are lifted to make room for the royale row.
+var _lift := 0.0
+const ROYALE_ROW_H := 92.0
 var _syncing := false
 var _confirm_text := "Fight here"
 
@@ -79,7 +91,7 @@ func _ready() -> void:
 	_slider.offset_right = -260
 	_slider.offset_top = -244 - SLIDER_HEIGHT
 	_slider.offset_bottom = -244
-	_slider.focus_mode = Control.FOCUS_NONE
+	_slider.focus_mode = Control.FOCUS_NONE # the arrows already slide the arenas
 	_slider.value_changed.connect(func(v: float) -> void:
 		if not _syncing:
 			_target = v
@@ -97,6 +109,16 @@ func _ready() -> void:
 	_count.offset_bottom = -244
 	_count.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	add_child(_count)
+	# What the marks on the cards are (they had no legend).
+	_legend = Label.new()
+	_legend.text = "Bars are platforms.  Red boxes are danger zones."
+	_legend.add_theme_font_size_override("font_size", UiTheme.SMALL)
+	_legend.add_theme_color_override("font_color", UiTheme.TEXT_DIM)
+	_legend.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	_legend.set_anchors_and_offsets_preset(Control.PRESET_TOP_WIDE)
+	_legend.offset_top = 234
+	_legend.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	add_child(_legend)
 
 	# Practice only: how good the CPU is, every choice in view.
 	var skill_center := CenterContainer.new()
@@ -110,11 +132,46 @@ func _ready() -> void:
 	_skill_row.visible = false
 	skill_center.add_child(_skill_row)
 
-	# Battle royale only: how many fighters and how many lives, a slider each, in the top corners.
-	_fighters_box = _royale_slider(Control.PRESET_TOP_LEFT, 40.0, GameSettings.ROYALE_FIGHTERS_MIN, GameSettings.ROYALE_FIGHTERS_MAX,
-		func(v: int) -> void: fighters_picked.emit(v))
-	_lives_box = _royale_slider(Control.PRESET_TOP_RIGHT, -40.0 - ROYALE_BOX.x, GameSettings.ROYALE_LIVES_MIN, GameSettings.ROYALE_LIVES_MAX,
-		func(v: int) -> void: lives_picked.emit(v))
+	# Battle royale only: how many fighters (a slider, its ends labelled) and how many lives (five
+	# chips, every choice in view), in one row over the CPU skill chips.
+	var royale_center := CenterContainer.new()
+	royale_center.set_anchors_and_offsets_preset(Control.PRESET_BOTTOM_WIDE)
+	royale_center.offset_top = -236 - ROYALE_ROW_H - 8
+	royale_center.offset_bottom = -236 - 8
+	royale_center.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	add_child(royale_center)
+	_royale_row = HBoxContainer.new()
+	_royale_row.add_theme_constant_override("separation", 18)
+	_royale_row.custom_minimum_size = Vector2(1680, 0)
+	_royale_row.visible = false
+	royale_center.add_child(_royale_row)
+	_fighters_label = _small_label("", 36, UiTheme.TEXT)
+	_fighters_label.custom_minimum_size = Vector2(250, 0)
+	_royale_row.add_child(_fighters_label)
+	_royale_row.add_child(_small_label(str(GameSettings.ROYALE_FIGHTERS_MIN), UiTheme.SMALL, UiTheme.TEXT_DIM))
+	_fighters_slider = HSlider.new()
+	_fighters_slider.min_value = GameSettings.ROYALE_FIGHTERS_MIN
+	_fighters_slider.max_value = GameSettings.ROYALE_FIGHTERS_MAX
+	_fighters_slider.step = 1
+	_fighters_slider.custom_minimum_size = Vector2(420, 84)
+	_fighters_slider.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	UiFx.focus_ready(_fighters_slider)
+	_fighters_slider.value_changed.connect(func(v: float) -> void:
+		_royale_labels()
+		if not _syncing:
+			fighters_picked.emit(int(v)))
+	_royale_row.add_child(_fighters_slider)
+	_royale_row.add_child(_small_label(str(GameSettings.ROYALE_FIGHTERS_MAX), UiTheme.SMALL, UiTheme.TEXT_DIM))
+	var gap := Control.new()
+	gap.custom_minimum_size = Vector2(24, 0)
+	_royale_row.add_child(gap)
+	var lives: Array = []
+	for n in range(GameSettings.ROYALE_LIVES_MIN, GameSettings.ROYALE_LIVES_MAX + 1):
+		lives.append(str(n))
+	_lives_row = ChoiceRow.make("Lives each", lives, 0, func(i: int) -> void:
+		lives_picked.emit(GameSettings.ROYALE_LIVES_MIN + i), 190.0, 84.0)
+	_lives_row.custom_minimum_size = Vector2(740, 0)
+	_royale_row.add_child(_lives_row)
 
 	var bottom := HBoxContainer.new()
 	bottom.set_anchors_and_offsets_preset(Control.PRESET_BOTTOM_WIDE)
@@ -138,47 +195,25 @@ func _ready() -> void:
 	bottom.add_child(right)
 
 
-const ROYALE_BOX := Vector2(440, 130)
-
-
-## A labelled slider in a top corner; its label is set by _royale_labels().
-func _royale_slider(corner: int, left: float, from: int, to: int, picked: Callable) -> VBoxContainer:
-	var box := VBoxContainer.new()
-	box.set_anchors_and_offsets_preset(corner)
-	box.offset_left = left
-	box.offset_right = left + ROYALE_BOX.x
-	box.offset_top = 24
-	box.offset_bottom = 24 + ROYALE_BOX.y
-	box.visible = false
-	add_child(box)
-	var label := Label.new()
-	label.add_theme_font_size_override("font_size", 34)
-	label.add_theme_color_override("font_color", UiTheme.TEXT)
-	box.add_child(label)
-	var slider := HSlider.new()
-	slider.min_value = from
-	slider.max_value = to
-	slider.step = 1
-	slider.custom_minimum_size = Vector2(ROYALE_BOX.x, 76)
-	slider.focus_mode = Control.FOCUS_NONE
-	slider.value_changed.connect(func(v: float) -> void:
-		_royale_labels()
-		if not _syncing:
-			picked.call(int(v)))
-	box.add_child(slider)
-	return box
+func _small_label(text: String, font_size: int, colour: Color) -> Label:
+	var l := Label.new()
+	l.text = text
+	l.add_theme_font_size_override("font_size", font_size)
+	l.add_theme_color_override("font_color", colour)
+	l.vertical_alignment = VERTICAL_ALIGNMENT_CENTER
+	l.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	return l
 
 
 func _royale_labels() -> void:
-	var fighters := int((_fighters_box.get_child(1) as HSlider).value)
-	(_fighters_box.get_child(0) as Label).text = "Fighters: %d (you and %d CPUs)" % [fighters, fighters - 1]
-	var lives := int((_lives_box.get_child(1) as HSlider).value)
-	(_lives_box.get_child(0) as Label).text = "Lives each: %d" % lives
+	var fighters := int(_fighters_slider.value)
+	_fighters_label.text = "Fighters: %d" % fighters
+	_fighters_label.tooltip_text = "You and %d CPUs" % (fighters - 1)
 
 
-## The battle royale sliders' values: [fighters, lives].
+## The battle royale controls' values: [fighters, lives].
 func royale_values() -> Array:
-	return [int((_fighters_box.get_child(1) as HSlider).value), int((_lives_box.get_child(1) as HSlider).value)]
+	return [int(_fighters_slider.value), GameSettings.ROYALE_LIVES_MIN + maxi(0, _lives_row.selected())]
 
 
 ## Opens on this arena; confirm_text labels the pick button ("Fight here", "Use this arena").
@@ -186,13 +221,23 @@ func royale_values() -> Array:
 ## battle royale) shows the fighters and lives sliders at those values.
 func open(stage_id: String, confirm_text := "Fight here", skill := -1, fighters := 0, lives := 0) -> void:
 	_confirm_text = confirm_text
-	_fighters_box.visible = fighters > 0
-	_lives_box.visible = fighters > 0
+	_royale_row.visible = fighters > 0
+	# The royale row sits where the arena slider was: the slider, its count and the cards move up.
+	_lift = ROYALE_ROW_H + 8.0 if fighters > 0 else 0.0
+	_slider.offset_top = -244 - SLIDER_HEIGHT - _lift
+	_slider.offset_bottom = -244 - _lift
+	_count.offset_top = _slider.offset_top
+	_count.offset_bottom = _slider.offset_bottom
+	var safe := UiTheme.safe_insets()
+	_slider.offset_left = 260 + safe.x
+	_slider.offset_right = -260 - safe.z
+	_count.offset_left = -236 - safe.z
+	_count.offset_right = -40 - safe.z
 	if fighters > 0:
 		_syncing = true
-		(_fighters_box.get_child(1) as HSlider).value = fighters
-		(_lives_box.get_child(1) as HSlider).value = lives
+		_fighters_slider.value = fighters
 		_syncing = false
+		_lives_row.select(clampi(lives, GameSettings.ROYALE_LIVES_MIN, GameSettings.ROYALE_LIVES_MAX) - GameSettings.ROYALE_LIVES_MIN)
 		_royale_labels()
 	var i := 0
 	for k in _arenas.size():
@@ -203,7 +248,9 @@ func open(stage_id: String, confirm_text := "Fight here", skill := -1, fighters 
 	_skill_row.visible = skill >= 0
 	if skill >= 0:
 		_skill_row.select(skill)
+	_front_seen = current_id() # no tick for the arena it opens on
 	show()
+	UiFx.enter(self)
 	_refresh()
 
 
@@ -258,16 +305,31 @@ func _gui_input(event: InputEvent) -> void:
 		accept_event()
 
 
-## Arrows and Enter here; Esc and Android's back go through main.gd's back chain.
-func _unhandled_key_input(event: InputEvent) -> void:
-	if not visible or not event.is_pressed():
+## Keys and a pad: left and right slide the arenas and accept picks the one in the middle. Down
+## moves onto the controls under the cards (the royale row, the CPU skill chips, the buttons); up
+## from the top of them comes back to the arenas. Esc, a pad's B and Android's back go through
+## main.gd's back chain.
+func _unhandled_input(event: InputEvent) -> void:
+	if not visible or not event.is_pressed() or event is InputEventMouse or event is InputEventScreenTouch:
 		return
-	if event.is_action_pressed("ui_left"):
+	var on_controls := get_viewport().gui_get_focus_owner() != null
+	if event.is_action_pressed("ui_up") and on_controls:
+		get_viewport().gui_release_focus()
+	elif on_controls:
+		return
+	elif event.is_action_pressed("ui_left"):
 		step(-1)
 	elif event.is_action_pressed("ui_right"):
 		step(1)
 	elif event.is_action_pressed("ui_accept"):
 		chosen.emit(current_id())
+	elif event.is_action_pressed("ui_down"):
+		if _royale_row.visible:
+			UiFx.grab(_fighters_slider)
+		elif _skill_row.visible:
+			UiFx.grab(_skill_row.chip_at(maxi(0, _skill_row.selected())))
+		else:
+			UiFx.grab(_pick)
 	else:
 		return
 	get_viewport().set_input_as_handled()
@@ -287,8 +349,12 @@ func _card_rect(i: int) -> Rect2:
 	var s := size
 	var d := i - _offset
 	var scale := lerpf(1.0, 0.72, clampf(absf(d), 0.0, 1.0))
-	# Centred between the owner line and the slider.
-	var c := Vector2(s.x * 0.5 + d * (CARD.x + GAP), (240.0 + s.y - 244.0 - SLIDER_HEIGHT) * 0.5)
+	# Centred between the legend line and the slider; a little smaller when the royale row lifts
+	# the slider, so the card still clears both.
+	var top := 282.0
+	var bottom := s.y - 244.0 - SLIDER_HEIGHT - _lift
+	scale *= clampf((bottom - top - 16.0) / CARD.y, 0.6, 1.0)
+	var c := Vector2(s.x * 0.5 + d * (CARD.x + GAP), (top + bottom) * 0.5)
 	var size_now := CARD * scale
 	return Rect2(c - size_now / 2.0, size_now)
 
@@ -356,12 +422,15 @@ func _refresh() -> void:
 	_owner.text = "%s's arena" % ArtLibrary.fighter_name(owner) if owner != "" else ""
 	_count.text = count_text()
 	_pick.text = _confirm_text
+	if id != _front_seen:
+		_front_seen = id
+		front_changed.emit(id)
 
 
 func _button(text: String, width: float) -> Button:
 	var b := Button.new()
 	b.text = text
-	b.focus_mode = Control.FOCUS_NONE
+	UiFx.focus_ready(b)
 	b.custom_minimum_size = Vector2(width, 110)
 	b.add_theme_font_size_override("font_size", 42)
 	return b

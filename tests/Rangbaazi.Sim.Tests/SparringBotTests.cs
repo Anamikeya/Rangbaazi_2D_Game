@@ -393,26 +393,42 @@ public class SparringBotTests
     }
 
     [Fact]
-    public void ThrowsHeavyFinishersOnlyAtHighJoshAndNeverLungesOffTheEdge()
+    public void ThrowsHeavyFinishersOnlyAtHighJoshOrNearTheEdgeAndNeverLungesOffIt()
     {
-        GameState low = Standing(0, 1);
+        // Mid-stage (the target is 10 m from the end it would be launched to): only from FinisherJosh.
+        GameState low = Standing(-2, -1);
         low.Fighters[1].Josh = SparringBot.FinisherJosh - 1;
-        GameState high = Standing(0, 1);
+        GameState high = Standing(-2, -1);
         high.Fighters[1].Josh = SparringBot.FinisherJosh;
+        // Within EdgeFinisherReach of that end: already from EdgeFinisherJosh, and more often.
+        GameState nearLow = Standing(0, 1);
+        nearLow.Fighters[1].Josh = SparringBot.EdgeFinisherJosh - 1;
+        GameState near = Standing(0, 1);
+        near.Fighters[1].Josh = SparringBot.EdgeFinisherJosh;
         GameState edge = Standing(8, 9);
         edge.Fighters[1].Josh = 150;
+        Assert.True(SparringBot.EdgeFinisherJosh < SparringBot.FinisherJosh);
+        Assert.Equal(Rules.Stage.Platforms[0].MaxX - near.Fighters[1].Position.X, SparringBot.EdgeFinisherReach);
 
-        int sideHeavies = 0, edgeHeavies = 0;
+        int sideHeavies = 0, nearHeavies = 0, edgeHeavies = 0;
         for (int f = 0; f < 600; f++)
         {
-            low.Frame = high.Frame = edge.Frame = f;
+            low.Frame = high.Frame = nearLow.Frame = near.Frame = edge.Frame = f;
             Assert.Equal(Buttons.None, SparringBot.Think(low, Rules, 0) & Buttons.Heavy);
+            Assert.Equal(Buttons.None, SparringBot.Think(nearLow, Rules, 0) & Buttons.Heavy);
 
             Buttons b = SparringBot.Think(high, Rules, 0);
             if ((b & Buttons.Heavy) != 0)
             {
                 Assert.Equal(Buttons.Heavy | Buttons.Right, b); // room to lunge: side heavy
                 sideHeavies++;
+            }
+
+            Buttons n = SparringBot.Think(near, Rules, 0);
+            if ((n & Buttons.Heavy) != 0)
+            {
+                Assert.Equal(Buttons.Heavy | Buttons.Right, n);
+                nearHeavies++;
             }
 
             Buttons e = SparringBot.Think(edge, Rules, 0);
@@ -423,10 +439,78 @@ public class SparringBotTests
             }
         }
 
-        // About 1 attack in 2 frames (Hard), and 1 attack in FinisherOdds is a heavy.
+        // About 1 attack in 2 frames (Hard); 1 attack in FinisherOdds is a heavy, or 1 in
+        // EdgeFinisherOdds on a target near the end.
         int expected = 600 / 2 / SparringBot.FinisherOdds;
+        int expectedNear = 600 / 2 / SparringBot.EdgeFinisherOdds;
         Assert.InRange(sideHeavies, expected / 2, expected * 3 / 2);
-        Assert.InRange(edgeHeavies, expected / 2, expected * 3 / 2);
+        Assert.InRange(nearHeavies, expectedNear * 2 / 3, expectedNear * 3 / 2);
+        Assert.InRange(edgeHeavies, expectedNear * 2 / 3, expectedNear * 3 / 2);
+        Assert.True(nearHeavies > sideHeavies);
+    }
+
+    /// <summary>
+    /// Balance v1: past jab range the bot lunges with the side heavy as a finisher, but only at a
+    /// target who can't get a jab in first (in the air, in hitstun or in a dodge), within the
+    /// lunge's reach, with room for it, and empty-handed.
+    /// </summary>
+    [Fact]
+    public void LungesWithTheSideHeavyAsAFinisherOnlyAtATargetWhoCannotJabFirst()
+    {
+        static GameState At(int p2X, int josh, Action<GameState>? change = null)
+        {
+            GameState s = Standing(-3, p2X);
+            s.Fighters[1].Josh = josh;
+            change?.Invoke(s);
+            return s;
+        }
+        static void Lift(GameState s)
+        {
+            s.Fighters[1].Grounded = false;
+            s.Fighters[1].Position = new FixVec2(s.Fighters[1].Position.X, Fix.Half);
+        }
+        int josh = SparringBot.FinisherJosh;
+
+        var lunges = new[]
+        {
+            At(-1, josh, Lift),                                                     // in the air
+            At(-1, josh, s => { s.Fighters[1].Action = FighterAction.Hitstun; s.Fighters[1].HitstunFrames = 10; }),
+            At(-1, josh, s => s.Fighters[1].Action = FighterAction.Dodge),
+        };
+        var never = new[]
+        {
+            At(-1, josh),                                                           // standing free: it could jab first
+            At(-1, josh - 1, Lift),                                                 // not a finisher yet
+            At(0, josh, Lift),                                                      // 3 m: past the lunge's reach
+            At(-1, josh, s => { Lift(s); s.Fighters[0].Weapon = WeaponId.Belan; s.Fighters[0].WeaponSupply = 5; }), // armed
+            At(-1, josh, s =>                                                       // no room: the lunge would leave the stage
+            {
+                Lift(s);
+                s.Fighters[0].Position = new FixVec2(Fix.FromInt(8), Fix.Zero);
+                s.Fighters[1].Position = new FixVec2(Fix.FromInt(10), Fix.Half);
+                s.Fighters[1].Josh = 150;
+            }),
+        };
+
+        var counts = new int[lunges.Length];
+        for (int f = 0; f < 600; f++)
+        {
+            foreach (GameState s in never)
+            {
+                s.Frame = f;
+                Assert.Equal(Buttons.None, SparringBot.Think(s, Rules, 0) & Buttons.Heavy);
+            }
+            for (int i = 0; i < lunges.Length; i++)
+            {
+                lunges[i].Frame = f;
+                Buttons b = SparringBot.Think(lunges[i], Rules, 0);
+                if ((b & Buttons.Heavy) == 0) continue;
+                Assert.Equal(Buttons.Heavy | Buttons.Right, b); // the side heavy, towards them
+                counts[i]++;
+            }
+        }
+        int expected = 600 / 2 / SparringBot.FinisherOdds;
+        Assert.All(counts, n => Assert.InRange(n, expected / 2, expected * 3 / 2));
     }
 
     [Fact]

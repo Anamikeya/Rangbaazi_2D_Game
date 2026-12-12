@@ -133,6 +133,7 @@ public sealed class MatchRules
         RingEndCloseFrames = 20 * Simulation.TicksPerSecond,
         Health = StandardHealth,
         GutsJosh = HealthGutsJosh,
+        GutsDelayFrames = HealthGutsDelayFrames,
         RageJosh = StandardHealth,
         RagePercent = 50,
         RespawnShield = 20,
@@ -147,13 +148,19 @@ public sealed class MatchRules
     public const int HealthGutsJosh = 70;
 
     /// <summary>
+    /// With health, Guts pays out after 2 s, not GutsDelayFrames' 3 s (balance v1): in a crowd a
+    /// fighter at 30 health rarely lived 3 s more.
+    /// </summary>
+    public const int HealthGutsDelayFrames = 120;
+
+    /// <summary>
     /// These rules with <see cref="StandardHealth"/>: a fighter knocked out at 0 health, Guts at
-    /// <see cref="HealthGutsJosh"/> and rage full at 0 health.
+    /// <see cref="HealthGutsJosh"/> after <see cref="HealthGutsDelayFrames"/> and rage full at 0 health.
     /// </summary>
     public MatchRules WithHealth() => new()
     {
         Stage = Stage, Tuning = Tuning, Stocks = Stocks, RespawnFrames = RespawnFrames, MaxJosh = MaxJosh,
-        Health = StandardHealth, Guts = Guts, GutsJosh = HealthGutsJosh, GutsDelayFrames = GutsDelayFrames,
+        Health = StandardHealth, Guts = Guts, GutsJosh = HealthGutsJosh, GutsDelayFrames = HealthGutsDelayFrames,
         GutsHeal = GutsHeal, GutsArmorFrames = GutsArmorFrames, MinHitStop = MinHitStop, MaxHitStop = MaxHitStop,
         TimeLimitFrames = TimeLimitFrames, KoCreditFrames = KoCreditFrames, RagePercent = RagePercent,
         RageJosh = StandardHealth, RespawnShield = RespawnShield, Flurry = Flurry, Hazards = Hazards,
@@ -172,6 +179,7 @@ public sealed class MatchRules
         TimeLimitFrames = minutes * 60 * Simulation.TicksPerSecond,
         Health = StandardHealth,
         GutsJosh = HealthGutsJosh,
+        GutsDelayFrames = HealthGutsDelayFrames,
         RageJosh = StandardHealth,
         RagePercent = 50,
         RespawnShield = 20,
@@ -198,9 +206,11 @@ public static partial class Simulation
     /// client/sim. 8: the weapon table, prop slots by fighter count, fizzling shots, the placed-prop
     /// limit, the statuses' state, teams, the six-slot record and weighted crates (combat spec v0.4);
     /// team wins, big stages (rooms v1). 9: the ring, and a stock match one team can win (battle
-    /// royale v1). 10: health, a fighter knocked out where they stand at 0 (polish v1).
+    /// royale v1). 10: health, a fighter knocked out where they stand at 0 (polish v1). 11: balance v1
+    /// (docs/design/balance-v1.md): the jab launches less and the heavies more, Guts under health
+    /// pays out after 2 s, the big level's spawns start in the middle, and the CPU finishes with heavies.
     /// </summary>
-    public const int SimVersion = 10;
+    public const int SimVersion = 11;
 
     /// <summary>Most fighters in one match: online rooms hold up to 15 players (one spare slot).</summary>
     public const int MaxFighters = 16;

@@ -5,6 +5,11 @@ extends Control
 ## duel), and a box to join a room by its code. Settings sits top right. Built from code; the
 ## scene (main.gd) listens to the signals.
 ##
+## It arrives with a little life (audit ui-ux-7): the page fades up, the cards land one after
+## another, the title breathes, the fighter stands large and moves, and PLAY WITH FRIENDS pulses
+## gently. How to play is a button here (ui-ux-8), not only in a match. Keys and pads start on
+## PLAY WITH FRIENDS (focus_default).
+##
 ## On a phone the on-screen keyboard covers the lower half of the screen, where the room-code box
 ## sits. While the box is being typed in there, the menu shows just the join row and the message,
 ## in the top part of the screen. A tap outside the box puts the keyboard away.
@@ -16,6 +21,7 @@ signal create_requested # a 1v1 duel room (OnlineSession)
 signal join_requested(code: String)
 signal settings_requested
 signal fighter_requested
+signal help_requested # How to play, from the menu
 ## A button on the error banner: "host" (host a room), "rejoin" (the room in `arg`), "refresh" (the
 ## web page), "update" (the app's store page) or "dismiss".
 signal error_action(action: String, arg: String)
@@ -27,7 +33,13 @@ const COMPACT_HEIGHT := 0.42
 
 var _code_edit: LineEdit
 var _name_edit: LineEdit
-var _fighter: ArtPreview
+var _fighter: FighterStage
+var _title: Label
+var _host: Button
+var _royale_sub: Label
+var _code_hint: Label
+var _cards: Array[Control] = []
+var _error_text := ""
 var _fighter_button: Button
 var _fighter_name: Label
 var _fighter_role: Label
@@ -97,7 +109,7 @@ func _ready() -> void:
 
 	# The chosen arena shows through, dimmed (main.gd draws it behind the menu).
 	var backdrop := ColorRect.new()
-	backdrop.color = Color(0.05, 0.045, 0.07, 0.74)
+	backdrop.color = Color(UiTheme.BACKDROP, UiTheme.BACKDROP_MENU)
 	backdrop.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
 	add_child(backdrop)
 
@@ -122,7 +134,9 @@ func _ready() -> void:
 	var title := _label("RANGBAAZI", 104, UiTheme.ACCENT, HORIZONTAL_ALIGNMENT_LEFT)
 	title.add_theme_constant_override("outline_size", 10)
 	title.add_theme_color_override("font_outline_color", Color(0, 0, 0, 0.6))
+	title.size_flags_horizontal = Control.SIZE_SHRINK_BEGIN
 	heading.add_child(title)
+	_title = title
 	heading.add_child(_label("Rooftop brawls for up to 15. Drain their health or knock them off.", 30, UiTheme.TEXT_DIM, HORIZONTAL_ALIGNMENT_LEFT))
 	var sideways := "Turn your phone sideways to play." if OS.has_feature("web_ios") else "Tap anywhere to play in landscape."
 	_sideways_hint = _label(sideways, 34, UiTheme.ACCENT, HORIZONTAL_ALIGNMENT_LEFT)
@@ -140,7 +154,6 @@ func _ready() -> void:
 		_quit_button = _button("Quit game")
 		_quit_button.custom_minimum_size = Vector2(300, 96)
 		_quit_button.size_flags_vertical = Control.SIZE_SHRINK_CENTER
-		_quit_button.focus_mode = Control.FOCUS_NONE
 		_quit_button.pressed.connect(ask_quit)
 		top.add_child(_quit_button)
 		_quit_row = UiTheme.confirm_row("Quit?", "No", "Yes", cancel_quit, func() -> void: get_tree().quit(), 96.0, 44)
@@ -162,20 +175,20 @@ func _ready() -> void:
 	you.add_theme_constant_override("separation", 10)
 	you_box.add_child(you)
 	you.add_child(_label("YOUR FIGHTER", 30, UiTheme.TEXT_DIM))
-	_fighter = ArtPreview.new()
+	# Large in its card, breathing, and now and then showing off (FighterStage).
+	_fighter = FighterStage.new()
 	_fighter.custom_minimum_size = Vector2(0, 280)
 	_fighter.size_flags_vertical = Control.SIZE_EXPAND_FILL
 	_fighter.fighter_id = GameSettings.character
-	_fighter.clip = "select_pose"
-	_fighter.framed = false
+	_fighter.tappable = true
 	_fighter.pressed.connect(func() -> void: fighter_requested.emit())
 	you.add_child(_fighter)
 	_fighter_name = _label("", 52, UiTheme.ACCENT)
 	you.add_child(_fighter_name)
-	_fighter_role = _label("", 30, UiTheme.TEXT_DIM)
+	_fighter_role = _label("", UiTheme.SMALL, UiTheme.TEXT_DIM)
 	you.add_child(_fighter_role)
 	_fighter_button = _button("Change fighter")
-	_fighter_button.custom_minimum_size = Vector2(0, 92)
+	_fighter_button.custom_minimum_size = Vector2(0, 88)
 	_fighter_button.add_theme_font_size_override("font_size", 36)
 	_fighter_button.pressed.connect(func() -> void: fighter_requested.emit())
 	you.add_child(_fighter_button)
@@ -201,9 +214,11 @@ func _ready() -> void:
 	play.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	main.add_child(play)
 
-	var host := _card("PLAY WITH FRIENDS", "Host a room for up to 15 players and share its code", true)
+	var host := _card("PLAY WITH FRIENDS", "Online: host a room for up to 15 and share its code", true)
 	host.pressed.connect(func() -> void: host_requested.emit())
+	host.set_meta(&"ui_no_scale", true) # it has its own pulse (and dip) in _process
 	play.add_child(host)
+	_host = host
 
 	var join_row := HBoxContainer.new()
 	join_row.add_theme_constant_override("separation", 20)
@@ -224,6 +239,10 @@ func _ready() -> void:
 	_join_button.disabled = true
 	_join_button.pressed.connect(_try_join)
 	join_row.add_child(_join_button)
+	# Why Join is still grey, while a code is being typed.
+	_code_hint = _label("Room codes are %d to %d letters or digits" % [MIN_CODE, MAX_CODE], UiTheme.SMALL, UiTheme.TEXT_DIM)
+	_code_hint.visible = false
+	play.add_child(_code_hint)
 
 	# The error banner, right under the join row it is usually about.
 	_error_box = PanelContainer.new()
@@ -238,7 +257,8 @@ func _ready() -> void:
 	var banner_row := HBoxContainer.new()
 	banner_row.add_theme_constant_override("separation", 16)
 	_error_box.add_child(banner_row)
-	_error_label = _label("", 32, UiTheme.TEXT, HORIZONTAL_ALIGNMENT_LEFT)
+	banner_row.add_child(ErrorMark.new())
+	_error_label = _label("", UiTheme.BODY, UiTheme.TEXT, HORIZONTAL_ALIGNMENT_LEFT)
 	_error_label.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 	_error_label.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	_error_label.vertical_alignment = VERTICAL_ALIGNMENT_CENTER
@@ -252,26 +272,58 @@ func _ready() -> void:
 	more.add_theme_constant_override("separation", 20)
 	more.size_flags_vertical = Control.SIZE_EXPAND_FILL
 	play.add_child(more)
-	_practice_button = _card("PRACTICE", "Fight the CPU. Works offline", false)
+	_practice_button = _card("PRACTICE", "You against the CPU. Offline", false)
 	_practice_button.pressed.connect(func() -> void: practice_requested.emit())
 	more.add_child(_practice_button)
-	var royale := _card("BATTLE ROYALE", "Last one standing, offline", false)
+	var royale := _card("BATTLE ROYALE", "", false)
 	royale.pressed.connect(func() -> void: royale_requested.emit())
 	more.add_child(royale)
-	var duel := _card("1v1 DUEL", "One friend, one link", false)
+	_royale_sub = royale.get_meta(&"subtitle") as Label
+	var duel := _card("1v1 DUEL", "Online: send one friend the link", false)
 	duel.pressed.connect(func() -> void: create_requested.emit())
 	more.add_child(duel)
 
-	var keys := _label("How to play is in the match menu. Keyboard, gamepad and touch all work.", 30, UiTheme.TEXT_DIM)
+	# How to play is a button here too, not only in a match (audit ui-ux-8).
+	var foot := HBoxContainer.new()
+	foot.add_theme_constant_override("separation", 24)
+	play.add_child(foot)
+	var help := _button("How to play")
+	help.custom_minimum_size = Vector2(340, 88)
+	help.add_theme_font_size_override("font_size", 38)
+	help.pressed.connect(func() -> void: help_requested.emit())
+	foot.add_child(help)
+	var keys := _label("Keyboard, gamepad and touch all work.", UiTheme.SMALL, UiTheme.TEXT_DIM, HORIZONTAL_ALIGNMENT_LEFT)
 	keys.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
-	play.add_child(keys)
-	_full_only = [top, you_box, host, more, keys]
+	keys.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	keys.vertical_alignment = VERTICAL_ALIGNMENT_CENTER
+	foot.add_child(keys)
+	_full_only = [top, you_box, host, more, foot]
+	_cards = [you_box, host, join_row, _practice_button, royale, duel, foot]
+	_refresh_royale()
+
+
+## The battle royale card says how many CPUs, from the picker's last choice.
+func _refresh_royale() -> void:
+	if _royale_sub != null:
+		_royale_sub.text = "You against %d CPUs, last one standing. Offline" % (GameSettings.royale_fighters - 1)
 
 
 func _process(_delta: float) -> void:
 	_set_compact(_typing_on_phone())
 	var upright := size.y > size.x
 	_sideways_hint.visible = upright and TouchControls.handheld() and not _compact
+	if not visible or UiFx.instant:
+		return
+	# A little life: the title breathes and tilts, PLAY WITH FRIENDS pulses (and dips while held).
+	var t := Time.get_ticks_msec() / 1000.0
+	_title.pivot_offset = Vector2(0.0, _title.size.y * 0.6)
+	_title.scale = Vector2.ONE * (1.0 + 0.012 * sin(t * TAU / 3.2))
+	_title.rotation = deg_to_rad(0.5) * sin(t * TAU / 4.6)
+	_host.pivot_offset = _host.size / 2.0
+	var beat := RoomScreen.start_pulse(t)
+	var held := _host.get_draw_mode() == BaseButton.DRAW_PRESSED or _host.get_draw_mode() == BaseButton.DRAW_HOVER_PRESSED
+	_host.scale = Vector2.ONE * (0.975 if held else 1.0 + 0.012 * beat)
+	_host.self_modulate = Color(1.0 + 0.08 * beat, 1.0 + 0.08 * beat, 1.0 + 0.08 * beat)
 
 
 ## A tap or click outside the room-code box puts the on-screen keyboard away (clicks on the
@@ -308,11 +360,29 @@ func _set_compact(on: bool) -> void:
 ## session's end code and the room it was in (for the banner's buttons, error_actions; `hosting`:
 ## hosting a room the server never opened).
 func open(message: String = "", focus := true, code := "", room := "", hosting := false) -> void:
+	_refresh_royale()
+	UiTheme.apply_safe_margins(_center, 70.0, 36.0, 36.0)
+	var arriving := not visible
 	show_error(message, code, room, hosting)
 	cancel_quit()
 	show()
+	if arriving:
+		# The page fades up and the cards land one after another (a quarter of a second in all;
+		# everything takes a tap from the first frame).
+		UiFx.enter(self, 0.0)
+		for i in _cards.size():
+			UiFx.arrive(_cards[i], 0.03 + 0.035 * i)
+		_fighter.pop()
 	if focus:
-		_practice_button.grab_focus()
+		focus_default()
+
+
+## Keys and pads start on the main thing to do here.
+func focus_default() -> void:
+	if quit_asked():
+		UiFx.grab(_quit_row.get_child(1) as Control) # "No"
+	else:
+		UiFx.grab(_host)
 
 
 ## Android's back (or Esc) on the bare menu: asks "Quit?  No / Yes" instead of quitting.
@@ -359,6 +429,12 @@ func show_error(message: String, code := "", room := "", hosting := false) -> vo
 	_error_label.text = message
 	_error_room = room
 	_error_box.visible = message != ""
+	# A new error lands with a sound and a shake, so a failed join doesn't pass unnoticed.
+	if message != "" and message != _error_text and is_inside_tree():
+		UiFx.ui_sound("error")
+		UiFx.haptic("error")
+		UiFx.shake.call_deferred(_error_box, 10.0)
+	_error_text = message
 	for c in _error_buttons.get_children():
 		_error_buttons.remove_child(c)
 		c.queue_free()
@@ -368,11 +444,13 @@ func show_error(message: String, code := "", room := "", hosting := false) -> vo
 	for a: Array in error_actions(code, room, OS.has_feature("web"), hosting):
 		var b := Button.new()
 		b.text = str(a[0])
-		b.focus_mode = Control.FOCUS_NONE
+		UiFx.focus_ready(b)
 		b.custom_minimum_size = Vector2(150, 96)
 		b.add_theme_font_size_override("font_size", 34)
 		if first and a[1] != "dismiss":
+			# The way forward is the big one; OK (dismiss) stays, smaller, beside it.
 			UiTheme.make_primary(b)
+			b.custom_minimum_size = Vector2(260, 96)
 		first = false
 		var action := str(a[1])
 		b.pressed.connect(func() -> void:
@@ -390,6 +468,7 @@ func _on_code_changed(text: String) -> void:
 		_code_edit.text = clean
 		_code_edit.caret_column = mini(caret, clean.length())
 	_join_button.disabled = not is_valid_code(clean)
+	_code_hint.visible = clean.length() > 0 and clean.length() < MIN_CODE
 
 
 func _try_join() -> void:
@@ -400,8 +479,18 @@ func _try_join() -> void:
 		show_error("Room codes are %d to %d letters or digits." % [MIN_CODE, MAX_CODE])
 
 
+## A name for someone who hasn't typed one, so a lobby of new players isn't four of "Player": the
+## fighter's name and two digits ("Shan42"), cleaned the way every name is.
+static func suggested_name(fighter_name: String, number: int) -> String:
+	var base := GameSettings.clean_name(fighter_name).replace(" ", "")
+	if base == "":
+		base = "Player"
+	return GameSettings.clean_name("%s%02d" % [base.left(10), posmod(number, 100)])
+
+
 func _button(text: String) -> Button:
 	var b := Button.new()
+	UiFx.focus_ready(b)
 	b.text = text
 	b.custom_minimum_size = Vector2(0, 120)
 	b.add_theme_font_size_override("font_size", 44)
@@ -412,6 +501,7 @@ func _button(text: String) -> Button:
 ## with the accent colour, so the eye lands on it first.
 func _card(title: String, subtitle: String, primary: bool) -> Button:
 	var b := Button.new()
+	UiFx.focus_ready(b)
 	b.custom_minimum_size = Vector2(0, 170)
 	b.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	b.size_flags_vertical = Control.SIZE_EXPAND_FILL
@@ -425,14 +515,17 @@ func _card(title: String, subtitle: String, primary: bool) -> Button:
 	lines.add_theme_constant_override("separation", 4)
 	lines.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	b.add_child(lines)
-	var dark := Color("1b1a22")
-	var t := _label(title, 54 if primary else 46, dark if primary else UiTheme.TEXT)
+	var dark := UiTheme.INK
+	var t := _label(title, 54 if primary else 44, dark if primary else UiTheme.TEXT)
 	t.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	lines.add_child(t)
-	var sub := _label(subtitle, 26, Color(dark, 0.8) if primary else UiTheme.TEXT_DIM)
+	var sub := _label(subtitle, 32 if primary else UiTheme.SMALL, Color(dark, 0.85) if primary else UiTheme.TEXT_DIM)
 	sub.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	sub.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 	lines.add_child(sub)
+	if primary:
+		b.set_meta(&"ui_sound", "confirm")
+	b.set_meta(&"subtitle", sub)
 	return b
 
 
@@ -449,3 +542,17 @@ func _spacer(height: float) -> Control:
 	var c := Control.new()
 	c.custom_minimum_size = Vector2(0, height)
 	return c
+
+
+## The error banner's sign: a "!" on a disc in the error colour, drawn here (no image files).
+class ErrorMark extends Control:
+	func _init() -> void:
+		custom_minimum_size = Vector2(56, 56)
+		size_flags_vertical = Control.SIZE_SHRINK_CENTER
+		mouse_filter = Control.MOUSE_FILTER_IGNORE
+
+	func _draw() -> void:
+		var c := size / 2.0
+		draw_circle(c, 26.0, UiTheme.ERROR)
+		draw_rect(Rect2(c.x - 4.0, c.y - 16.0, 8.0, 19.0), UiTheme.INK)
+		draw_circle(c + Vector2(0, 12.0), 4.5, UiTheme.INK)

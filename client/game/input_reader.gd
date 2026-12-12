@@ -11,8 +11,15 @@ class_name InputReader
 ##     connected pad and P2 the second; with one person on this device (online, or practice
 ##     against the CPU) P1 has every pad, so a pad still works when the OS lists a non-pad
 ##     device first (some Android phones report their fingerprint sensor as a joypad).
+##   One person at this device (online, rooms, practice against the CPU): the arrows move and aim
+##     as well, W and the Up arrow also jump, and Z / X / C / V are Kick / Heavy / Dodge / Throw
+##     beside the arrows (read(.., .., true): the `solo` keys), so someone who reaches for the
+##     arrow keys on a laptop can play. Two people at one keyboard keep their own keys.
 ##   Menu and practice keys: F2 P2 CPU / human, F3 CPU level, F4 Guts on / off,
-##     F5 or R restart (rematch online), Esc back to the menu. Pad: Start restart, Back menu.
+##     F5 or R restart (rematch online), Esc back to the menu. Pad: Start pauses (the match menu),
+##     Back goes back.
+##   Quick taps: note(event) remembers every fighter key or pad button pressed since the last
+##     take_tapped(), so a tap shorter than a sim tick still reaches the sim (see InputFilter).
 ##
 ## Reading only: nothing here touches GameState. The touch controls (TouchControls) are read
 ## separately and OR'ed into P1's buttons by the scene.
@@ -24,6 +31,8 @@ const TOGGLE_CPU := &"rb_toggle_cpu"
 const CPU_LEVEL := &"rb_cpu_level"
 const TOGGLE_GUTS := &"rb_toggle_guts"
 const BACK := &"rb_back"
+## A pad's Start: opens and closes the match menu (it used to restart at once).
+const PAUSE := &"rb_pause"
 
 ## Sim buttons and their action-name suffixes. KEYS and PAD_BUTTONS use the same order.
 const BUTTONS := [
@@ -45,11 +54,25 @@ const PAD_BUTTONS := [
 	JOY_BUTTON_A, JOY_BUTTON_X, JOY_BUTTON_Y, JOY_BUTTON_RIGHT_SHOULDER, JOY_BUTTON_LEFT_SHOULDER, JOY_BUTTON_B,
 ]
 
+## One person at the keyboard: more keys for the same fighter, in BUTTONS order (0: none). The
+## arrows move and aim; Z / X / C / V sit under the left hand of someone steering with them.
+const SOLO_KEYS := [KEY_NONE, KEY_NONE, KEY_NONE, KEY_NONE, KEY_NONE, KEY_Z, KEY_X, KEY_C, KEY_V, KEY_NONE]
+## One person at the keyboard: these keys jump as well as aim up.
+const SOLO_JUMP_KEYS := [KEY_W, KEY_UP]
+const SOLO_JUMP := &"solo_up_jump"
+
 ## Stick past this counts as held (same dead zone as the C# bindings).
 const DEAD_ZONE := 0.4
 
 ## _actions[player][i] is the key action for BUTTONS[i]; filled by register().
 static var _actions: Array = []
+## The solo keys' actions, in BUTTONS order (&"" where there is none).
+static var _solo: Array[StringName] = []
+## Buttons pressed since the last take_tapped(): by each player's keys, by the solo keys, and by
+## each pad (device -> buttons).
+static var _tapped_keys := PackedInt32Array([0, 0])
+static var _tapped_solo := 0
+static var _tapped_pads: Dictionary[int, int] = {}
 
 
 ## Adds the actions and their default keys to the InputMap. Safe to call more than once.
@@ -66,7 +89,15 @@ static func register() -> void:
 			InputMap.action_add_event(action, _key_event(KEYS[p][i]))
 		_actions.append(names)
 
-	_add_global(RESTART, [KEY_F5, KEY_R], JOY_BUTTON_START)
+	for i in BUTTONS.size():
+		var solo := StringName("solo_%s" % SUFFIXES[i]) if SOLO_KEYS[i] != KEY_NONE else &""
+		_solo.append(solo)
+		if solo != &"":
+			_add_global(solo, [SOLO_KEYS[i]])
+	_add_global(SOLO_JUMP, SOLO_JUMP_KEYS)
+
+	_add_global(RESTART, [KEY_F5, KEY_R])
+	_add_global(PAUSE, [], JOY_BUTTON_START)
 	_add_global(TOGGLE_CPU, [KEY_F2])
 	_add_global(CPU_LEVEL, [KEY_F3])
 	_add_global(TOGGLE_GUTS, [KEY_F4])
@@ -75,15 +106,19 @@ static func register() -> void:
 
 ## This player's held keys and pad buttons as Buttons flags (unknown bits masked off).
 ## every_pad: P1 reads every connected pad (only one person plays on this device).
-static func read(player: int, every_pad := false) -> int:
+## solo: P1 also reads player 2's keys (the arrows, the numpad) and the solo keys.
+static func read(player: int, every_pad := false, solo := false) -> int:
 	if player < 0 or player >= PLAYERS:
 		return Buttons.NONE
 	register()
-	var names: Array[StringName] = _actions[player]
-	var b := Buttons.NONE
-	for i in BUTTONS.size():
-		if Input.is_action_pressed(names[i]):
-			b |= BUTTONS[i]
+	var b := _held_keys(player)
+	if solo and player == 0:
+		b |= _held_keys(1)
+		for i in BUTTONS.size():
+			if _solo[i] != &"" and Input.is_action_pressed(_solo[i]):
+				b |= BUTTONS[i]
+		if Input.is_action_pressed(SOLO_JUMP):
+			b |= Buttons.JUMP
 	var pads := Input.get_connected_joypads()
 	pads.sort()
 	if every_pad and player == 0:
@@ -94,12 +129,84 @@ static func read(player: int, every_pad := false) -> int:
 	return b & Buttons.KNOWN
 
 
+static func _held_keys(player: int) -> int:
+	var names: Array[StringName] = _actions[player]
+	var b := Buttons.NONE
+	for i in BUTTONS.size():
+		if Input.is_action_pressed(names[i]):
+			b |= BUTTONS[i]
+	return b
+
+
+## Remembers a fighter key or pad button going down (call for every input event), so a press let go
+## again before the next sim tick is not lost: take_tapped() hands it over.
+static func note(event: InputEvent) -> void:
+	if not event.is_pressed() or event.is_echo():
+		return
+	if event is InputEventKey:
+		register()
+		for p in PLAYERS:
+			var names: Array[StringName] = _actions[p]
+			for i in BUTTONS.size():
+				if event.is_action(names[i]):
+					_tapped_keys[p] |= BUTTONS[i]
+		for i in BUTTONS.size():
+			if _solo[i] != &"" and event.is_action(_solo[i]):
+				_tapped_solo |= BUTTONS[i]
+		if event.is_action(SOLO_JUMP):
+			_tapped_solo |= Buttons.JUMP
+	elif event is InputEventJoypadButton:
+		var pad := event as InputEventJoypadButton
+		var i := PAD_BUTTONS.find(pad.button_index)
+		if i >= 0:
+			_tapped_pads[pad.device] = int(_tapped_pads.get(pad.device, 0)) | (BUTTONS[i] as int)
+
+
+## The buttons this player pressed since the last call (still down or not), with the same players,
+## pads and solo keys as read(); then forgets them.
+static func take_tapped(player: int, every_pad := false, solo := false) -> int:
+	if player < 0 or player >= PLAYERS:
+		return Buttons.NONE
+	var b := _tapped_keys[player]
+	_tapped_keys[player] = 0
+	if player == 0:
+		if solo:
+			b |= _tapped_keys[1] | _tapped_solo
+			_tapped_keys[1] = 0
+		_tapped_solo = 0 # two people playing: the solo keys' taps are nobody's, and must not pile up
+	if not _tapped_pads.is_empty():
+		var pads := Input.get_connected_joypads()
+		pads.sort()
+		for device: int in _tapped_pads.keys():
+			var at := pads.find(device)
+			if (every_pad and player == 0) or at == player:
+				b |= _tapped_pads[device]
+				_tapped_pads.erase(device)
+			elif at < 0 or at >= PLAYERS:
+				_tapped_pads.erase(device) # nobody's pad
+	return b & Buttons.KNOWN
+
+
+## Forgets every remembered press (a new match, the window losing focus).
+static func clear_tapped() -> void:
+	_tapped_keys[0] = 0
+	_tapped_keys[1] = 0
+	_tapped_solo = 0
+	_tapped_pads.clear()
+
+
 ## Lets go of every fighter key, e.g. when the window loses focus while a key is held and its
 ## release would never arrive. The next real press presses it again.
 static func release_all() -> void:
 	for names: Array[StringName] in _actions:
 		for action in names:
 			Input.action_release(action)
+	for action in _solo:
+		if action != &"":
+			Input.action_release(action)
+	if InputMap.has_action(SOLO_JUMP):
+		Input.action_release(SOLO_JUMP)
+	clear_tapped()
 
 
 ## The default physical key for BUTTONS[index] of a player (the scene smoke test presses these).

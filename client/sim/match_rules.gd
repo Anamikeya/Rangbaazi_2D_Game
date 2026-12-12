@@ -16,6 +16,9 @@ var health := 0
 const STANDARD_HEALTH := 100
 ## With health, Guts comes at this much Josh (30 health left), not at guts_josh's 150.
 const HEALTH_GUTS_JOSH := 70
+## With health, Guts pays out after 2 s, not guts_delay_frames' 3 s (balance v1): in a crowd a
+## fighter at 30 health rarely lived 3 s more.
+const HEALTH_GUTS_DELAY_FRAMES := 120
 
 ## Guts (GDD B2): once per stock, a fighter whom a hit leaves at guts_josh or more, and who then
 ## keeps the stock for guts_delay_frames, gets guts_heal Josh back and guts_armor_frames of armor.
@@ -90,10 +93,12 @@ func has_teams() -> bool:
 
 
 ## These rules with STANDARD_HEALTH (MatchRules.WithHealth): a fighter knocked out at 0 health,
-## Guts at HEALTH_GUTS_JOSH and rage full at 0 health. Changes and returns these rules.
+## Guts at HEALTH_GUTS_JOSH after HEALTH_GUTS_DELAY_FRAMES and rage full at 0 health. Changes and
+## returns these rules.
 func with_health() -> MatchRules:
 	health = STANDARD_HEALTH
 	guts_josh = HEALTH_GUTS_JOSH
+	guts_delay_frames = HEALTH_GUTS_DELAY_FRAMES
 	rage_josh = STANDARD_HEALTH
 	return self
 

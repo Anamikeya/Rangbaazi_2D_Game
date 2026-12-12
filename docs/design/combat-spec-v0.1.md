@@ -43,11 +43,11 @@ Frame counting:
 
 | Move | Startup | Active | Recovery | Total | Damage | Base KB | KB growth | Launch | Hitstun bonus | Hit-stop |
 |---|---|---|---|---|---|---|---|---|---|---|
-| Jab | 4 | 3 | 8 | 15 | 6 | 0.12 | 0.0030 | 45° | 0 | 5 |
-| Neutral heavy | 14 | 4 | 22 | 40 | 14 | 0.16 | 0.00225 | 40° | 4 | 9 |
-| Side heavy | 16 | 5 | 24 | 45 | 16 | 0.156 | 0.0023 | 30° | 4 | 10 |
+| Jab | 4 | 3 | 8 | 15 | 6 | 0.12 | 0.0010 | 45° | 0 | 5 |
+| Neutral heavy | 14 | 4 | 22 | 40 | 14 | 0.16 | 0.0028 | 40° | 4 | 9 |
+| Side heavy | 16 | 5 | 24 | 45 | 16 | 0.156 | 0.0032 | 30° | 4 | 10 |
 | Up heavy | 6 | 8 | 26 | 40 | 10 | 0.17 | 0.0022 | 80° | 2 | 7 |
-| Down heavy | 12 | 4 | 22 | 38 | 12 | 0.15 | 0.0018 | 25° | 2 | 8 |
+| Down heavy | 12 | 4 | 22 | 38 | 12 | 0.15 | 0.0024 | 25° | 2 | 8 |
 | Ground slam | 10 | up to 40 | 14 | up to 64 | 13 | 0.17 | 0.0021 | 70° | 4 | 8 |
 
 How the special moves behave:
@@ -105,15 +105,15 @@ The setup:
 <!-- ko-table:start -->
 | Move | From the centre | From 1 m inside the edge | From the centre, no recovery |
 |---|---|---|---|
-| Jab | 142% | 93% | 86% |
-| Neutral heavy | 133% | 76% | 68% |
-| Side heavy | 112% | 61% | 58% |
-| Down heavy | 140% | 82% | 84% |
+| Jab | no KO | 198% | 186% |
+| Neutral heavy | 112% | 63% | 56% |
+| Side heavy | 84% | 44% | 40% |
+| Down heavy | 112% | 64% | 65% |
 | Up heavy | 160% | 160% | 160% |
 | Ground slam | 178% | 178% | 178% |
 <!-- ko-table:end -->
 
-The side heavy is the main ring-out move, and the jab is the slowest way to KO. The up heavy and ground slam KO off the top, late.
+The side heavy is the main ring-out move. Since balance v1 (`balance-v1.md`) the jab is a poke: its knockback growth is a third of what it was (0.0030, which out-launched the side heavy from 51% up), so on this stage it rings nobody out, and under the 100 health every match plays with it finishes by emptying the bar. The neutral, side and down heavies grow faster than before (they were 0.00225, 0.0023 and 0.0018). The up heavy and ground slam KO off the top, late.
 
 ## Dodge (GDD B2: 0.3 s invincibility, 1 air dodge, 1 s cooldown)
 
@@ -142,7 +142,7 @@ The side heavy is the main ring-out move, and the jab is the slowest way to KO. 
 
 ## Guts (GDD B2)
 
-- **When it starts:** a hit that leaves the fighter at **150% or more** starts a 180-frame (3 s) countdown. It happens once per stock: later hits don't restart it, and it never starts twice in a stock.
+- **When it starts:** a hit that leaves the fighter at **150% or more** starts a 180-frame (3 s) countdown. With health (`MatchRules.WithHealth`, every match in the game) it starts at 70 Josh (30 health left) and the countdown is 120 frames (2 s). It happens once per stock: later hits don't restart it, and it never starts twice in a stock.
 - **The payout:** if the fighter still has that stock when the countdown ends, they get **30% Josh back** and **60 frames (1 s) of armor**.
 - **Armor:** hits still add Josh and hit-stop, but cause no knockback or hitstun, so an attack in progress continues. A parry still stuns an armored attacker.
 - **Losing the stock:** cancels a pending Guts. The next stock gets a fresh one.
@@ -184,7 +184,7 @@ The GDD doesn't specify these. They are the first things to revisit if the playt
 - **Punishes:**
   - A neutral heavy on an opponent it has parried, while enough stun is left for the heavy to land; otherwise a jab.
   - A heavy into the recovery of a whiffed move, if one lands before the opponent can act again: the side heavy if it fits and there's room, otherwise the neutral heavy. That includes a slam that landed and missed.
-- **Finishers:** once the opponent is at 70% or more, 1 attack in 3 is a heavy. That is the side heavy when there is room to lunge on the platform it stands on, and the neutral heavy near any edge.
+- **Finishers** (balance v1): once the opponent is at 60% or more, 1 attack in 3 is a heavy; from 40% on an opponent within 8 m of the end of the main stage the hit would launch them towards, 1 attack in 2. That is the side heavy when there is room to lunge on the platform it stands on, and the neutral heavy near any edge. Under the same conditions it also starts the side heavy from just past jab range (up to 2.2 m), but only at an opponent who can't jab first: one in the air, in hitstun or in a dodge.
 
 The level changes how it plays:
 

@@ -75,13 +75,19 @@ const TITLE_MIN := 40
 const PULSE_SCALE := 0.035
 const FADE_SEC := 0.15
 var _status_text := ""
+var _margin: MarginContainer
+var _change_fighter: Button
+## The people in the lobby (not the CPUs), to notice who joins and who leaves (audit ui-ux-11): a
+## new chip pops with a sound, a leaver has one too, and the Players line flashes.
+var _member_ids: Array[int] = []
+var _members_known := false
 
 
 func _ready() -> void:
 	set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
 	theme = UiTheme.build()
 	var backdrop := ColorRect.new()
-	backdrop.color = Color(0.05, 0.045, 0.07, 0.96) # the arena behind is a hint, not a second picture
+	backdrop.color = Color(UiTheme.BACKDROP, UiTheme.BACKDROP_LOBBY) # the arena behind is a hint, not a second picture
 	backdrop.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
 	add_child(backdrop)
 
@@ -90,6 +96,7 @@ func _ready() -> void:
 	for side in ["left", "right", "top", "bottom"]:
 		margin.add_theme_constant_override("margin_" + side, 50)
 	add_child(margin)
+	_margin = margin
 	var columns := HBoxContainer.new()
 	columns.add_theme_constant_override("separation", 50)
 	margin.add_child(columns)
@@ -122,20 +129,21 @@ func _ready() -> void:
 	_copy.size_flags_vertical = Control.SIZE_SHRINK_CENTER
 	_copy.pressed.connect(func() -> void: copy_requested.emit())
 	top.add_child(_copy)
-	_share = _label("", 28, UiTheme.TEXT_DIM, HORIZONTAL_ALIGNMENT_LEFT)
+	_share = _label("", UiTheme.SMALL, UiTheme.TEXT_DIM, HORIZONTAL_ALIGNMENT_LEFT)
 	_share.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 	left.add_child(_share)
 	_mode_row = ChoiceRow.make("", MODE_OPTIONS, 0, func(i: int) -> void:
 		teams_changed.emit(0 if i == 0 else i + 1), 0.0, 88.0)
 	for i in MODE_OPTIONS.size():
 		# Small enough that the four chips fit the left column at 16:9 and 4:3.
-		_mode_row.chip_at(i).add_theme_font_size_override("font_size", 28)
+		_mode_row.chip_at(i).add_theme_font_size_override("font_size", 28) # four chips across the column: 30 pushes START off a 1920 screen
 	left.add_child(_mode_row)
-	_players_title = _label("", 28, UiTheme.TEXT_DIM, HORIZONTAL_ALIGNMENT_LEFT)
+	_players_title = _label("", UiTheme.SMALL, UiTheme.TEXT_DIM, HORIZONTAL_ALIGNMENT_LEFT)
 	left.add_child(_players_title)
 	_scroll = ScrollContainer.new()
 	_scroll.size_flags_vertical = Control.SIZE_EXPAND_FILL
 	_scroll.horizontal_scroll_mode = ScrollContainer.SCROLL_MODE_DISABLED
+	_scroll.follow_focus = true # keys and pads: the team card in focus scrolls into view
 	left.add_child(_scroll)
 	var list := VBoxContainer.new()
 	list.size_flags_horizontal = Control.SIZE_EXPAND_FILL
@@ -155,7 +163,7 @@ func _ready() -> void:
 	middle.add_theme_constant_override("separation", 14)
 	middle.custom_minimum_size = Vector2(380, 0)
 	columns.add_child(middle)
-	middle.add_child(_label("YOUR FIGHTER", 28, UiTheme.TEXT_DIM))
+	middle.add_child(_label("YOUR FIGHTER", UiTheme.SMALL, UiTheme.TEXT_DIM))
 	_fighter = ArtPreview.new()
 	_fighter.custom_minimum_size = Vector2(380, 380)
 	_fighter.pressed.connect(func() -> void: fighter_requested.emit())
@@ -165,6 +173,7 @@ func _ready() -> void:
 	var change := _button("Change fighter")
 	change.pressed.connect(func() -> void: fighter_requested.emit())
 	middle.add_child(change)
+	_change_fighter = change
 
 	# Right: the arena and the host's settings.
 	var right := VBoxContainer.new()
@@ -181,7 +190,7 @@ func _ready() -> void:
 	right.add_child(name_row)
 	_arena_name = _label("", 40, UiTheme.ACCENT)
 	name_row.add_child(_arena_name)
-	_big_chip = UiTheme.info_chip("BIG ARENA", 26, UiTheme.ACCENT)
+	_big_chip = UiTheme.info_chip("BIG ARENA", UiTheme.SMALL, UiTheme.ACCENT)
 	_big_chip.size_flags_vertical = Control.SIZE_SHRINK_CENTER
 	_big_chip.visible = false
 	name_row.add_child(_big_chip)
@@ -191,7 +200,7 @@ func _ready() -> void:
 	_change_arena.add_theme_font_size_override("font_size", 34)
 	_change_arena.pressed.connect(func() -> void: arena_requested.emit())
 	right.add_child(_change_arena)
-	_status = _label("", 28, UiTheme.TEXT_DIM)
+	_status = _label("", UiTheme.SMALL, UiTheme.TEXT_DIM)
 	_status.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 	right.add_child(_status)
 
@@ -215,6 +224,7 @@ func _ready() -> void:
 	_start.custom_minimum_size = Vector2(0, 116)
 	_start.add_theme_font_size_override("font_size", 48)
 	_start.pressed.connect(func() -> void: start_pressed.emit())
+	_start.set_meta(&"ui_no_scale", true) # its pulse and its dip are both in _process
 	_host_box.add_child(_start)
 
 	# A guest sees the host's choices, read-only, and that they are waiting (fix 14).
@@ -222,7 +232,7 @@ func _ready() -> void:
 	_guest_box.add_theme_constant_override("separation", 16)
 	_guest_box.visible = false
 	right.add_child(_guest_box)
-	_guest_box.add_child(_label("THE HOST'S MATCH", 28, UiTheme.TEXT_DIM, HORIZONTAL_ALIGNMENT_LEFT))
+	_guest_box.add_child(_label("THE HOST'S MATCH", UiTheme.SMALL, UiTheme.TEXT_DIM, HORIZONTAL_ALIGNMENT_LEFT))
 	var chips := HFlowContainer.new()
 	chips.add_theme_constant_override("h_separation", 14)
 	chips.add_theme_constant_override("v_separation", 12)
@@ -246,7 +256,8 @@ func _process(_delta: float) -> void:
 	var live := _host_box.visible and not _start.disabled and not _leave_layer.visible
 	var k := start_pulse(Time.get_ticks_msec() / 1000.0) if live else 0.0
 	_start.pivot_offset = _start.size / 2.0
-	_start.scale = Vector2.ONE * (1.0 + PULSE_SCALE * k)
+	var held := _start.get_draw_mode() == BaseButton.DRAW_PRESSED or _start.get_draw_mode() == BaseButton.DRAW_HOVER_PRESSED
+	_start.scale = Vector2.ONE * (0.97 if held and live else 1.0 + PULSE_SCALE * k)
 	_start.self_modulate = Color(1.0 + 0.18 * k, 1.0 + 0.18 * k, 1.0 + 0.18 * k)
 
 
@@ -293,6 +304,30 @@ func _build_leave_question() -> void:
 ## Asks "Leave the room?  Stay / Leave" (the Leave room button, Android's back, Esc).
 func ask_leave() -> void:
 	_leave_layer.show()
+	UiFx.enter(_leave_layer, 0.0)
+	get_viewport().gui_release_focus() # keys and pads: main.gd's focus tending lands on "Stay"
+
+
+## The lobby came on screen (main.gd calls it as it shows it): it fades up, keeps clear of the
+## phone's cut-outs, and forgets who it knew, so nobody "joins" just because a match ended.
+func opened() -> void:
+	UiTheme.apply_safe_margins(_margin, 50.0, 50.0, 50.0)
+	_members_known = false
+	UiFx.enter(self, 0.0)
+
+
+## Keys and pads start on the main thing to do: "Stay" while asking, START MATCH for the host (or
+## Copy link while it can't start yet), Change fighter for a guest.
+func focus_default() -> void:
+	if _leave_layer.visible:
+		for b in _leave_layer.find_children("*", "Button", true, false):
+			if UiFx.grab(b as Control):
+				return
+	elif _host_box.visible:
+		if not UiFx.grab(_start):
+			UiFx.grab(_copy)
+	else:
+		UiFx.grab(_change_fighter)
 
 
 func cancel_leave() -> void:
@@ -307,6 +342,11 @@ func leave_asked() -> bool:
 func set_copy_label(text: String) -> void:
 	if _copy.text != text:
 		_copy.text = text
+		# "Copied!" lands with a bounce and a moment of green, not only a change of words.
+		var copied := text == "Copied!"
+		_copy.self_modulate = Color(0.55, 1.25, 0.55) if copied else Color.WHITE
+		if copied:
+			UiFx.pop(_copy, 0.88)
 
 
 func copy_button() -> Button:
@@ -358,6 +398,7 @@ func show_lobby(session: RoomSession, share_link: String) -> void:
 	else:
 		_fill_grid(session)
 	_fighter.ring_color = TeamStyle.color_of(session.my_team()) if teams and session.my_team() > 0 else Color(0, 0, 0, 0)
+	_notice_members(session)
 
 	_host_box.visible = host
 	_change_arena.visible = host
@@ -402,6 +443,45 @@ func show_lobby(session: RoomSession, share_link: String) -> void:
 	if _status.text != _status_text:
 		_status_text = _status.text
 		_fade_in(_status)
+
+
+## Who joined and who left since the last look (people only: CPUs come and go with the host's
+## slider). A newcomer's chip pops, each has a sound (UiFx.room_event), and the Players line flashes.
+## Not for your own arrival, nor the first look at a lobby.
+func _notice_members(session: RoomSession) -> void:
+	var now: Array[int] = []
+	for p: Dictionary in session.players:
+		if not bool(p.get("cpu", false)) and not bool(p.get("left", false)):
+			now.append(int(p.get("id", -1)))
+	if _members_known:
+		var joined := false
+		var left := false
+		for id in now:
+			if not _member_ids.has(id) and id != session.my_id:
+				joined = true
+				_pop_chip_of(session, id)
+		for id in _member_ids:
+			if not now.has(id):
+				left = true
+		if joined:
+			UiFx.room_event("join")
+		elif left:
+			UiFx.room_event("leave")
+		if (joined or left) and _players_title.is_inside_tree() and not UiFx.instant:
+			_players_title.add_theme_color_override("font_color", UiTheme.ACCENT)
+			var t := _players_title.create_tween()
+			t.tween_interval(0.35)
+			t.tween_callback(func() -> void: _players_title.add_theme_color_override("font_color", UiTheme.TEXT_DIM))
+	_member_ids = now
+	_members_known = true
+
+
+func _pop_chip_of(session: RoomSession, id: int) -> void:
+	if not _grid.visible:
+		return
+	for k in session.players.size():
+		if int((session.players[k] as Dictionary).get("id", -1)) == id and k < _grid.get_child_count():
+			UiFx.pop.call_deferred(_grid.get_child(k) as Control, 0.6)
 
 
 ## The room code at up to TITLE_SIZE, smaller (to TITLE_MIN) when a wide one (M, W) would not fit
@@ -491,12 +571,12 @@ func minutes_slider() -> HSlider:
 func _slider_row(slider: HSlider, lo: String, hi: String) -> HBoxContainer:
 	var row := HBoxContainer.new()
 	row.add_theme_constant_override("separation", 16)
-	var a := _label(lo, 30, UiTheme.TEXT_DIM)
+	var a := _label(lo, UiTheme.SMALL, UiTheme.TEXT_DIM)
 	a.custom_minimum_size = Vector2(44, 0)
 	row.add_child(a)
 	slider.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	row.add_child(slider)
-	var b := _label(hi, 30, UiTheme.TEXT_DIM)
+	var b := _label(hi, UiTheme.SMALL, UiTheme.TEXT_DIM)
 	b.custom_minimum_size = Vector2(44, 0)
 	row.add_child(b)
 	return row
@@ -510,7 +590,7 @@ func _slider(lo: int, hi: int, on_change: Callable) -> HSlider:
 	s.tick_count = hi - lo + 1
 	s.ticks_on_borders = true
 	s.custom_minimum_size = Vector2(0, SLIDER_HEIGHT)
-	s.focus_mode = Control.FOCUS_NONE
+	UiFx.focus_ready(s)
 	s.value_changed.connect(func(v: float) -> void:
 		if _syncing:
 			return
@@ -522,7 +602,7 @@ func _slider(lo: int, hi: int, on_change: Callable) -> HSlider:
 func _button(text: String) -> Button:
 	var b := Button.new()
 	b.text = text
-	b.focus_mode = Control.FOCUS_NONE
+	UiFx.focus_ready(b)
 	b.custom_minimum_size = Vector2(0, 96)
 	b.add_theme_font_size_override("font_size", 38)
 	return b
@@ -548,7 +628,7 @@ class PlayerChip extends Control:
 	var _painter: FighterPainter
 
 	func _init() -> void:
-		custom_minimum_size = Vector2(220, 92)
+		custom_minimum_size = Vector2(220, 96)
 		size_flags_horizontal = Control.SIZE_EXPAND_FILL
 		mouse_filter = Control.MOUSE_FILTER_IGNORE
 		clip_contents = true
@@ -563,6 +643,6 @@ class PlayerChip extends Control:
 				_painter = FighterPainter.new(character)
 			if _painter.is_ready():
 				_painter.draw(self, Vector2(46, size.y - 4), 0.44, 1, "idle", 30)
-		draw_string(font, Vector2(94, 40), player_name, HORIZONTAL_ALIGNMENT_LEFT, size.x - 100, 28, Color.WHITE)
+		draw_string(font, Vector2(94, 40), player_name, HORIZONTAL_ALIGNMENT_LEFT, size.x - 100, 32, Color.WHITE)
 		if tag != "":
-			draw_string(font, Vector2(94, 74), tag, HORIZONTAL_ALIGNMENT_LEFT, -1, 22, UiTheme.ACCENT if tag != "CPU" else Color(1, 1, 1, 0.55))
+			draw_string(font, Vector2(94, 80), tag, HORIZONTAL_ALIGNMENT_LEFT, -1, 28, UiTheme.ACCENT if tag != "CPU" else Color(1, 1, 1, 0.62))

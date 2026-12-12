@@ -8,12 +8,15 @@ extends GridContainer
 
 signal team_picked(team: int)
 
-const CARD_SIZE := Vector2(350, 240)
-const ROW_FONT := 28
+const CARD_SIZE := Vector2(350, 264)
+const ROW_FONT := 30
 ## A player's row: its height, and the face drawn at its left (final round: faces, as the
 ## free-for-all chips have).
-const ROW_H := 36.0
-const FACE := 32.0
+const ROW_H := 40.0
+const FACE := 34.0
+## The footer on a full card ("Tap to take a CPU's place": something to act on, so readable).
+const FOOTER_FONT := 28
+const FOOTER_H := 40.0
 const HEADER_FONT := 34
 
 
@@ -64,7 +67,7 @@ class TeamCard extends Button:
 
 	func _init() -> void:
 		flat = true
-		focus_mode = Control.FOCUS_NONE
+		UiFx.focus_ready(self)
 		custom_minimum_size = TeamBoard.CARD_SIZE
 		size_flags_horizontal = Control.SIZE_EXPAND_FILL
 		clip_contents = true
@@ -92,6 +95,8 @@ class TeamCard extends Button:
 		draw_rect(Rect2(0, 0, 10, size.y), c)
 		if _mine():
 			draw_rect(r.grow(-2), Color.WHITE, false, 4.0)
+		if has_focus():
+			draw_rect(r.grow(-5), UiTheme.ACCENT, false, 6.0) # keys and pads: the card in focus
 		TeamStyle.draw_glyph(self, Vector2(38, 32), 14.0, team)
 		draw_string(font, Vector2(62, 44), TeamStyle.name_of(team), HORIZONTAL_ALIGNMENT_LEFT, -1, HEADER_FONT, c)
 		var count := "%d/%d" % [rows.size(), RoomSession.TEAM_SIZE]
@@ -121,7 +126,11 @@ class TeamCard extends Button:
 			y += ROW_H
 		if rows.size() >= RoomSession.TEAM_SIZE and not _mine():
 			var footer := "Tap to take a CPU's place" if _has_cpu() else "FULL"
-			var fw := font.get_string_size(footer, HORIZONTAL_ALIGNMENT_LEFT, -1, 22).x
-			var fc := UiTheme.ACCENT if _has_cpu() else Color(1, 1, 1, 0.4)
-			draw_rect(Rect2(10, size.y - 34, size.x - 10, 34), Color(0, 0, 0, 0.45))
-			draw_string(font, Vector2(10 + (size.x - 10 - fw) / 2, size.y - 10), footer, HORIZONTAL_ALIGNMENT_LEFT, -1, 22, fc)
+			var footer_size := FOOTER_FONT
+			var fw := font.get_string_size(footer, HORIZONTAL_ALIGNMENT_LEFT, -1, footer_size).x
+			if fw > size.x - 26.0:
+				footer_size = maxi(24, int(footer_size * (size.x - 26.0) / fw))
+				fw = font.get_string_size(footer, HORIZONTAL_ALIGNMENT_LEFT, -1, footer_size).x
+			var fc := UiTheme.ACCENT if _has_cpu() else Color(1, 1, 1, 0.5)
+			draw_rect(Rect2(10, size.y - FOOTER_H, size.x - 10, FOOTER_H), Color(0, 0, 0, 0.55))
+			draw_string(font, Vector2(10 + (size.x - 10 - fw) / 2, size.y - 11), footer, HORIZONTAL_ALIGNMENT_LEFT, -1, footer_size, fc)

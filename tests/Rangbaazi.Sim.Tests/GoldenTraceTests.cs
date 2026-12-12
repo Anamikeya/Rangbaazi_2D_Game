@@ -82,7 +82,7 @@ public class GoldenTraceTests
             Weapons: true, Signatures: SomeSignatures, ArmEvery: 90, Stocks: 99),
         // Fifteen fighters under room rules, all firing: the placed limit of a big room (2), a full
         // prop table, shots that replace a bullet or their firer's own placed prop, and shots that fizzle.
-        new("big_room_props_15p", 15, 62, 1800, true, null, 61, TimeLimit: 1800, Weapons: true, ArmEvery: 30, HoldLight: 15,
+        new("big_room_props_15p", 15, 76, 1800, true, null, 61, TimeLimit: 1800, Weapons: true, ArmEvery: 30, HoldLight: 15,
             ArmLists: BigRoomLists, PressEvery: 6),
         new("all_weapons_room_6p", 6, 47, AllWeaponsFrames + 60, true,
             new[] { CpuLevel.Hard, CpuLevel.Hard, CpuLevel.Normal, CpuLevel.Normal, CpuLevel.Easy, CpuLevel.Hard }, 0, TimeLimit: AllWeaponsFrames,
@@ -116,7 +116,7 @@ public class GoldenTraceTests
             return new MatchRules
             {
                 Stage = royale.Stage, Guts = s.Guts, Stocks = royale.Stocks, RagePercent = royale.RagePercent, RespawnShield = royale.RespawnShield,
-                Health = royale.Health, GutsJosh = royale.GutsJosh, RageJosh = royale.RageJosh,
+                Health = royale.Health, GutsJosh = royale.GutsJosh, GutsDelayFrames = royale.GutsDelayFrames, RageJosh = royale.RageJosh,
                 Weapons = true, Flurry = true, Hazards = true, Signatures = s.Signatures, Teams = s.Teams,
                 RingHoldFrames = s.RingHold, RingCloseFrames = s.RingClose, RingMinHalf = royale.RingMinHalf, RingTickFrames = royale.RingTickFrames,
                 RingEndHoldFrames = s.RingEndHold, RingEndCloseFrames = s.RingEndClose,
@@ -134,6 +134,7 @@ public class GoldenTraceTests
             RespawnShield = room.RespawnShield,
             Health = room.Health,
             GutsJosh = room.GutsJosh,
+            GutsDelayFrames = room.GutsDelayFrames,
             RageJosh = room.RageJosh,
             Weapons = s.Weapons,
             Flurry = s.Weapons,

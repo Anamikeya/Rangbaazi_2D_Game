@@ -42,10 +42,98 @@ const HARD_LANDING := 0.22 # metres per frame of fall speed
 ## Match result for pick(): nothing yet, this fighter won, or it lost.
 enum Result { NONE, WON, LOST }
 
+# ---- Life on top of the clips (animation 2 to 13): squash and stretch, lean, tumble, turns, the
+# run cycle by distance, entrances and celebrations. All of it is drawing only, worked out from
+# the fighter's state and the frame, with a little memory per painter (below) that starts afresh
+# with a match. The amounts are pure static functions, tested in tests/test_anim_juice.gd. ----
+const ART_PX_PER_M := 72.0     # the art's logical pixels to a metre (ArenaView.ART_PX_PER_M)
+const BODY_CENTRE := 90.0      # art pixels above the feet: what a tumble turns about
+const MAX_GAP := 8             # frames a draw may skip and motion still carries on (rooms skip frames)
+const RESET_GAP := 30          # a jump in the frame bigger than this is a new match: memory starts afresh
+const SPRING_STEPS := 4        # the most a spring is stepped for one draw
+const SQUASH_STIFF := 0.25
+const SQUASH_DAMP := 0.35
+const LAND_SQUASH_MIN := 0.08
+const LAND_SQUASH_MAX := 0.28
+const JUMP_STRETCH := 0.1
+const AIR_STRETCH_MAX := 0.12
+const STRETCH_MOST := 1.3       # however the effects stack, the body is never pulled further than this
+const LEAN_MAX := 0.18         # radians, at a full run
+const TUMBLE_SPEED := 0.25     # metres a frame: launched faster than this tumbles whatever the Josh
+const TUMBLE_MIN := 0.16       # radians a frame
+const TUMBLE_MAX := 0.42
+const TURN_FRAMES := 5         # a turn in a run or in the air: the body pinches flat and opens the other way
+const TURN_PINCH := 0.25
+const INTRO_LATEST := 12       # a painter first seen later than this match frame makes no entrance
+const DROP_FRAMES := 10        # the drop in at the start
+const DROP_PX := 150.0
+const DROP_STAGGER := 3        # frames between one fighter's drop and the next's (five waves)
+const RESULT_HOLD := 14        # frames a fighter caught busy holds its last pose before the result's
+const RESULT_GRAVITY := 1.1    # art pixels a frame, each frame: one caught in the air comes down first
+const HOP_FRAMES := 16         # the hop that opens each celebration
+const HOP_PX := 18.0
+const DODGE_STRETCH_FRAMES := 4
+const GUTS_POP_FRAMES := 12
+const VICTORY_CLIPS := ["victory_a", "victory_b", "taunt"]
+
 var character_id := "shahn"
 ## Where the front hand was drawn last (screen pixels), for the weapon it holds.
 var hand_position := Vector2.ZERO
 var hand_valid := false
+## Where the head was drawn last (screen pixels), for stars and sweat drawn around it.
+var head_position := Vector2.ZERO
+var head_valid := false
+## Which fighter of the match this is (0 for a painter in a menu): staggers its loops and its entrance.
+var index := 0
+## The match is on this fighter's own arena: it makes its longer entrance.
+var home := false
+## Art pixels from the feet down to the ground under a fighter the end of the match caught in the
+## air (0 on the ground, -1 with nothing below): the arena sets it before pick(), and they come down
+## to celebrate.
+var result_drop := 0.0
+## True on the sim frame a running foot comes down (for a footstep sound).
+var footfall := false
+## What pose() worked out for this frame, for draw(): the body's stretch, its turn about its middle
+## (a tumble), its lean about the feet, an offset in art pixels (x to the right of the screen, y
+## down), which way to draw it facing (a turn takes a few frames to come round), how solid, and how
+## much of a white flash it wants (0 to 1).
+var fx_stretch := Vector2.ONE
+var fx_spin := 0.0
+var fx_lean := 0.0
+var fx_offset := Vector2.ZERO
+var fx_facing := 1
+var fx_alpha := 1.0
+var fx_flash := 0.0
+## True while the fighter is launched and turning over (stars go round its head).
+var tumbling := false
+var _phase := 0
+var _first_frame := -1
+var _intro_ok := false
+var _intro_drop := false # it started on the ground, so the painter drops it in
+var _intro_from := -1    # the frame its entrance clip starts: when it first stands
+var _sq := 0.0
+var _sq_v := 0.0
+var _lean := 0.0
+var _sway_x := 0.0
+var _sway_y := 0.0
+var _run_phase := 0.0
+var _stride := 0.0
+var _spin := 0.0
+var _spin_dir := 0.0
+var _spin_rate := 0.0
+var _launched := false
+var _prev_facing := 0
+var _turn_at := -100
+var _dodge_clip := ""
+var _hit_from := -100
+var _hit_power := 0.0
+var _prev_armor := 0
+var _armor_at := -100
+var _celebrating := -1
+var _victory: Array[String] = []
+var _victory_lengths := PackedInt32Array()
+var _victory_read := false
+var _half := 0.0
 var _rig: Dictionary = {}
 # Live springs: part -> [angle, angular velocity].
 var _springs: Dictionary = {}
@@ -71,12 +159,15 @@ var _result_start := -1
 var _spring_parts: Array[String] = []
 
 
-func _init(id: String) -> void:
+func _init(id: String, fighter_index := 0) -> void:
 	character_id = id
+	index = fighter_index
 	_rig = ArtLibrary.character(id)
 	if _rig.is_empty() and id != "shahn":
 		character_id = "shahn"
 		_rig = ArtLibrary.character("shahn")
+	_phase = loop_phase(id, fighter_index)
+	_run_phase = float(_phase)
 
 
 func is_ready() -> bool:
@@ -89,12 +180,18 @@ func observe(f: Fighter, frame: int) -> void:
 		return
 	var x := Fx.to_float(f.pos_x)
 	var y := Fx.to_float(f.pos_y)
-	var steady := _have_last and frame == _last_frame + 1
+	# A draw may come a few frames after the last (a room skips frames): motion carries on across
+	# the gap. A bigger jump, or the frame going back a long way, is another match.
+	var gap := frame - _last_frame
+	var steady := _have_last and gap >= 1 and gap <= MAX_GAP
+	if not _have_last or gap > RESET_GAP or gap < -RESET_GAP:
+		_forget(f, frame)
 	var fall_speed := -_vy
 	var old_vy := _vy
+	var moved := absf(x - _last_x)
 	if steady:
-		_vx = x - _last_x
-		_vy = y - _last_y
+		_vx = (x - _last_x) / gap
+		_vy = (y - _last_y) / gap
 	else:
 		_vx = 0.0
 		_vy = 0.0
@@ -102,15 +199,295 @@ func observe(f: Fighter, frame: int) -> void:
 	_last_y = y
 	_have_last = true
 	_last_frame = frame
-	_step_springs()
+	var steps := clampi(gap, 1, SPRING_STEPS)
+	for n in steps:
+		_step_springs()
 	if steady:
 		_watch(f, frame, fall_speed, old_vy)
+		_step_life(f, frame, steps, fall_speed, moved)
 	else:
 		_shot = ""
+		_settle()
 	_prev_action = f.action
 	_prev_grounded = f.grounded
 	_prev_hit_stop = f.hit_stop
 	_prev_running = f.grounded and absf(_vx) > 0.03
+	_prev_facing = f.facing
+	_prev_armor = f.armor_frames
+
+
+## A new match (or the first sight of this fighter): nothing is remembered. One seen standing at
+## the very start makes an entrance.
+func _forget(f: Fighter, frame: int) -> void:
+	_settle()
+	_first_frame = frame
+	_intro_ok = frame <= INTRO_LATEST and f.action == Fighter.Action.IDLE
+	_intro_drop = _intro_ok and f.grounded
+	_intro_from = frame + drop_delay(index) if _intro_drop else -1
+	_run_phase = float(_phase)
+	_still_frames = 0
+	_result_start = -1
+	_celebrating = -1
+	_turn_at = -100
+	_hit_from = -100
+	_armor_at = -100
+
+
+## Motion lost (the frame jumped): every spring at rest.
+func _settle() -> void:
+	_sq = 0.0
+	_sq_v = 0.0
+	_lean = 0.0
+	_sway_x = 0.0
+	_sway_y = 0.0
+	_spin = 0.0
+	_spin_dir = 0.0
+	_spin_rate = 0.0
+	_launched = false
+	tumbling = false
+	_dodge_clip = ""
+	footfall = false
+
+
+## Once a sim frame (or once for the few a draw skipped): the squash spring and its kicks on
+## landing and jumping, the lean into a run, the weapon's sway, the run cycle by the ground
+## covered, the tumble of a launch, and the marks pose() counts from.
+func _step_life(f: Fighter, frame: int, steps: int, fall_speed: float, moved: float) -> void:
+	var idle := f.action == Fighter.Action.IDLE
+	if _intro_ok:
+		# An arena may start its fighters in the air: the entrance waits for them to land.
+		if not idle or absf(_vx) > 0.01 or (_intro_from >= 0 and not f.grounded):
+			_intro_ok = false
+		elif _intro_from < 0 and f.grounded:
+			_intro_from = frame
+		elif _intro_drop and frame - _intro_from >= DROP_FRAMES and frame - _intro_from < DROP_FRAMES + steps:
+			_sq = -0.16 # the drop in lands
+			_sq_v = 0.0
+	# Landing squashes whatever the fighter is doing (struck down, mid-attack); a jump stretches.
+	if f.grounded and not _prev_grounded:
+		_sq = -land_squash(fall_speed)
+		_sq_v = 0.0
+	elif not f.grounded and _prev_grounded and _vy > 0.1:
+		_sq = JUMP_STRETCH
+		_sq_v = 0.0
+	var lean_to := 0.0
+	if idle or f.action == Fighter.Action.DODGE:
+		lean_to = lean_for(_vx) * (1.0 if f.grounded else 0.6)
+	for n in steps:
+		_sq_v = (_sq_v - _sq * SQUASH_STIFF) * (1.0 - SQUASH_DAMP)
+		_sq += _sq_v
+		_lean = lerpf(_lean, lean_to, 0.25)
+		_sway_x = lerpf(_sway_x, clampf(-_vx * 2.5, -0.6, 0.6), 0.2)
+		_sway_y = lerpf(_sway_y, clampf(_vy * 1.2, -0.5, 0.5), 0.2)
+	# The run cycle moves on by the ground covered, so the feet don't slide and a slowed fighter
+	# steps slowly. (A jump in place, like a gate, is not a stride.)
+	footfall = false
+	if idle and f.grounded and absf(_vx) > 0.03 and absf(_vx) < 0.6:
+		var before := int(_run_phase / _half_cycle())
+		_run_phase += moved * ART_PX_PER_M / _stride_px()
+		footfall = int(_run_phase / _half_cycle()) != before
+	# Launched: tumbling over and over the faster it flies (a lighter knock only tips it back).
+	var launched := f.action == Fighter.Action.HITSTUN and f.hit_stop == 0 and not f.grounded
+	var speed := sqrt(_vx * _vx + _vy * _vy)
+	if launched:
+		if not _launched:
+			_spin_dir = 0.0
+			tumbling = false
+		if _spin_dir == 0.0 and absf(_vx) > 0.02:
+			_spin_dir = signf(_vx)
+		if f.josh >= BIG_JOSH or speed > TUMBLE_SPEED:
+			tumbling = true
+		if tumbling:
+			_spin_rate = _spin_dir * tumble_rate(speed)
+			_spin += _spin_rate * steps
+		else:
+			_spin = lerpf(_spin, clampf(_vx * 1.5, -0.6, 0.6), 0.35)
+	else:
+		tumbling = false
+		_spin_rate = 0.0
+		if f.grounded:
+			_spin = 0.0
+		elif _spin != 0.0:
+			_spin = wrapf(_spin, -PI, PI) * pow(0.6, steps)
+			if absf(_spin) < 0.01:
+				_spin = 0.0
+	_launched = launched
+	if f.action != Fighter.Action.DODGE:
+		_dodge_clip = ""
+	# A blow that freezes it: how hard, for the squash (pose() counts from here).
+	if f.hit_stop > 0 and f.frozen_by_hit and (_prev_hit_stop == 0 or f.hit_stop > _prev_hit_stop):
+		_hit_from = frame
+		_hit_power = hit_power(f.hit_stop)
+	if f.armor_frames > 0 and _prev_armor == 0:
+		_armor_at = frame
+
+
+## Art pixels the planted foot covers in one frame of this fighter's own run cycle.
+func _stride_px() -> float:
+	if _stride <= 0.0:
+		var clip := ArtLibrary.clip(character_id, "run_loop")
+		_stride = stride_of(clip.get("tracks", {}).get("frontFoot", []), int(clip.get("d", 36)))
+	return _stride
+
+
+func _half_cycle() -> float:
+	if _half <= 0.0:
+		_half = maxf(1.0, float(int(ArtLibrary.clip(character_id, "run_loop").get("d", 36))) / 2.0)
+	return _half
+
+
+## The fighter's speed as the painter saw it, metres a frame (x right, y up). The sim's own
+## velocity isn't sent for the others in a room.
+func velocity() -> Vector2:
+	return Vector2(_vx, _vy)
+
+
+## Radians a frame the body is turning over while launched (0 otherwise), for the copies trailing it.
+func tumble_step() -> float:
+	return _spin_rate if tumbling else 0.0
+
+
+## How far a held weapon trails: back when running, up when falling (radians to add to its angle,
+## for one facing `facing`), with a slow bob while standing.
+func sway(facing: int, frame: int) -> float:
+	return clampf(_sway_x * facing + _sway_y, -0.7, 0.7) + 0.04 * sin((frame + _phase) * 0.07)
+
+
+# ---- the amounts, as pure functions ----
+
+## Where in its loops a fighter starts, so a crowd doesn't breathe and run in step.
+static func loop_phase(id: String, fighter_index: int) -> int:
+	return absi(id.hash()) % 97 + fighter_index * 23
+
+
+static func land_squash(fall_speed: float) -> float:
+	return clampf(fall_speed * 1.4, LAND_SQUASH_MIN, LAND_SQUASH_MAX)
+
+
+## Taller and thinner the faster it rises or falls: (x, y) to scale by.
+static func air_stretch(vy: float) -> Vector2:
+	var a := 1.0 + clampf(absf(vy) * 0.6, 0.0, AIR_STRETCH_MAX)
+	return Vector2(1.0 / a, a)
+
+
+## The squash spring's value as a stretch: negative is squashed (wide and short), positive tall.
+static func squash_stretch(sq: float) -> Vector2:
+	return Vector2(1.0 - sq * 0.8, 1.0 + sq)
+
+
+## Radians to lean, towards the way it moves (positive is to the right of the screen).
+static func lean_for(vx: float) -> float:
+	return clampf(vx * 1.3, -LEAN_MAX, LEAN_MAX)
+
+
+static func tumble_rate(speed: float) -> float:
+	return clampf(speed * 1.5, TUMBLE_MIN, TUMBLE_MAX)
+
+
+## How hard a blow squashes, from the frames it freezes for (4 for a tap, 10 and up for a heavy).
+static func hit_power(hit_stop: int) -> float:
+	return clampf(0.08 + (hit_stop - 4) / 6.0 * 0.22, 0.08, 0.3)
+
+
+## A blow's squash: crushed along the way it is sent for the first two frames, then sprung out
+## along it, dying away. `dir` is the way the blow sends them (any length), `since` frames ago.
+static func hit_squash(dir: Vector2, power: float, since: int) -> Vector2:
+	var h := 1.0
+	var v := 0.0
+	if dir != Vector2.ZERO:
+		var n := dir.normalized()
+		h = absf(n.x)
+		v = absf(n.y)
+	if since < 2:
+		return Vector2(1.0 + power * (0.8 * v - h), 1.0 + power * (0.8 * h - v))
+	var r := power * pow(0.8, since - 2)
+	return Vector2(1.0 + r * (0.6 * h - 0.5 * v), 1.0 + r * (0.6 * v - 0.5 * h))
+
+
+## A turn's width through its frames, signed: -1 is the old way at full width, +1 the new; it
+## never gets thinner than TURN_PINCH.
+static func turn_scale(since: int) -> float:
+	if since < 0 or since >= TURN_FRAMES:
+		return 1.0
+	var s := lerpf(-1.0, 1.0, (since + 0.5) / TURN_FRAMES)
+	return (-1.0 if s < 0.0 else 1.0) * maxf(TURN_PINCH, absf(s))
+
+
+## An attack's body: [x stretch, y stretch, lean forward (radians), lunge forward (art px)].
+## It gathers through the startup (taller, leaning back), snaps long and low on the strike, held
+## harder while its own hit freezes it, and settles through the recovery. `k` scales it (a jab is
+## half).
+static func attack_pose(af: int, startup: int, active: int, recovery: int, k: float, landing: bool) -> Array:
+	if af < startup:
+		var e := float(af) / maxf(1.0, startup)
+		e *= e
+		return [1.0 - 0.06 * k * e, 1.0 + 0.06 * k * e, -0.08 * k * e, -5.0 * k * e]
+	var hit := 1.3 if landing else 1.0
+	if af < startup + active:
+		return [1.0 + 0.14 * k * hit, 1.0 - 0.1 * k * hit, 0.07 * k * hit, 10.0 * k * hit]
+	var t := clampf(float(af - startup - active) / maxf(1.0, recovery), 0.0, 1.0)
+	var left := (1.0 - _ease(5, minf(1.0, t * 2.0))) * hit
+	return [1.0 + 0.14 * k * left, 1.0 - 0.1 * k * left, 0.07 * k * left, 10.0 * k * left]
+
+
+## Frames after the start that fighter `fighter_index` drops in (five waves, so 15 don't land as one).
+static func drop_delay(fighter_index: int) -> int:
+	return (fighter_index % 5) * DROP_STAGGER
+
+
+## The drop in at `age` frames: [art px above its place, how solid (0 to 1)].
+static func drop_in(age: int) -> Array:
+	if age < 0:
+		return [DROP_PX, 0.0]
+	if age >= DROP_FRAMES:
+		return [0.0, 1.0]
+	var t := float(age) / DROP_FRAMES
+	return [DROP_PX * (1.0 - t * t), minf(1.0, t * 3.0 + 0.2)]
+
+
+## Frames a fall of `drop` art pixels takes once the match is over (0 for none).
+static func fall_frames(drop: float) -> int:
+	return ceili(sqrt(2.0 * drop / RESULT_GRAVITY)) if drop > 0.0 else 0
+
+
+## Art pixels still to fall, `t` frames into that fall.
+static func fall_left(drop: float, t: int) -> float:
+	return maxf(0.0, drop - 0.5 * RESULT_GRAVITY * t * t) if drop > 0.0 else 0.0
+
+
+## The hop that opens a celebration clip: art px off the ground, `local` frames into the clip.
+static func hop(local: int) -> float:
+	return HOP_PX * sin(PI * local / HOP_FRAMES) if local >= 0 and local < HOP_FRAMES else 0.0
+
+
+## Which of the celebration clips is playing `t` frames in, and its frame: [index, frame]. The
+## clips (`lengths`) play one after the other, round and round, from the one at `first`.
+static func victory_at(t: int, lengths: PackedInt32Array, first: int) -> Array:
+	var total := 0
+	for d in lengths:
+		total += d
+	if lengths.is_empty() or total <= 0:
+		return [0, t]
+	var left := posmod(t, total)
+	var k := posmod(first, lengths.size())
+	for n in lengths.size():
+		if left < lengths[k]:
+			break
+		left -= lengths[k]
+		k = (k + 1) % lengths.size()
+	return [k, left]
+
+
+## Art pixels a run cycle's planted foot covers a frame: the front foot's reach over half the clip.
+static func stride_of(keys: Array, length: int) -> float:
+	if keys.is_empty() or length <= 1:
+		return 6.67
+	var low := INF
+	var high := -INF
+	for k: Array in keys:
+		low = minf(low, float(k[1]))
+		high = maxf(high, float(k[1]))
+	return maxf(2.0, (high - low) / (length / 2.0))
 
 
 ## Starts the one-shot moves: landing (soft or hard), the jump and air jump, coming back after a
@@ -132,6 +509,13 @@ func _watch(f: Fighter, frame: int, fall_speed: float, old_vy: float) -> void:
 		_start("run_start", frame, false)
 	elif idle and f.grounded and not running and _prev_running:
 		_start("skid_stop", frame, false)
+	elif idle and _prev_action == Fighter.Action.IDLE and _prev_facing != 0 and f.facing != _prev_facing:
+		# Turning round: standing, the pack's own turn; in a run or in the air the body pinches
+		# flat and opens the other way (pose()).
+		if f.grounded and not running and _shot == "":
+			_start("turn_around", frame, false)
+		else:
+			_turn_at = frame
 	if idle and f.grounded and not running:
 		_still_frames += 1
 		if _still_frames >= FIDGET_AFTER and _shot == "":
@@ -155,11 +539,27 @@ func _start(clip_name: String, frame: int, in_air: bool) -> void:
 ## their timing.
 func pick(f: Fighter, frame: int, result: int = Result.NONE, rules: MatchRules = null) -> Array:
 	var af := f.action_frame
-	if result != Result.NONE and f.grounded and (f.action == Fighter.Action.IDLE):
+	_celebrating = -1
+	if result != Result.NONE:
+		# The match is over and the state may stand still: one caught in the air comes down first
+		# (result_drop), one caught busy holds its pose a moment, and then everyone left plays the
+		# result, wherever they are. Winners go round their celebrations; the rest slump.
 		if _result_start < 0:
 			_result_start = frame
-		return ["victory_a" if result == Result.WON else "defeat", frame - _result_start]
-	if result == Result.NONE:
+		var t := frame - _result_start
+		var wait := 0
+		if not f.grounded:
+			wait = maxi(RESULT_HOLD, fall_frames(result_drop))
+		elif f.action != Fighter.Action.IDLE:
+			wait = RESULT_HOLD
+		if t >= wait:
+			_celebrating = t - wait
+			if result == Result.LOST:
+				return ["defeat", _celebrating]
+			return _victory_pose(_celebrating)
+		if not f.grounded and result_drop > 0.0 and f.action != Fighter.Action.HITSTUN:
+			return ["falling_loop", frame + _phase]
+	else:
 		_result_start = -1
 	match f.action:
 		Fighter.Action.ATTACK:
@@ -176,7 +576,11 @@ func pick(f: Fighter, frame: int, result: int = Result.NONE, rules: MatchRules =
 		Fighter.Action.DODGE:
 			if not f.grounded:
 				return ["dodge_air", af]
-			return ["dodge_dash" if absf(_vx) > 0.04 else "dodge_spot", af]
+			# Chosen on the dodge's second frame (the first still has the speed from before it)
+			# and kept, so the clip doesn't swap half way.
+			if _dodge_clip == "" or af <= 2:
+				_dodge_clip = "dodge_dash" if absf(_vx) > 0.04 else "dodge_spot"
+			return [_dodge_clip, af]
 		Fighter.Action.HITSTUN:
 			if f.hit_stop > 0 and f.frozen_by_hit:
 				return ["hit_impact_heavy" if f.hit_stop >= 7 else "hit_impact_light", 0]
@@ -191,17 +595,123 @@ func pick(f: Fighter, frame: int, result: int = Result.NONE, rules: MatchRules =
 		var played := frame - _shot_start
 		var length := int(ArtLibrary.clip(character_id, _shot).get("d", 1))
 		var fits := (not f.grounded) if _shot_air and _shot != "respawn" and _shot != "parry_success" else (f.grounded or _shot_air)
-		var run_breaks := absf(_vx) > 0.03 and (_shot.begins_with("land") or _shot.begins_with("idle_fidget") or _shot == "skid_stop")
+		var run_breaks := absf(_vx) > 0.03 and (_shot.begins_with("land") or _shot.begins_with("idle_fidget") or _shot == "skid_stop" or _shot == "turn_around")
 		if played >= 0 and played < length and fits and not run_breaks:
 			return [_shot, played]
 		_shot = ""
 	elif f.action != Fighter.Action.IDLE:
 		_shot = ""
 	if not f.grounded:
-		return ["rising" if _vy > 0.02 else ("apex" if _vy > -0.04 else "falling_loop"), frame]
+		return ["rising" if _vy > 0.02 else ("apex" if _vy > -0.04 else "falling_loop"), frame + _phase]
 	if absf(_vx) > 0.03:
-		return ["run_loop", frame]
-	return ["idle", frame]
+		return ["run_loop", int(_run_phase)]
+	# The entrance, for a fighter that has stood where it started since the match began; anything
+	# it does ends it at once.
+	if _intro_ok and _intro_from >= 0 and f.action == Fighter.Action.IDLE:
+		var intro := "entrance_home" if home and not ArtLibrary.clip(character_id, "entrance_home").is_empty() else "entrance"
+		var age := frame - _intro_from
+		var length := int(ArtLibrary.clip(character_id, intro).get("d", 0))
+		if age < length:
+			return [intro, maxi(0, age)]
+		_intro_ok = false
+	return ["idle", frame + _phase]
+
+
+## The winners' celebration `t` frames in: their victory clips and their taunt, one after the
+## other and round again, each fighter starting on a different one.
+func _victory_pose(t: int) -> Array:
+	if not _victory_read:
+		_victory_read = true
+		for clip_name: String in VICTORY_CLIPS:
+			var clip := ArtLibrary.clip(character_id, clip_name)
+			if not clip.is_empty():
+				_victory.append(clip_name)
+				_victory_lengths.append(maxi(1, int(clip.get("d", 1))))
+	if _victory.is_empty():
+		return ["idle", t]
+	var at := victory_at(t, _victory_lengths, _phase)
+	return [_victory[at[0]], at[1]]
+
+
+## Works out this frame's life on top of the clip (the fx_ values), for draw(). Call after pick().
+## `hit_dir` is the way the blow freezing it sends it (x right, y up; zero if not known).
+func pose(f: Fighter, frame: int, rules: MatchRules, clip_name: String, clip_frame: int, result: int = Result.NONE, hit_dir := Vector2.ZERO) -> void:
+	var s := squash_stretch(_sq)
+	var lean := _lean
+	var off := Vector2.ZERO
+	fx_spin = _spin
+	fx_facing = f.facing
+	fx_alpha = 1.0
+	fx_flash = 0.0
+	if not f.grounded and f.action != Fighter.Action.HITSTUN and result == Result.NONE:
+		s *= air_stretch(_vy)
+	match f.action:
+		Fighter.Action.ATTACK:
+			if f.move != MoveData.Id.GROUND_SLAM and rules != null and not Simulation.guarding(f):
+				var m := rules.tuning.moves.get_move(f.move)
+				if m != null:
+					var k := 0.5 if f.move == MoveData.Id.JAB or Weapons.row_of_move(f.move) != 0 else 1.0
+					var a := attack_pose(f.action_frame, m.startup, m.active, m.recovery, k, f.hit_stop > 0 and not f.frozen_by_hit)
+					s *= Vector2(a[0], a[1])
+					lean += float(a[2]) * f.facing
+					off.x += float(a[3]) * f.facing
+		Fighter.Action.DODGE:
+			if f.action_frame < DODGE_STRETCH_FRAMES:
+				var left := 1.0 - float(f.action_frame) / DODGE_STRETCH_FRAMES
+				if clip_name == "dodge_spot":
+					s *= Vector2(1.0 - 0.15 * left, 1.0 + 0.12 * left)
+				else:
+					s *= Vector2(1.0 + 0.15 * left, 1.0 - 0.1 * left)
+	# Frozen by a blow: crushed along it, then sprung out, tipped the way it is sent.
+	if f.hit_stop > 0 and f.frozen_by_hit and _hit_power > 0.0:
+		var since := maxi(0, frame - _hit_from)
+		s *= hit_squash(hit_dir, _hit_power, since)
+		lean += signf(hit_dir.x) * _hit_power * 0.5
+	# A turn in a run or in the air.
+	var turned := frame - _turn_at
+	if turned >= 0 and turned < TURN_FRAMES and f.action == Fighter.Action.IDLE:
+		var w := turn_scale(turned)
+		s.x *= absf(w)
+		if w < 0.0:
+			fx_facing = -f.facing
+	# Guts on its way: a shiver that quickens; the armour arriving: a pop.
+	if f.guts_timer > 0 and rules != null:
+		var near := 1.0 - float(f.guts_timer) / maxf(1.0, rules.guts_delay_frames)
+		var every := maxi(2, 8 - int(near * 6.0))
+		off.x += (1.5 if (frame / every) % 2 == 0 else -1.5) * (0.4 + near)
+		s.y *= 1.0 + 0.03 * near * sin(frame * (0.3 + 0.5 * near))
+	var armoured := frame - _armor_at
+	if armoured >= 0 and armoured < GUTS_POP_FRAMES and f.armor_frames > 0:
+		var pop := 1.0 - float(armoured) / GUTS_POP_FRAMES
+		s *= 1.0 + 0.22 * pop * pop
+	# The start: dropping in, one wave after another.
+	if _intro_ok and _intro_drop:
+		var drop := drop_in(frame - _intro_from)
+		off.y -= float(drop[0])
+		fx_alpha = float(drop[1])
+	# The result: coming down if caught in the air, landing with a squash, a hop into each
+	# celebration, and breath in a pose that would otherwise stand dead still.
+	if result != Result.NONE and _result_start >= 0:
+		var t := frame - _result_start
+		if not f.grounded and result_drop > 0.0:
+			var landed := t - fall_frames(result_drop)
+			off.y += result_drop - fall_left(result_drop, t)
+			fx_spin = 0.0 if landed >= 0 else _spin
+			if landed >= 0 and landed < 10:
+				s *= squash_stretch(-0.2 * (1.0 - landed / 10.0) * (1.0 - landed / 10.0))
+		if _celebrating >= 0:
+			fx_spin = 0.0
+			if result == Result.WON:
+				off.y -= hop(clip_frame)
+				if clip_frame >= HOP_FRAMES and clip_frame < HOP_FRAMES + 6 and (f.grounded or result_drop > 0.0):
+					s *= squash_stretch(-0.1 * (1.0 - (clip_frame - HOP_FRAMES) / 6.0))
+			else:
+				s.y *= 1.0 + 0.03 * sin((frame + _phase) * 0.06)
+	elif clip_name == "idle":
+		s.y *= 1.0 + 0.012 * sin((frame + _phase) * 0.09) # breath
+	fx_stretch = Vector2(clampf(s.x, 0.1, STRETCH_MOST), clampf(s.y, 0.5, STRETCH_MOST))
+	fx_lean = lean
+	fx_offset = off
 
 
 ## A weapon attack's pose: a fist move's clip, with its wind-up stretched to end on the weapon's
@@ -222,8 +732,10 @@ func _weapon_pose(f: Fighter, rules: MatchRules, clip_name: String) -> Array:
 ## logical art pixel, facing +1 right or -1 left. Optional move override for menus (e.g. "idle").
 ## `stretch` scales the drawing about the feet (1, 1: as painted), for effects like a knocked-out
 ## fighter thinning as they rise.
-func draw(canvas: CanvasItem, feet: Vector2, px: float, facing: int, clip_name: String, frame: int, alpha := 1.0, tint := Color.WHITE, stretch := Vector2.ONE) -> void:
+## `spin` turns it about its middle and `lean` about its feet (radians, clockwise on screen).
+func draw(canvas: CanvasItem, feet: Vector2, px: float, facing: int, clip_name: String, frame: int, alpha := 1.0, tint := Color.WHITE, stretch := Vector2.ONE, spin := 0.0, lean := 0.0) -> void:
 	hand_valid = false
+	head_valid = false
 	if _rig.is_empty():
 		return
 	var clip := ArtLibrary.clip(character_id, clip_name)
@@ -233,12 +745,15 @@ func draw(canvas: CanvasItem, feet: Vector2, px: float, facing: int, clip_name: 
 	var d := maxi(1, int(clip.get("d", 1)))
 	var f := frame % d if bool(clip.get("loop", false)) else clampi(frame, 0, d - 1)
 	var base := Transform2D(0.0, Vector2(px * facing * stretch.x, px * stretch.y), 0.0, feet)
+	if spin != 0.0 or lean != 0.0:
+		var middle := Vector2(0.0, -BODY_CENTRE * px * stretch.y)
+		base = Transform2D(lean, feet) * Transform2D(spin, middle) * Transform2D(0.0, Vector2(px * facing * stretch.x, px * stretch.y), 0.0, -middle)
 	var world: Dictionary = {}
 	for e: Array in _plan(clip_name, clip, f):
 		var part: String = e[0]
 		var pose: Array = e[1]
-		var spin := _spring_angle(part) if not _springs.is_empty() else 0.0
-		var local: Transform2D = e[2] if spin == 0.0 else Transform2D(pose[2] + spin, Vector2(pose[3], pose[4]), 0.0, Vector2(pose[0], pose[1]))
+		var sprung := _spring_angle(part) if not _springs.is_empty() else 0.0
+		var local: Transform2D = e[2] if sprung == 0.0 else Transform2D(pose[2] + sprung, Vector2(pose[3], pose[4]), 0.0, Vector2(pose[0], pose[1]))
 		var parent: String = e[3]
 		var m: Transform2D = ((world[parent] if world.has(parent) else e[4]) * local) if parent != "" else local
 		world[part] = m
@@ -247,6 +762,9 @@ func draw(canvas: CanvasItem, feet: Vector2, px: float, facing: int, clip_name: 
 		if part == "frontHand":
 			hand_position = (base * m).origin
 			hand_valid = true
+		elif part == "head":
+			head_position = (base * m).origin
+			head_valid = true
 		var tex: Texture2D = e[6]
 		if tex == null:
 			continue

@@ -22,9 +22,11 @@ internal static class ArenaLimits
     /// winner is the winning team's MVP (rooms v1). Older clients are turned away with a message
     /// to update (code <c>old_client</c>), instead of misreading the frames. 6: health (polish v1):
     /// the same messages, but the server's sim knocks a fighter out at 0 health, so an older client
-    /// would draw the match wrong.
+    /// would draw the match wrong. 7: balance v1 (docs/design/balance-v1.md): the same messages, but
+    /// the server's sim has new knockback, big-level spawns and Guts timing (sim version 11), which
+    /// an older client's own sim (lobby backdrop, practice) and big-level spawn points don't match.
     /// </summary>
-    public const int ProtocolVersion = 6;
+    public const int ProtocolVersion = 7;
 
     /// <summary>Teams in a room (rooms v1, section 1.1): 2 to 4 of them, at most 4 members each.</summary>
     public const int MaxTeams = 4;

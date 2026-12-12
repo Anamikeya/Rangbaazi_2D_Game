@@ -11,6 +11,7 @@ const TEST_SCRIPTS := [
 	"res://tests/test_teams.gd",
 	"res://tests/test_battle_royale.gd",
 	"res://tests/test_health.gd",
+	"res://tests/test_balance.gd",
 	"res://tests/test_state_coverage.gd",
 	"res://tests/test_rollback.gd",
 	"res://tests/test_protocol.gd",
@@ -22,6 +23,12 @@ const TEST_SCRIPTS := [
 	"res://tests/test_review_fixes.gd",
 	"res://tests/test_final_round.gd",
 	"res://tests/test_warmup.gd",
+	"res://tests/test_particles.gd",
+	"res://tests/test_match_vfx.gd",
+	"res://tests/test_sound_juice.gd",
+	"res://tests/test_input_feel.gd",
+	"res://tests/test_finish.gd",
+	"res://tests/test_anim_juice.gd",
 ]
 
 

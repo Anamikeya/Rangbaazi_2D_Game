@@ -13,6 +13,8 @@ extends Control
 
 signal chosen(id: String)
 signal cancelled
+## Another fighter came to the front (a spin, an arrow, a tap on a face): the scene ticks.
+signal front_changed(id: String)
 ## "Create your own" was pressed: open the character creator.
 signal create_requested
 
@@ -24,7 +26,7 @@ const MIN_SCALE := 0.55
 ## A tap this close to a fighter (or closer, for the big ones) picks them.
 const TAP_RADIUS := 60.0
 ## The ring: centred at this fraction of the height, this fraction of the width across (each side).
-const RING_Y := 0.47
+const RING_Y := 0.5
 const RING_X := 0.42
 const RING_DEPTH := 0.17
 ## The face strip, above the buttons: its height and its bottom's distance from the screen's bottom.
@@ -44,6 +46,13 @@ var _role: Label
 var _pick: Button
 var _hint: Label
 var _strip: FaceStrip
+var _create: Button
+## The fighter in front, and when they got there (they pop, and their disc flashes).
+var _front_seen := ""
+var _front_msec := -100000
+const FRONT_POP_SEC := 0.5
+## The hint goes once the circle has been turned, for the rest of this run of the game.
+static var _hint_done := false
 
 
 func _ready() -> void:
@@ -54,7 +63,8 @@ func _ready() -> void:
 
 	var top := VBoxContainer.new()
 	top.set_anchors_and_offsets_preset(Control.PRESET_TOP_WIDE)
-	top.offset_top = 30
+	top.offset_top = 14
+	top.add_theme_constant_override("separation", -6)
 	top.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	add_child(top)
 	top.add_child(UiTheme.heading("CHOOSE YOUR FIGHTER"))
@@ -88,6 +98,7 @@ func _ready() -> void:
 	var create := _button("Create your own", 420)
 	create.pressed.connect(func() -> void: create_requested.emit())
 	bottom.add_child(create)
+	_create = create
 
 	_strip = FaceStrip.new()
 	_strip.set_anchors_and_offsets_preset(Control.PRESET_BOTTOM_WIDE)
@@ -99,8 +110,9 @@ func _ready() -> void:
 	_strip.create_picked.connect(func() -> void: create_requested.emit())
 	add_child(_strip)
 
-	# Above the front fighter (placed in _process, which knows where they stand).
-	_hint = _label("Drag to spin, or tap a face", 30, UiTheme.TEXT_DIM)
+	# Just above the face strip, until the circle has been turned once (audit ui-ux-10: it used to
+	# float in the middle of the ring for good).
+	_hint = _label("Drag to spin, or tap a face", UiTheme.SMALL, UiTheme.TEXT_DIM)
 	_hint.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	add_child(_hint)
 
@@ -128,7 +140,12 @@ func open(id: String) -> void:
 	var i := maxi(0, _ids.find(id))
 	_target = i * _step_angle()
 	_angle = _target
+	_front_seen = front_id() # no tick for the fighter it opens on
+	var s := UiTheme.safe_insets()
+	_strip.offset_left = 40.0 + s.x
+	_strip.offset_right = -40.0 - s.z
 	show()
+	UiFx.enter(self)
 	_refresh_labels()
 
 
@@ -139,6 +156,7 @@ func front_id() -> String:
 
 
 func step(direction: int) -> void:
+	_hint_done = true
 	_target = (roundi(_target / _step_angle()) + direction) * _step_angle()
 	_refresh_labels()
 
@@ -156,10 +174,9 @@ func _process(delta: float) -> void:
 	if _strip.ids != _ids:
 		_strip.ids = _ids
 	_strip.set_front(posmod(roundi(_target / _step_angle()), maxi(1, _ids.size())))
-	# The hint stands just above the front fighter's head.
-	var feet := Vector2(size.x * 0.5, size.y * RING_Y + size.y * RING_DEPTH)
+	_hint.visible = not _hint_done
 	_hint.size = Vector2(size.x, 40)
-	_hint.position = Vector2(0, feet.y - 330.0)
+	_hint.position = Vector2(0, size.y - STRIP_BOTTOM - STRIP_HEIGHT - 46.0)
 	queue_redraw()
 
 
@@ -171,6 +188,7 @@ func _bring_forward(i: int) -> void:
 	var delta := posmod(i - current, _ids.size())
 	if delta > _ids.size() / 2:
 		delta -= _ids.size()
+	_hint_done = true
 	_target = (current + delta) * _step_angle()
 	_refresh_labels()
 
@@ -187,6 +205,7 @@ func _gui_input(event: InputEvent) -> void:
 			if _drag_moved < 12.0:
 				_tap(button.position)
 			else:
+				_hint_done = true
 				_target = roundi(_angle / _step_angle()) * _step_angle()
 			_refresh_labels()
 		accept_event()
@@ -200,15 +219,25 @@ func _gui_input(event: InputEvent) -> void:
 		accept_event()
 
 
-func _unhandled_key_input(event: InputEvent) -> void:
-	if not visible or not event.is_pressed():
+## Keys and a pad: left and right turn the circle and accept picks the fighter in front. Down
+## moves onto the row of buttons (Back, the arrows, Fight as, Create your own), where left and
+## right walk the row; up from there comes back to the circle.
+func _unhandled_input(event: InputEvent) -> void:
+	if not visible or not event.is_pressed() or event is InputEventMouse or event is InputEventScreenTouch:
 		return
-	if event.is_action_pressed("ui_left"):
+	var on_buttons := get_viewport().gui_get_focus_owner() != null
+	if event.is_action_pressed("ui_up") and on_buttons:
+		get_viewport().gui_release_focus()
+	elif on_buttons:
+		return
+	elif event.is_action_pressed("ui_left"):
 		step(-1)
 	elif event.is_action_pressed("ui_right"):
 		step(1)
 	elif event.is_action_pressed("ui_accept"):
 		chosen.emit(front_id())
+	elif event.is_action_pressed("ui_down"):
+		UiFx.grab(_pick)
 	else:
 		return # Esc / back: main.gd's back chain
 	get_viewport().set_input_as_handled()
@@ -283,8 +312,12 @@ func _draw() -> void:
 		var p: FighterPainter = _painters[i]
 		var is_front := _ids[i] == front and absf(_angle - _target) < _step_angle() * 0.5
 		if is_front:
+			# Arriving in front they pop (a little bigger, settling) and their disc flashes.
+			var since := (Time.get_ticks_msec() - _front_msec) / 1000.0
+			var arrive := exp(-6.0 * since) if since >= 0.0 and since < FRONT_POP_SEC else 0.0
+			scale *= 1.0 + 0.14 * arrive
 			draw_set_transform(place[0], 0.0, Vector2(1.0, 0.3))
-			draw_circle(Vector2.ZERO, 120.0 * scale, Color(UiTheme.ACCENT, 0.5))
+			draw_circle(Vector2.ZERO, 120.0 * scale, Color(UiTheme.ACCENT.lightened(0.5 * arrive), 0.5 + 0.3 * arrive))
 			draw_set_transform_matrix(Transform2D.IDENTITY)
 		var dim := lerpf(0.35, 1.0, depth)
 		p.draw(self, place[0], scale * 0.9, 1, "select_pose" if is_front else "idle", _frame + i * 7, dim)
@@ -292,6 +325,11 @@ func _draw() -> void:
 
 func _refresh_labels() -> void:
 	var id := front_id()
+	if id != _front_seen:
+		# A new fighter in front: they pop, and the scene ticks like a wheel.
+		_front_seen = id
+		_front_msec = Time.get_ticks_msec()
+		front_changed.emit(id)
 	_title.text = ArtLibrary.fighter_name(id).to_upper()
 	_role.text = ArtLibrary.fighter_role(id)
 	_pick.text = "Fight as %s" % ArtLibrary.fighter_name(id)
@@ -300,7 +338,7 @@ func _refresh_labels() -> void:
 func _button(text: String, width: float) -> Button:
 	var b := Button.new()
 	b.text = text
-	b.focus_mode = Control.FOCUS_NONE
+	UiFx.focus_ready(b)
 	b.custom_minimum_size = Vector2(width, 110)
 	b.add_theme_font_size_override("font_size", 42)
 	return b
@@ -446,4 +484,4 @@ class FaceStrip:
 				draw_rect(Rect2(c - Vector2(6, 30), Vector2(12, 60)), UiTheme.ACCENT)
 				label = "Create"
 			draw_string(font, Vector2(r.position.x + 4, r.end.y - 12), label, HORIZONTAL_ALIGNMENT_CENTER,
-				r.size.x - 8, 26, UiTheme.ACCENT if lit else UiTheme.TEXT)
+				r.size.x - 8, UiTheme.SMALL, UiTheme.ACCENT if lit else UiTheme.TEXT)

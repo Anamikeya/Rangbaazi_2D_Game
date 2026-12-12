@@ -39,8 +39,9 @@ public enum CpuLevel : byte
 /// them if they are on a platform above, walk off a floating platform if they are below, and
 /// recover when off the stage (air jump, then the up heavy, then an air dodge). Attacks are the
 /// jab, a neutral heavy to punish an opponent it has parried, and a side heavy (or a neutral one
-/// near the edge) to finish an opponent at high Josh. It spot-dodges attacks that are about to hit
-/// it, timed to parry.
+/// near the edge) to finish an opponent at high Josh, or at less Josh one near the stage's end: at
+/// jab range, or with the side heavy's lunge from just outside it. It spot-dodges attacks that are
+/// about to hit it, timed to parry.
 ///
 /// It never walks past the edges of the main stage after an opponent who is off the side (it
 /// waits at the edge instead), never jabs in the air when the drift would carry it off the stage,
@@ -81,14 +82,25 @@ public static class SparringBot
     /// </summary>
     private static readonly Fix LungeRoom = Fix.FromRatio(3, 2);
 
+    /// <summary>The side heavy's lunge reaches a target this far ahead (its 0.7 m of travel and 1.5 m hitbox).</summary>
+    private static readonly Fix LungeReach = Fix.FromRatio(11, 5);
+
     /// <summary>
-    /// Start throwing heavies as reads once the opponent's Josh is this high. The side heavy KOs a
-    /// recovering opponent from 1 m inside the edge at ~61% (<see cref="KoChart"/>).
+    /// A heavy as a finisher (balance v1): jabs no longer launch far, so the ring-out is a heavy's
+    /// job. Start throwing heavies as reads once the opponent's Josh is this high, anywhere on the stage.
     /// </summary>
-    public const int FinisherJosh = 70;
+    public const int FinisherJosh = 60;
 
     /// <summary>At <see cref="FinisherJosh"/> or more, 1 attack in this many is a heavy.</summary>
     public const int FinisherOdds = 3;
+
+    /// <summary>
+    /// The finisher comes from this much Josh on a target within <see cref="EdgeFinisherReach"/> of the
+    /// main stage's end the hit would launch them towards, on 1 attack in <see cref="EdgeFinisherOdds"/>.
+    /// </summary>
+    public const int EdgeFinisherJosh = 40;
+    public const int EdgeFinisherOdds = 2;
+    public static readonly Fix EdgeFinisherReach = Fix.FromInt(8);
 
     /// <summary>
     /// How much bigger than an attack's hitbox to treat the danger zone, because both fighters move
@@ -231,8 +243,13 @@ public static class SparringBot
             {
                 // Lunge room is measured on whatever it stands on: a floating platform's end is an edge too.
                 FixRect ground = floor >= 0 ? rules.Stage.Platforms[floor] : stage;
-                b |= Attack(in me, in op, ground, t, state.Frame, self, toward, canJab, canHeavy);
+                b |= Attack(in me, in op, ground, stage, t, state.Frame, self, toward, canJab, canHeavy);
             }
+        }
+        else if (floor >= 0 && canHeavy && me.Weapon == WeaponId.None && Fix.Abs(dx) <= LungeReach && Fix.Abs(dy) < Fix.One
+            && LungeFinisher(in me, in op, dir, rules.Stage.Platforms[floor], stage, state.Frame, self, skill.AttackOdds))
+        {
+            b |= Buttons.Heavy | toward; // past jab range: the side heavy's lunge as a finisher
         }
         else
         {
@@ -259,13 +276,13 @@ public static class SparringBot
     /// to land (otherwise a jab);</item>
     /// <item>a heavy into the recovery of an opponent's move that has more frames left than the
     /// heavy's startup (a whiffed heavy, for example);</item>
-    /// <item>at high Josh, a heavy on 1 attack in <see cref="FinisherOdds"/>. Against an opponent
-    /// who is free to act, the heavy's slow startup can be jabbed or dodged.</item>
+    /// <item>as a finisher (<see cref="FinisherOddsOn"/>), a heavy on 1 attack in its odds. Against an
+    /// opponent who is free to act, the heavy's slow startup can be jabbed or dodged.</item>
     /// </list>
     /// The side heavy when there is room to lunge on <paramref name="ground"/> (the platform the bot
     /// stands on), the neutral heavy otherwise.
     /// </summary>
-    private static Buttons Attack(in Fighter me, in Fighter op, FixRect ground, FighterTuning t, int frame, int self,
+    private static Buttons Attack(in Fighter me, in Fighter op, FixRect ground, FixRect stage, FighterTuning t, int frame, int self,
         Buttons toward, bool canJab, bool canHeavy)
     {
         if (me.Grounded && canHeavy)
@@ -289,9 +306,37 @@ public static class SparringBot
                 if (room && left > t.Moves.SideHeavy.Startup) return Buttons.Heavy | toward;
                 if (left > t.Moves.NeutralHeavy.Startup) return Buttons.Heavy;
             }
-            if (op.Josh >= FinisherJosh && PicksHeavy(frame, self)) return room ? Buttons.Heavy | toward : Buttons.Heavy;
+            int odds = FinisherOddsOn(in op, me.Facing, stage);
+            if (odds > 0 && PicksHeavy(frame, self, odds)) return room ? Buttons.Heavy | toward : Buttons.Heavy;
         }
         return canJab ? Buttons.Light : Buttons.None;
+    }
+
+    /// <summary>
+    /// The finisher's odds on this target, launched in direction <paramref name="dir"/>:
+    /// <see cref="EdgeFinisherOdds"/>, <see cref="FinisherOdds"/>, or 0 when a heavy wouldn't ring
+    /// them out yet.
+    /// </summary>
+    private static int FinisherOddsOn(in Fighter op, int dir, FixRect stage)
+    {
+        Fix toEdge = dir > 0 ? stage.MaxX - op.Position.X : op.Position.X - stage.MinX;
+        if (op.Josh >= EdgeFinisherJosh && toEdge <= EdgeFinisherReach) return EdgeFinisherOdds;
+        return op.Josh >= FinisherJosh ? FinisherOdds : 0;
+    }
+
+    /// <summary>
+    /// Whether to lunge with the side heavy at a target past jab range (the caller has checked the
+    /// reach, the height and the bot's hands): only as a finisher, with room for the lunge on the
+    /// platform it stands on, and only at a target who can't get a jab in first: one in the air, in
+    /// hitstun or in a dodge.
+    /// </summary>
+    private static bool LungeFinisher(in Fighter me, in Fighter op, int dir, FixRect ground, FixRect stage, int frame, int self, int attackOdds)
+    {
+        if (op.Grounded && op.Action != FighterAction.Hitstun && op.Action != FighterAction.Dodge) return false;
+        Fix lungeEnd = me.Position.X + LungeRoom * dir;
+        if (lungeEnd <= ground.MinX || lungeEnd >= ground.MaxX) return false;
+        int odds = FinisherOddsOn(in op, dir, stage);
+        return odds > 0 && !Hesitates(frame, self, attackOdds) && PicksHeavy(frame, self, odds);
     }
 
     /// <summary>
@@ -572,11 +617,11 @@ public static class SparringBot
         return hash.Chance(odds - 1, odds);
     }
 
-    /// <summary>Whether this frame's attack is a heavy read: 1 in <see cref="FinisherOdds"/>, differently per player.</summary>
-    private static bool PicksHeavy(int frame, int self)
+    /// <summary>Whether this frame's attack is a heavy read: 1 in <paramref name="odds"/>, differently per player.</summary>
+    private static bool PicksHeavy(int frame, int self, int odds)
     {
         var hash = new SimRandom(((ulong)(uint)frame << 8) ^ (ulong)(uint)self ^ 0x9E37_79B9_7F4A_7C15UL);
-        return hash.Chance(1, FinisherOdds);
+        return hash.Chance(1, odds);
     }
 
     /// <summary>

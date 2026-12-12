@@ -82,7 +82,7 @@ func _ready() -> void:
 		chip.toggle_mode = true
 		chip.button_group = group
 		chip.button_pressed = pose[1] == "idle"
-		chip.focus_mode = Control.FOCUS_NONE
+		UiFx.focus_ready(chip)
 		chip.custom_minimum_size = Vector2(108, 88)
 		chip.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 		chip.add_theme_font_size_override("font_size", 32)
@@ -141,8 +141,15 @@ func open(current: String) -> void:
 		_strips[i].select(maxi(0, _ids.find(m[i])))
 	# A name that is just the default stays untyped, so it follows the head.
 	_name_edit.text = "" if m[4] == default_name() else m[4]
+	UiTheme.apply_safe_margins(_margin, 60.0, 30.0, 30.0)
 	show()
+	UiFx.enter(self)
 	_refresh()
+
+
+## Keys and pads start on the button that finishes the screen.
+func focus_default() -> void:
+	UiFx.grab(_save)
 
 
 func mix_id() -> String:
@@ -206,7 +213,7 @@ func _draw() -> void:
 func _button(text: String, width: float) -> Button:
 	var b := Button.new()
 	b.text = text
-	b.focus_mode = Control.FOCUS_NONE
+	UiFx.focus_ready(b)
 	b.custom_minimum_size = Vector2(width, 110)
 	b.add_theme_font_size_override("font_size", 42)
 	return b
@@ -231,7 +238,7 @@ class PartStrip:
 
 	const CELL := 150.0
 	const LABEL := 170.0 # room on the left for the strip's title
-	const NAME_SIZE := 26 # each cell's fighter name
+	const NAME_SIZE := 28 # each cell's fighter name
 
 	var title := ""
 	## The rig part whose picture stands for each fighter; "" draws the fighter itself throwing a jab
@@ -302,7 +309,7 @@ class PartStrip:
 
 	func _draw() -> void:
 		var font := get_theme_default_font()
-		draw_rect(Rect2(Vector2.ZERO, size), Color(0.05, 0.045, 0.07, 0.9))
+		draw_rect(Rect2(Vector2.ZERO, size), Color(UiTheme.BACKDROP, 0.9))
 		var pad := 8.0
 		for i in ids.size():
 			var x := LABEL + i * CELL - _scroll
@@ -323,7 +330,7 @@ class PartStrip:
 				var feet := Vector2(cell.get_center().x, cell.end.y - 58)
 				painter.draw(self, feet, (cell.size.y - 70) / 210.0, 1, "jab", _frame + i * 5)
 				draw_string(font, Vector2(cell.position.x, cell.end.y - 36), "moves of", HORIZONTAL_ALIGNMENT_CENTER,
-					cell.size.x, 20, colour)
+					cell.size.x, 24, colour)
 			else:
 				var tex := _picture(ids[i])
 				var box := Rect2(cell.position + Vector2(8, 6), Vector2(cell.size.x - 16, cell.size.y - 44))
@@ -336,6 +343,16 @@ class PartStrip:
 		# The title sits over the left end, on its own dark block.
 		draw_rect(Rect2(0, 0, LABEL, size.y), Color(0.07, 0.06, 0.1))
 		draw_string(font, Vector2(0, size.y / 2.0 + 12), title, HORIZONTAL_ALIGNMENT_CENTER, LABEL, 34, UiTheme.TEXT)
+		# More to the right (or left): a fading edge and a chevron, so the strip reads as one that slides.
+		var more_right := _scroll < _clamp_scroll(1.0e9) - 1.0
+		var more_left := _scroll > 1.0
+		var mid := size.y / 2.0
+		if more_right:
+			draw_rect(Rect2(size.x - 54.0, 0, 54.0, size.y), Color(UiTheme.BACKDROP, 0.6))
+			draw_polyline(PackedVector2Array([Vector2(size.x - 36, mid - 20), Vector2(size.x - 18, mid), Vector2(size.x - 36, mid + 20)]), UiTheme.ACCENT, 6.0)
+		if more_left:
+			draw_rect(Rect2(LABEL, 0, 44.0, size.y), Color(UiTheme.BACKDROP, 0.6))
+			draw_polyline(PackedVector2Array([Vector2(LABEL + 30, mid - 20), Vector2(LABEL + 12, mid), Vector2(LABEL + 30, mid + 20)]), UiTheme.ACCENT, 6.0)
 
 	func _picture(id: String) -> Texture2D:
 		var spec: Dictionary = ArtLibrary.character(id).get("parts", {}).get(part, {})
