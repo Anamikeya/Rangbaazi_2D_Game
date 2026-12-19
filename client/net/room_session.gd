@@ -5,7 +5,7 @@ extends RefCounted
 ## draws the GameState the server sends every frame. A small jitter buffer plays those frames at an
 ## even 60 per second, a few frames behind, so a late network packet doesn't make the picture stutter.
 ##
-## CONNECTING -> LOBBY (host picks the minutes and CPUs, then starts) -> PLAYING (state.match_over
+## CONNECTING -> LOBBY (host picks the mode, the minutes or lives and the CPUs, then starts) -> PLAYING (state.match_over
 ## shows the result; the server goes back to the lobby by itself) -> LOBBY ... ENDED on an error or
 ## when the connection closes.
 
@@ -22,7 +22,9 @@ const PROP_BYTES := 17
 ## teams in lobby and start, where in a team match the STATE winner is the winning team's MVP. 6 health:
 ## the same messages, but the server knocks a fighter out at 0 health. 7 balance v1: the same
 ## messages, but the server's sim has new knockback, spawns and Guts timing (sim version 11).
-const PROTOCOL_VERSION := 7
+## 8 battle royale in rooms (battle-royale-v1.md, section 2): mode and lives in lobby and start, and
+## the order fighters are knocked out in ("out"). STATE is as it was.
+const PROTOCOL_VERSION := 8
 # A fighter's status bits (byte 31 of a fighter in STATE).
 const STATUS_SLOWED := 1
 const STATUS_ROOTED := 2
@@ -40,6 +42,13 @@ const KEEPALIVE_TICKS := 20 * 60
 const INPUT_REFRESH_TICKS := 15
 const MIN_MINUTES := 10
 const MAX_MINUTES := 15
+## What the room plays: the timed match, or a battle royale and the lives each fighter gets in it
+## (ArenaLimits has the same numbers).
+const MODE_TIMED := "timed"
+const MODE_ROYALE := "royale"
+const MIN_LIVES := 1
+const MAX_LIVES := 5
+const DEFAULT_LIVES := 3
 const MAX_PLAYERS := 15
 ## Teams (ArenaLimits): 2 to 4 of them, at most TEAM_SIZE each.
 const MAX_TEAMS := 4
@@ -47,7 +56,7 @@ const TEAM_SIZE := 4
 ## The start message's "size" values and the level each one plays on (StageDefinition sizes).
 const STAGE_SIZES := {"normal": StageDefinition.SIZE_NORMAL, "big": StageDefinition.SIZE_BIG}
 ## Server errors that are notices: the session goes on, the lobby shows the message for a while.
-const NOTICE_CODES := ["not_allowed", "team_full", "teams_needed"]
+const NOTICE_CODES := ["not_allowed", "team_full", "teams_needed", "update_needed", "players_needed"]
 const NOTICE_TICKS := 2 * 60
 ## How long the server shows a match's result before it returns everyone to the lobby
 ## (ArenaLimits.OverFrames on the relay): the result panel counts down from it.
@@ -99,6 +108,10 @@ var stage_id := "rooftops"
 var room_phase := "lobby"
 ## 0 in a free-for-all; 2 to 4 in a teams room.
 var team_count := 0
+## MODE_TIMED or MODE_ROYALE, and a battle royale's lives. The match being played has its own copy
+## in `rules` (Standings.is_royale).
+var mode := MODE_TIMED
+var lives := DEFAULT_LIVES
 ## The last notice from the server ("That team is full.") and the tick it came; "" for none.
 var notice := ""
 var notice_tick := -1000000
@@ -120,6 +133,10 @@ var fighter_characters: PackedStringArray = []
 ## Each fighter's team (0 in a free-for-all) and lobby id, from "start".
 var fighter_teams: PackedInt32Array = []
 var fighter_ids: PackedInt32Array = []
+## A battle royale's fighters knocked out so far, the first out first, as the server saw it: every
+## screen's placings come from it (Standings.watch). It can name someone a few frames before the
+## jitter buffer shows them go.
+var out_order: PackedInt32Array = []
 var my_fighter := -1
 var frames_left := 0
 ## The tick the match was first seen over (-1: not over), for the result panel's countdown.
@@ -172,6 +189,11 @@ func ticks() -> int:
 
 func is_host() -> bool:
 	return my_id >= 0 and my_id == host_id
+
+
+## Whether the room is set to battle royale (the lobby's mode).
+func is_royale() -> bool:
+	return mode == MODE_ROYALE
 
 
 func tick(buttons: int) -> void:
@@ -251,6 +273,16 @@ func autopilot_buttons(level: int) -> int:
 
 func set_minutes(value: int) -> void:
 	_send({"type": "settings", "minutes": clampi(value, MIN_MINUTES, MAX_MINUTES)})
+
+
+## MODE_TIMED or MODE_ROYALE. Host only; the server says "update_needed" if someone in the room has
+## a game too old for a battle royale.
+func set_mode(id: String) -> void:
+	_send({"type": "mode", "id": id})
+
+
+func set_lives(count: int) -> void:
+	_send({"type": "lives", "count": clampi(count, MIN_LIVES, MAX_LIVES)})
 
 
 func set_bots(count: int) -> void:
@@ -396,6 +428,7 @@ func _on_text(text: String) -> void:
 			stage_id = str(msg.get("stage", stage_id))
 			players = msg.get("players", [])
 			team_count = int(msg.get("teams", 0)) # an older server sends none: a free-for-all
+			_take_mode(msg)
 			room_phase = str(msg.get("phase", "lobby"))
 			if room_phase == "lobby":
 				_leave_match()
@@ -404,6 +437,9 @@ func _on_text(text: String) -> void:
 				phase = Phase.LOBBY # joined mid-match: "start" follows
 		"start":
 			_begin_match(msg)
+		"out":
+			if phase == Phase.PLAYING:
+				_take_out_order(msg.get("order"))
 		"chat":
 			var phrase := int(msg.get("phrase", -1))
 			if phrase >= 0 and phrase < PHRASES.size():
@@ -422,7 +458,31 @@ func _on_text(text: String) -> void:
 			_end(str(msg.get("message", "The server refused.")), code)
 
 
+## The room's mode and lives, from a lobby or start message.
+func _take_mode(msg: Dictionary) -> void:
+	mode = str(msg.get("mode", MODE_TIMED))
+	lives = clampi(int(msg.get("lives", DEFAULT_LIVES)), MIN_LIVES, MAX_LIVES)
+
+
+## The server's whole list of who is out. Anything that isn't a fighter of this match, or is named
+## twice, is left out: the placings index the state by it.
+func _take_out_order(order: Variant) -> void:
+	out_order = PackedInt32Array()
+	if typeof(order) != TYPE_ARRAY or state == null:
+		return
+	for v: Variant in order:
+		if typeof(v) != TYPE_FLOAT and typeof(v) != TYPE_INT:
+			continue
+		var i := int(v)
+		if i >= 0 and i < state.fighters.size() and not out_order.has(i):
+			out_order.append(i)
+
+
 func _begin_match(msg: Dictionary) -> void:
+	_take_mode(msg)
+	if mode != MODE_TIMED and mode != MODE_ROYALE:
+		_end("This game is too old for the room: update it.", "old_client")
+		return
 	# "size": the big level for 9 or more (rooms v1, 5.3). Missing: an older server, the normal level;
 	# a size this game doesn't know means it is out of date.
 	var size_name := str(msg.get("size", "normal"))
@@ -445,12 +505,22 @@ func _begin_match(msg: Dictionary) -> void:
 		fighter_characters.append(str(f.get("character", "shahn")))
 		fighter_teams.append(int(f.get("team", 0))) # missing: an older server, a free-for-all
 		fighter_ids.append(int(f.get("id", -1)))
-	var teams_in_match := int(msg.get("teams", 0))
-	rules = MatchRules.room(stage, int(msg.get("minutes", MIN_MINUTES)), PackedInt32Array(),
-		fighter_teams if teams_in_match > 0 else PackedInt32Array())
-	rules.time_limit_frames = int(msg.get("time_limit_frames", rules.time_limit_frames))
+	var teams_list := fighter_teams if int(msg.get("teams", 0)) > 0 else PackedInt32Array()
+	if mode == MODE_ROYALE:
+		rules = MatchRules.battle_royale(stage, lives, PackedInt32Array(), teams_list)
+		# The ring is drawn from the rules, so a server that shrinks it (ARENA_MATCH_SECONDS, local
+		# tests) says so here; without these it is the usual one.
+		rules.ring_hold_frames = maxi(0, int(msg.get("ring_hold_frames", rules.ring_hold_frames)))
+		rules.ring_close_frames = maxi(1, int(msg.get("ring_close_frames", rules.ring_close_frames)))
+		rules.ring_end_hold_frames = maxi(0, int(msg.get("ring_end_hold_frames", rules.ring_end_hold_frames)))
+		rules.ring_end_close_frames = maxi(0, int(msg.get("ring_end_close_frames", rules.ring_end_close_frames)))
+	else:
+		rules = MatchRules.room(stage, int(msg.get("minutes", MIN_MINUTES)), PackedInt32Array(), teams_list)
+		rules.time_limit_frames = int(msg.get("time_limit_frames", rules.time_limit_frames))
 	my_fighter = int(msg.get("you", -1))
 	state = GameState.new(fighters.size(), 0)
+	_count_lives()
+	_take_out_order(msg.get("out"))
 	frames_left = rules.time_limit_frames
 	over_tick = -1
 	_buffer.clear()
@@ -462,6 +532,7 @@ func _begin_match(msg: Dictionary) -> void:
 
 func _leave_match() -> void:
 	state = null
+	out_order = PackedInt32Array()
 	over_tick = -1
 	my_fighter = -1
 	_buffer.clear()
@@ -470,10 +541,11 @@ func _leave_match() -> void:
 
 ## Shows one frame per tick, keeping TARGET_BUFFER in hand: waits until that many have arrived,
 ## skips ahead when the buffer runs long (the network caught up after a stall), and holds the last
-## frame when it runs dry.
+## frame when it runs dry. Nothing follows the frame that ends the match, so that one isn't waited on.
 func _play_buffer() -> void:
 	if not _playing_back:
-		if _buffer.size() < TARGET_BUFFER:
+		var ends := not _buffer.is_empty() and (_buffer[-1][9] & 1) != 0
+		if _buffer.size() < TARGET_BUFFER and not ends:
 			return
 		_playing_back = true
 	if _buffer.is_empty():
@@ -508,12 +580,21 @@ func _apply(p: PackedByteArray) -> void:
 	if decode_state(p, state, main_weapons, status_bits):
 		frames_left = p.decode_u32(5)
 		_bad_frames = 0
+		_count_lives()
 	else:
 		# Dropped, so the state never holds values the view can't draw; a server that keeps sending
 		# frames this game can't read is a different version.
 		_bad_frames += 1
 		if _bad_frames >= BAD_FRAMES_LIMIT:
 			_end(OLD_SERVER, "old_server")
+
+
+## STATE has no lives in it, but in a battle royale every life lost is a fall.
+func _count_lives() -> void:
+	if not Standings.is_royale(rules):
+		return
+	for f in state.fighters:
+		f.stocks = maxi(0, rules.stocks - f.falls)
 
 
 ## Decodes a STATE frame into a state with as many fighters as the frame, filling `mains` (each

@@ -155,10 +155,10 @@ public static class RelayApp
             System.Globalization.CultureInfo.InvariantCulture, out int v) ? v : 1;
         using WebSocket socket = await context.WebSockets.AcceptWebSocketAsync().ConfigureAwait(false);
 
-        if (version < ArenaLimits.ProtocolVersion)
+        if (version < ArenaLimits.MinProtocolVersion)
         {
             arena.LogJoinRejected("old client", arena.RoomCount);
-            await relay.RejectAsync(socket, ArenaMessages.Error("old_client", "This copy of the game is out of date: refresh the page or install the new app."),
+            await relay.RejectAsync(socket, ArenaMessages.Error("old_client", ArenaMessages.OldClientText),
                 RelayCloseCodes.BadCode, "old_client").ConfigureAwait(false); // the reason is the code: a client may get only the close
             return;
         }
@@ -180,7 +180,7 @@ public static class RelayApp
 
         try
         {
-            await new ArenaConnection(socket, arena).RunAsync(code, host, minutes, name, character).ConfigureAwait(false);
+            await new ArenaConnection(socket, arena).RunAsync(code, host, minutes, name, character, version).ConfigureAwait(false);
         }
         finally
         {

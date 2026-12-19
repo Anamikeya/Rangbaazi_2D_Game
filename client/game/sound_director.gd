@@ -79,6 +79,7 @@ var arena_half := BurstWatch.ARENA_HALF
 ## Where the camera looks (metres), if the scene sets it: the listener when nobody is "you".
 var camera_x := NAN
 var _listener_x := 0.0
+var _last_few := ArenaView.LastFew.new() # a battle royale's "5 LEFT", "FINAL 3", "FINAL DUEL"
 var _crates := 0 # weapon crates resting on the stage last frame
 var _boxes := 0 # crates on the stage or falling
 var _landed := 0 # the same two, counted this frame (_count_props)
@@ -357,7 +358,8 @@ func room_event(kind: String) -> void:
 
 
 ## The big moments, for a scene that shows them. kind: "match_start" (the READY cue), "final_ko"
-## (the blow that ends the match), "victory", "defeat", "result" (the result panel coming in).
+## (the blow that ends the match), "victory", "defeat", "result" (the result panel coming in), and
+## the announcer's lines in a battle royale: "5 LEFT", "FINAL 3", "FINAL DUEL".
 ## The match's own cues (observe) are the same sounds, and one asked for twice is heard once.
 func sting(kind: String) -> void:
 	match kind:
@@ -378,6 +380,15 @@ func sting(kind: String) -> void:
 		"result":
 			if _not_said("result", 1500):
 				_emit("result", Pool.STING, -6.0, 1.0)
+		# The knock-out that brings a line has its own KO, "out" and reward on the sting voices: the
+		# line takes one of the menus' voices, idle in a fight, so it never cuts them.
+		"5 LEFT":
+			_emit("last_few", Pool.UI, -3.0, 1.0)
+		"FINAL 3":
+			_emit("last_few", Pool.UI, -2.0, 1.19)
+		"FINAL DUEL":
+			_emit("final_duel", Pool.UI, -1.0, 1.0)
+			_duck(HIT_DUCK_DB * 2.0, 700)
 
 
 ## The lose sting: a falling phrase over the KO sound, low and slow.
@@ -637,9 +648,17 @@ func observe(state: GameState, characters: PackedStringArray, you: int, frames_l
 		_was_over = false
 		_result_played = false
 		_ready_played = false
+		_last_few.step(null, null)
 		return
 	if suspended or state.frame == _seen_frame:
 		return
+	# It knows a new match and a late joiner by itself, so it is asked before the fresh start below:
+	# a room that stalled for a second still says who is left.
+	var line := _last_few.step(state, rules)
+	if line != "":
+		sting(line)
+	if rules != null and rules.time_limit_frames <= 0:
+		frames_left = -1 # no clock: a room's frames say 0 left, which is not the last second
 	var before := _seen_frame
 	var count := state.fighters.size()
 	# A few frames skipped (a room catching up) are heard as one step: the KO, the hit, the boom

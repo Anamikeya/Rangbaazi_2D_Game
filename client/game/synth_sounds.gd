@@ -19,6 +19,7 @@ const NAMES: Array[String] = [
 	"ready", "beep", "go", "thud", "sub_drop", "tick", "ting", "zap", "slice", "launch",
 	"spawn", "empty", "ko_reward", "out", "last_life", "heartbeat", "siren", "freeze", "sizzle",
 	"drop_whistle", "crate_pop", "join", "leave", "start", "final_ko", "victory", "defeat", "result",
+	"last_few", "final_duel",
 ]
 
 static var _streams: Dictionary = {} # name -> AudioStreamWAV (main thread only)
@@ -245,6 +246,19 @@ static func samples(name: String) -> PackedFloat32Array:
 			_tone(b, 0.0, 0.2, 784.0, 784.0, 0.7, 10.0)
 			_tone(b, 0.12, 0.33, 1175.0, 1175.0, 0.8, 8.0)
 			_tone(b, 0.12, 0.33, 2350.0, 2350.0, 0.15, 12.0)
+		"last_few": # two taps and a rising call: "5 LEFT", "FINAL 3"
+			b = _buffer(0.62)
+			_tone(b, 0.0, 0.09, 110.0, 70.0, 0.9, 22.0)
+			_tone(b, 0.12, 0.09, 110.0, 70.0, 0.9, 22.0)
+			_tone(b, 0.24, 0.38, 440.0, 440.0, 0.5, 6.0, SOFT_SQUARE, 0.006)
+			_tone(b, 0.24, 0.38, 659.0, 659.0, 0.45, 6.0, SOFT_SQUARE, 0.006)
+		"final_duel": # a low gong under two clashing calls
+			b = _buffer(0.95)
+			_tone(b, 0.0, 0.95, 98.0, 92.0, 1.0, 3.5)
+			_tone(b, 0.0, 0.95, 233.0, 231.0, 0.35, 4.5)
+			_noise(b, rng, 0.0, 0.12, 0.35, 34.0, true)
+			_tone(b, 0.16, 0.16, 587.0, 587.0, 0.5, 9.0, SOFT_SQUARE, 0.004)
+			_tone(b, 0.34, 0.6, 880.0, 880.0, 0.5, 5.0, SOFT_SQUARE, 0.004)
 		_:
 			return b
 	_finish(b)

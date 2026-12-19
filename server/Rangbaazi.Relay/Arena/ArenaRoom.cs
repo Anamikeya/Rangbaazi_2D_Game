@@ -16,17 +16,21 @@ internal enum ArenaPhase
 /// <summary>A room member: a connected person, or a CPU the host added. Guarded by the server lock.</summary>
 internal sealed class ArenaPlayer
 {
-    public ArenaPlayer(int id, string name, ArenaConnection? connection)
+    public ArenaPlayer(int id, string name, ArenaConnection? connection, int version = ArenaLimits.ProtocolVersion)
     {
         Id = id;
         Name = name;
         Connection = connection;
+        Version = version;
     }
 
     /// <summary>Unique in its room, never reused, so clients can follow a player across matches.</summary>
     public int Id { get; }
 
     public string Name { get; }
+
+    /// <summary>The arena protocol their game speaks; a CPU counts as current.</summary>
+    public int Version { get; }
 
     /// <summary>Which of the 31 fighters this member plays (looks only).</summary>
     public string Character { get; set; } = ArenaLimits.DefaultCharacter;
@@ -93,6 +97,13 @@ internal sealed class ArenaRoom
     /// <summary>The arena (an <see cref="ArenaStages"/> id), picked by the host.</summary>
     public string StageId { get; set; } = ArenaLimits.DefaultStage;
 
+    /// <summary>The timed match or a battle royale, picked by the host (<see cref="SetMode"/>). Like
+    /// <see cref="Lives"/>, kept through a match, an empty room's grace and a change of host.</summary>
+    public ArenaMode Mode { get; private set; } = ArenaMode.Timed;
+
+    /// <summary>Lives each in a battle royale.</summary>
+    public int Lives { get; set; } = ArenaLimits.DefaultLives;
+
     public ArenaPhase Phase { get; private set; } = ArenaPhase.Lobby;
 
     /// <summary>People and CPUs, in join order (the lobby list).</summary>
@@ -107,9 +118,21 @@ internal sealed class ArenaRoom
 
     public GameState? State { get; private set; }
 
+    /// <summary>
+    /// The fighters knocked out for good in the current battle royale, the first out first, those of
+    /// one frame in index order. The sim keeps no order, and everyone's placings come from this list.
+    /// </summary>
+    public List<int> Out { get; } = new();
+
+    /// <summary>Whether the last <see cref="Tick"/> added to <see cref="Out"/>.</summary>
+    public bool OutGrew { get; private set; }
+
     public long LastSeed { get; set; }
 
-    /// <summary>Above 0, every match lasts this many frames instead of <see cref="Minutes"/> (local tests only).</summary>
+    /// <summary>
+    /// Above 0, every match is this many frames instead of <see cref="Minutes"/> (local tests only); in
+    /// a battle royale the ring has closed to nothing by then.
+    /// </summary>
     public int MatchFrames { get; set; }
 
     public int PeopleCount
@@ -172,7 +195,18 @@ internal sealed class ArenaRoom
         return n;
     }
 
-    public ArenaPlayer AddPerson(string name, string character, ArenaConnection connection)
+    /// <summary>Whether a game of this version can be in the room: only a battle royale asks for a newer one.</summary>
+    public bool CanPlay(int version) => Mode != ArenaMode.Royale || version >= ArenaLimits.RoyaleProtocolVersion;
+
+    /// <summary>Sets the mode. False, and no change, for a battle royale while someone's game is too old to draw it. Lobby only.</summary>
+    public bool SetMode(ArenaMode mode)
+    {
+        if (mode == ArenaMode.Royale && Members.Exists(p => p.Version < ArenaLimits.RoyaleProtocolVersion)) return false;
+        Mode = mode;
+        return true;
+    }
+
+    public ArenaPlayer AddPerson(string name, string character, int version, ArenaConnection connection)
     {
         if (Phase == ArenaPhase.Lobby && Members.Count >= ArenaLimits.MaxPlayers)
         {
@@ -180,7 +214,7 @@ internal sealed class ArenaRoom
             ArenaPlayer? cpu = Members.FindLast(m => m.IsBot);
             if (cpu is not null) Members.Remove(cpu);
         }
-        var player = new ArenaPlayer(_nextId++, name, connection) { Character = ArenaLimits.CleanCharacter(character) };
+        var player = new ArenaPlayer(_nextId++, name, connection, version) { Character = ArenaLimits.CleanCharacter(character) };
         Members.Add(player);
         Host ??= player;
         if (TeamsMode && Phase == ArenaPhase.Lobby)
@@ -384,10 +418,20 @@ internal sealed class ArenaRoom
         return null;
     }
 
-    /// <summary>Whether the host may start: a teams room needs someone on at least two teams.</summary>
-    public bool CanStart(out string reason)
+    /// <summary>
+    /// Whether the host may start, else the error's code and text: a battle royale needs two
+    /// fighters, and a teams room someone on at least two teams.
+    /// </summary>
+    public bool CanStart(out string code, out string reason)
     {
+        code = "";
         reason = "";
+        if (Mode == ArenaMode.Royale && Members.Count < ArenaLimits.MinRoyaleFighters)
+        {
+            code = "players_needed";
+            reason = "Add a CPU or a friend to start a battle royale.";
+            return false;
+        }
         if (!TeamsMode) return true;
         int used = 0;
         for (int t = 1; t <= TeamCount; t++)
@@ -395,6 +439,7 @@ internal sealed class ArenaRoom
             if (Size(t) > 0) used++;
         }
         if (used >= 2) return true;
+        code = "teams_needed";
         reason = "Put someone on a second team to start.";
         return false;
     }
@@ -403,6 +448,7 @@ internal sealed class ArenaRoom
     public void Start(long seed)
     {
         Fighters.Clear();
+        ClearOut();
         foreach (ArenaPlayer p in Members)
         {
             p.Fighter = Fighters.Count;
@@ -419,20 +465,13 @@ internal sealed class ArenaRoom
             teams = new int[Fighters.Count];
             for (int i = 0; i < teams.Length; i++) teams[i] = Fighters[i].Team;
         }
-        // 9 or more fighters play the big level (rooms v1, 2.2): the size is fixed for the whole match.
-        StageSize size = StageScaling.SizeFor(Fighters.Count);
+        // 9 or more fighters play the big level (rooms v1, 2.2), and so does every battle royale, whose
+        // ring needs the room to close: the size is fixed for the whole match.
+        bool royale = Mode == ArenaMode.Royale;
+        StageSize size = royale ? StageSize.Big : StageScaling.SizeFor(Fighters.Count);
         StageDefinition stage = Stages.ById(StageId, size) ?? Stages.ById("rooftops", size)!;
-        MatchRules rules = MatchRules.Room(stage, Minutes, signatures, teams);
-        if (MatchFrames > 0)
-        {
-            // A local end-to-end test's short match (RelayOptions.ArenaMatchSeconds): the same rules, a shorter clock.
-            rules = new MatchRules
-            {
-                Stage = rules.Stage, TimeLimitFrames = MatchFrames, RagePercent = rules.RagePercent, RespawnShield = rules.RespawnShield,
-                Weapons = rules.Weapons, Hazards = rules.Hazards, Flurry = rules.Flurry, Signatures = rules.Signatures, Teams = rules.Teams,
-                Health = rules.Health, GutsJosh = rules.GutsJosh, GutsDelayFrames = rules.GutsDelayFrames, RageJosh = rules.RageJosh,
-            };
-        }
+        MatchRules rules = royale ? MatchRules.BattleRoyale(stage, Lives, signatures, teams) : MatchRules.Room(stage, Minutes, signatures, teams);
+        if (MatchFrames > 0) rules = Shortened(rules, MatchFrames);
         Rules = rules;
         State = Simulation.CreateInitialState(Rules, Fighters.Count, (ulong)seed);
         Phase = ArenaPhase.Playing;
@@ -440,14 +479,56 @@ internal sealed class ArenaRoom
     }
 
     /// <summary>
+    /// A local end-to-end test's short match (RelayOptions.ArenaMatchSeconds): the same rules on a
+    /// shorter clock or, in a battle royale, with the ring's four times shrunk in proportion. They add
+    /// up to exactly <paramref name="frames"/>: the long close takes what the rounding leaves, so it
+    /// is never 0, which would mean no ring.
+    /// </summary>
+    internal static MatchRules Shortened(MatchRules rules, int frames)
+    {
+        long full = (long)rules.RingHoldFrames + rules.RingCloseFrames + rules.RingEndHoldFrames + rules.RingEndCloseFrames;
+        bool ring = full > 0; // none in a timed match
+        int Part(int time) => ring ? (int)(time * (long)frames / full) : 0;
+        int hold = Part(rules.RingHoldFrames), endHold = Part(rules.RingEndHoldFrames), endClose = Part(rules.RingEndCloseFrames);
+        return new MatchRules
+        {
+            Stage = rules.Stage, Stocks = rules.Stocks, TimeLimitFrames = ring ? 0 : frames,
+            RingHoldFrames = hold, RingCloseFrames = ring ? frames - hold - endHold - endClose : 0,
+            RingEndHoldFrames = endHold, RingEndCloseFrames = endClose, RingMinHalf = rules.RingMinHalf, RingTickFrames = rules.RingTickFrames,
+            RagePercent = rules.RagePercent, RespawnShield = rules.RespawnShield,
+            Weapons = rules.Weapons, Hazards = rules.Hazards, Flurry = rules.Flurry, Signatures = rules.Signatures, Teams = rules.Teams,
+            Health = rules.Health, GutsJosh = rules.GutsJosh, GutsDelayFrames = rules.GutsDelayFrames, RageJosh = rules.RageJosh,
+        };
+    }
+
+    private void ClearOut()
+    {
+        Out.Clear();
+        OutGrew = false;
+    }
+
+    /// <summary>Adds this frame's final knock-outs to <see cref="Out"/>. Only a battle royale has any: a timed match always respawns.</summary>
+    private void WatchOut(GameState state)
+    {
+        int before = Out.Count;
+        for (int i = 0; i < state.Fighters.Length; i++)
+        {
+            if (state.Fighters[i].Action == FighterAction.Eliminated && !Out.Contains(i)) Out.Add(i);
+        }
+        OutGrew = Out.Count > before;
+    }
+
+    /// <summary>
     /// Runs one frame: each fighter's buttons (people's latest; CPUs', and those of people who left,
-    /// from the sparring bot), then the
-    /// sim. Returns the STATE message to send, or null when there is no match running. Once the match
-    /// is over the room shows the result for <see cref="ArenaLimits.OverFrames"/>, then returns to the lobby.
+    /// from the sparring bot), then the sim. Returns the STATE message to send (after the new
+    /// <see cref="Out"/>, if <see cref="OutGrew"/>), or null when there is no match running. Once the
+    /// match is over the room shows the result for <see cref="ArenaLimits.OverFrames"/>, then returns
+    /// to the lobby.
     /// </summary>
     public byte[]? Tick(out bool backToLobby)
     {
         backToLobby = false;
+        OutGrew = false;
         if (State is null || Rules is null) return null;
 
         if (Phase == ArenaPhase.Over)
@@ -467,6 +548,7 @@ internal sealed class ArenaRoom
             inputs[i] = p.IsBot || p.Left ? SparringBot.Think(State, Rules, i, CpuLevel.Normal) : p.TakeInput();
         }
         Simulation.Advance(State, Rules, inputs);
+        WatchOut(State);
         if (State.MatchOver) Phase = ArenaPhase.Over;
         return ArenaBinary.EncodeState(State, Rules);
     }
@@ -484,6 +566,7 @@ internal sealed class ArenaRoom
         }
         foreach (ArenaPlayer p in Members) p.Fighter = -1;
         Fighters.Clear();
+        ClearOut();
         State = null;
         Rules = null;
         Phase = ArenaPhase.Lobby;

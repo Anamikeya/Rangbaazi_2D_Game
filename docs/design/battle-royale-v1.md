@@ -69,15 +69,50 @@ at max Josh outside loses a stock and credits the last hitter; no ring, no chang
 ends with one team left; the last life eliminates; bots walk back in; rollback (save, run, restore,
 rerun gives the same checksums with a ring). A new golden trace: 8 fighters, 2 lives, a short ring.
 
-## 2. Rooms (`NetProtocol` / `ArenaLimits.ProtocolVersion` 6)
+## 2. Rooms (arena protocol 8)
 
-- Room state: `Mode` (`"timed"` default, `"royale"`) and `Lives` (1 to 5, default 3).
-- Requests from the host, lobby only: `{"type":"mode","text":"royale"}`, `{"type":"lives","number":3}`.
-- `lobby` and `start` messages carry `mode` and `lives`. `start` keeps `time_limit_frames` (0 in a
-  royale).
-- A royale always plays on the big level, whatever the head count, so the ring has room to close.
-- The match ends when the sim says so. A leaver's fighter is played by the CPU, as now.
-- The STATE layout does not change: stocks are already in it, and the ring comes from the frame.
+`ArenaLimits.ProtocolVersion` and `RoomSession.PROTOCOL_VERSION` are 8. The sim does not change
+(`SIM_VERSION` stays 11), nor does the STATE layout.
+
+**Older games.** `ArenaLimits.MinProtocolVersion` is 7: a protocol 7 game (0.2.4) still plays timed
+rooms, which are the same as before. It can't draw a battle royale, so:
+
+- each person's version is kept on their `ArenaPlayer` (`Version`; CPUs count as current);
+- a game below `RoyaleProtocolVersion` (8) that joins a room in royale mode is refused with
+  `old_client`, as a game below 7 is everywhere;
+- the host can't pick royale while such a game is in the room: error `update_needed`, "Someone in
+  the room needs to update the game first." (a notice; the room stays as it was).
+
+**Room state**: `Mode` (`"timed"` default, `"royale"`) and `Lives` (1 to 5, default 3). Both stay
+through a match, an empty room's grace and a change of host.
+
+**Requests**, host only, lobby only, else `not_allowed`:
+
+- `{"type":"mode","id":"royale"}` or `"timed"`; any other id is a bad message.
+- `{"type":"lives","count":3}`, clamped to 1 to 5.
+
+**Messages**:
+
+- `lobby` and `start` carry `"mode"` and `"lives"`. `start` keeps `time_limit_frames` (0 in a royale)
+  and `size` (always `"big"` in a royale, whatever the head count, so the ring has room to close).
+- In a royale `start` also carries the ring's times, `"ring_hold_frames"`, `"ring_close_frames"`,
+  `"ring_end_hold_frames"` and `"ring_end_close_frames"`, so the client draws the ring the server
+  runs (they differ from 1.1 only under `ARENA_MATCH_SECONDS`). Missing: the usual ring.
+- `start` carries `"out"`: the fighters knocked out so far, the first out first (empty at the
+  start; a person who joins mid-match to watch gets the order so far).
+- `{"type":"out","order":[4,0,7]}` to everyone in the room, each time someone is knocked out for
+  good in a royale: the whole list. Those out on the same frame are in index order. Everyone's
+  placings come from it, so every screen shows the same ones.
+
+**Rules**: `MatchRules.BattleRoyale(stage, Lives, signatures, teams)`. Teams work as in a timed room.
+A royale needs 2 members to start: error `players_needed`, "Add a CPU or a friend to start a battle
+royale." (a notice). A leaver's fighter is played by the CPU, as now, and the match ends when the sim
+says so. With `ARENA_MATCH_SECONDS` (local tests) the four ring times shrink in proportion so that
+the ring has closed to nothing after that many seconds. The match ends a little later than that,
+once the ring has taken the lives that are left.
+
+**Lives on the client**: STATE has no stocks, but every lost life is a fall, so the client sets
+`stocks = max(0, lives - falls)` in a royale.
 
 ## 3. Offline
 
@@ -91,14 +126,19 @@ on even frames), holding their last buttons in between, to halve the cost on a p
 
 - **The ring**: outside it the level is tinted and two soft walls mark the edges; the walls pulse
   in the last 5 s before the ring starts to close. A banner, "Get inside the ring!", shows while
-  you are outside.
+  you are outside; once the ring has closed to nothing it says "No ring left: last one in wins!".
 - **HUD**: each chip shows lives as pips; a counter shows how many are still in.
 - **Knocked out**: your controls hide, the camera follows the fighters still in, and a "Leave"
   button shows. "You placed 7th of 15" stays on screen until the result.
 - **Result**: the placings, 1st to last (by when each fighter was knocked out; the winner's side
   first), with KOs and damage. Tracked by the client as it sees fighters eliminated
   (`Placings`), since the sim keeps no order.
-- **Announcer lines**: "5 left", "Final 3", "Final duel".
+- **Announcer lines**, offline and in rooms, when the number still in drops to it: "5 LEFT",
+  "FINAL 3", "FINAL DUEL" (2 left who are not allies), with a sting. Only the lowest one when
+  several go at once, and only on exactly that number (6 down to 4 says nothing); none once the match is over, and none on the first frame a late joiner sees.
+- **The lobby**: the host picks "Timed match" or "Battle royale" from two chips; the match length
+  slider gives way to a Lives slider (1 to 5). Guests see both as read-only chips. The choice is
+  remembered for the next room the host opens, as the minutes are.
 
 ## 5. Not in v1
 
@@ -137,11 +177,35 @@ web build (no threads) the same queue is worked through one item a frame while i
 - Measured on the PC: 15 fighters cost 1.2 ms a frame (sim and bots thinking every frame); the
   offline mode has each bot think on alternate frames.
 
+### Built 2026-12-15: rooms, the announcer, the knocked-out screen
+
+Arena protocol 8; the sim, the goldens and the STATE layout did not change. Not deployed.
+
+- **The server** (section 2): `ArenaRoom.Mode`, `Lives`, `Out`; `mode` and `lives` requests; `out`
+  sent just before the STATE that shows the knock-out; protocol 7 games kept to timed rooms
+  (`ArenaPlayer.Version`). An older game gets `old_client` before `full` is considered, and
+  `players_needed` is checked before `teams_needed`. Tests: `ArenaRoyaleTests.cs`.
+- **The client's session**: `RoomSession` `mode`, `lives`, `out_order`, `set_mode`, `set_lives`; lives
+  from falls after every STATE. The frame that ends a match is shown even when the jitter buffer had
+  run dry: nothing follows it, so it used to wait for the lobby (timed rooms too).
+- **The lobby**: the two chips and the Lives slider (`RoomScreen`). The host's mode is remembered
+  once the room has taken it, not when tapped, so one refused with `update_needed` isn't kept.
+- **Placings** follow the server's order (`Standings.watch(state, order)`).
+- **Knocked out**, offline and in rooms: "YOU'RE OUT", your place, whether your team is still in, and
+  a Leave button 0.9 s later (not under a thumb that was still fighting).
+- **The announcer**: `ArenaView.LastFew`, and two synthesized stings.
+- **Team royale on screen**: the HUD's white edge goes to the team with the most lives left, then
+  KOs (`Standings.leading_team`); the result says who was still standing instead of an MVP.
+- **Checked**: `dotnet test Rangbaazi.sln`, the GDScript suite, both scene smokes; against a local
+  relay `room_e2e.gd` and `relay_e2e.gd`, and against one with `ARENA_MATCH_SECONDS=40`
+  `room_royale_e2e.gd` and `room_teams_e2e.gd`. The real `main.gd` played two royale rooms (two
+  teams, free-for-all) against that relay in a 1600 x 720 window, and frames of it were looked at.
+
 ### Not built yet
 
-- **Rooms** (section 2): the server's mode and lives, the lobby's chips and slider, protocol 6.
-- The announcer lines ("5 left", "Final 3", "Final duel"), and a "Leave" button on the
-  knocked-out screen (the menu button does it today).
+- Someone who joins a room during the 15 s result gets no frame until the lobby returns: the server
+  sends no STATE once a match is over (timed rooms too).
 - On the web build (no threads) a match's fighters are still decoded as they first show; only the
   weapons and sounds are warmed, in the menus.
-- Not yet played on the phone.
+- Not yet played on the phone or in the web build, nor a room royale with the full-length ring; the
+  two stings have not been listened to.

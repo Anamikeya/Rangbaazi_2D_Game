@@ -48,9 +48,9 @@ internal sealed class ArenaConnection
 
     public bool IsClosing => Volatile.Read(ref _close) is not null;
 
-    public async Task RunAsync(string code, bool host, int minutes, string name, string character)
+    public async Task RunAsync(string code, bool host, int minutes, string name, string character, int version)
     {
-        switch (_server.Join(code, host, minutes, name, character, this))
+        switch (_server.Join(code, host, minutes, name, character, version, this))
         {
             case ArenaJoinOutcome.Full:
                 await Reject("full", "The room is full (15 players).", RelayCloseCodes.RoomFull).ConfigureAwait(false);
@@ -63,6 +63,9 @@ internal sealed class ArenaConnection
                 return;
             case ArenaJoinOutcome.NoRoom:
                 await Reject("no_room", "No room with that code. Check it with the host.", ArenaCloseCodes.NoRoom).ConfigureAwait(false);
+                return;
+            case ArenaJoinOutcome.OldClient:
+                await Reject("old_client", ArenaMessages.OldClientText, RelayCloseCodes.BadCode).ConfigureAwait(false);
                 return;
         }
 

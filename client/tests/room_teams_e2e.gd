@@ -222,15 +222,15 @@ func _cpu_seat(room: String, host: RoomSession, guest: RoomSession) -> String:
 
 
 ## The relay's refusals reach the game with their codes, though Godot's socket drops the error text
-## that comes before the close (RoomSession.REFUSALS): an unknown code is "no_room", a client one
-## protocol version behind "old_client" (a room of 15 people is "full": the relay's tests cover it,
+## that comes before the close (RoomSession.REFUSALS): an unknown code is "no_room", a client older
+## than the server lets in (ArenaLimits.MinProtocolVersion, 7) "old_client" (a room of 15 people is "full": the relay's tests cover it,
 ## since a room with CPUs now lets a person in). "" when both hold.
 ## `others` keep ticking meanwhile.
 func _refusals(room: String, others: Array) -> String:
 	var rng := RandomNumberGenerator.new()
 	rng.randomize()
 	var old := RoomSession.new("OC%04d" % rng.randi_range(0, 9999), true, 10, "Old", "shahn", false)
-	old._url = old._url.replace("v=%d" % RoomSession.PROTOCOL_VERSION, "v=%d" % (RoomSession.PROTOCOL_VERSION - 1))
+	old._url = old._url.replace("v=%d" % RoomSession.PROTOCOL_VERSION, "v=6")
 	old._ws.connect_to_url(old._url)
 	var cases := [
 		["no_room", RoomSession.new("NR%04d" % rng.randi_range(0, 9999), false, 10, "Lost")],

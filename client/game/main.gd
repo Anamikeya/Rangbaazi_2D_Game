@@ -15,7 +15,8 @@ extends Node2D
 ##   once a match is over (someone won, or the session ended); Esc or the panel's Leave leaves.
 ##   The panel can't pause an online match: it says so.
 ## MENU -> HOST / JOIN A ROOM: rooms of up to 15 players whose match the server runs (RoomSession).
-##   The lobby (RoomScreen) shows who's in; the host picks 10 to 15 minutes, adds CPUs and starts.
+##   The lobby (RoomScreen) shows who's in; the host picks a timed match (10 to 15 minutes) or a
+##   battle royale (1 to 5 lives), adds CPUs and starts.
 ##   In the match the chat button opens the quick-chat phrases. The server returns everyone to the
 ##   lobby after the result. A page opened with ?arena=CODE joins that room.
 ## Once a practice or room match is over the result panel (ResultScreen) shows, with practice's Play
@@ -37,6 +38,9 @@ extends Node2D
 enum Mode { MENU, PRACTICE, ONLINE, ROOM }
 
 const ONLINE_SESSION_PATH := "res://net/online_session.gd"
+## "Play again" in the middle of a finished match, and the smaller buttons of the knocked-out screen.
+const AGAIN_BUTTON := Vector2(380, 110)
+const OUT_BUTTON := Vector2(290, 100)
 ## What this scene calls on an OnlineSession; a script without them counts as missing.
 const SESSION_METHODS := ["relay_url_for_room", "tick", "rematch", "close"]
 const SESSION_PHASES := ["CONNECTING", "WAITING_FOR_OPPONENT", "STARTING", "RUNNING", "ENDED"]
@@ -140,6 +144,7 @@ var _touch: TouchControls
 var _hud: Control
 var _menu_button: Button # top-right: opens the panel
 var _again_button: Button # middle: "Play again" once a match is over
+var _out_leave_button: Button # bottom left: "Leave" once you are out of a battle royale
 var _copy_button: Button
 
 # The panel the menu button opens (its own CanvasLayer, over the touch controls).
@@ -178,10 +183,12 @@ var _wait_code_caption: Label
 var _wait_cancel: Button
 # The frame the last back was handled on (Android can deliver it twice).
 var _back_frame := -1
-# Polish (rooms v1, section 4): the host's remembered team chip waits to be sent until the lobby
-# says we are the host; the team we were last seen on, and when we last asked to change it (the
+# Polish (rooms v1, section 4): the host's remembered mode and lives, and their team chip, wait to
+# be sent until the lobby says we are the host (_send_room_choices); the team we were last seen on, and when we last asked to change it (the
 # team sound plays for our own pick); the frame-time meter for rooms (its line goes to the log).
 var _room_teams_pending := false
+var _room_mode_pending := false
+var _mode_tapped := "" # the mode the host just asked for, until the lobby shows it
 var _seen_team := -1
 var _team_asked_msec := -100000
 var _meter := FrameMeter.new()
@@ -217,9 +224,11 @@ var _safe_laid := Vector4(-1, -1, -1, -1)
 ## The wait panel's runner and when the wait began.
 var _wait_fighter: ArtPreview
 var _wait_since_msec := 0
-## Knocked out of an offline battle royale: when, so the banner shows for a moment (input-touch-10).
+## Knocked out of a battle royale, offline or in a room: when (0: not), so the banner shows for a
+## moment (input-touch-10), and Leave only comes once the thumbs that were fighting have stopped.
 var _out_msec := 0
 const OUT_BANNER_MSEC := 2500
+const OUT_LEAVE_MSEC := 900
 # The beat between the last knock-out and the result panel (FinishBeat), the frame a press cut it
 # short on (that press does nothing else), and the pulses of your own fighter's fight.
 var _finish := FinishBeat.new()
@@ -299,8 +308,12 @@ func _build_nodes() -> void:
 	_menu_button.offset_top = MENU_MARGIN
 	_menu_button.offset_bottom = MENU_MARGIN + MENU_BUTTON
 	_again_button = _hud_button(_hud, "Play again", _on_play_again)
-	_again_button.custom_minimum_size = Vector2(380, 110)
+	_again_button.custom_minimum_size = AGAIN_BUTTON
 	_again_button.add_theme_font_size_override("font_size", 40)
+	_out_leave_button = _hud_button(_hud, "Leave", _go_to_menu.bind(""))
+	_out_leave_button.custom_minimum_size = OUT_BUTTON
+	_out_leave_button.add_theme_font_size_override("font_size", 40)
+	_out_leave_button.visible = false
 	_build_wait_panel()
 	_chat_button = _hud_button(_hud, "Chat", _open_chat)
 	_chat_button.custom_minimum_size = Vector2(MENU_BUTTON * 1.6, MENU_BUTTON)
@@ -344,7 +357,16 @@ func _build_nodes() -> void:
 	_room_screen = RoomScreen.new()
 	_room_screen.visible = false
 	room_layer.add_child(_room_screen)
-	# The host's mode chip and minutes are remembered for the next room they host (polish 4).
+	# The host's chips and sliders are remembered for the next room they host (polish 4).
+	_room_screen.mode_changed.connect(func(id: String) -> void:
+		if _smoke == null:
+			_mode_tapped = id # remembered once the lobby has it: the server may say no
+		_room_mode_pending = false
+		if _room_session != null: _room_session.set_mode(id))
+	_room_screen.lives_changed.connect(func(count: int) -> void:
+		if _smoke == null:
+			GameSettings.remember_room_mode(GameSettings.room_mode, count)
+		if _room_session != null: _room_session.set_lives(count))
 	_room_screen.minutes_changed.connect(func(m: int) -> void:
 		if _smoke == null:
 			GameSettings.remember_room(GameSettings.room_teams, m)
@@ -632,9 +654,10 @@ func _build_panel() -> void:
 	column.add_child(_leave_confirm)
 
 
-## The panel's leave button: a room asks "Leave the room?  Stay / Leave"; practice and a duel leave.
+## The panel's leave button: a room asks "Leave the room?  Stay / Leave"; practice and a duel leave,
+## and so does someone knocked out of a room's battle royale, who has no fight to lose by it.
 func _on_leave_pressed() -> void:
-	if _mode == Mode.ROOM:
+	if _mode == Mode.ROOM and not _watching_out():
 		_leave_button.hide()
 		_leave_confirm.show()
 	else:
@@ -860,12 +883,11 @@ func _update_touch() -> void:
 ## Whether a fight is on that this device's fighter is in: practice not over; online running (the
 ## opponent here) and not over; in a room playing, with a fighter of ours, and not over.
 func _fighting() -> bool:
-	if _my_fighter() < 0:
-		return false
+	if _my_fighter() < 0 or _watching_out():
+		return false # knocked out of a battle royale, you watch: no controls
 	match _mode:
 		Mode.PRACTICE:
-			# Knocked out of a battle royale, you watch: no controls.
-			return _state != null and not _state.match_over and not (_royale and _state.fighters[0].action == Fighter.Action.ELIMINATED)
+			return _state != null and not _state.match_over
 		Mode.ONLINE:
 			return _phase_is("RUNNING") and _session.state != null and not (_session.state as GameState).match_over
 		Mode.ROOM:
@@ -1020,10 +1042,12 @@ func _start_room(code: String, as_host: bool) -> void:
 	_install_web_copy() # the lobby's Copy link copies inside the tap on the web
 	_copied_until_msec = 0
 	# A host's room starts with their last match length and, once the lobby says they are the host,
-	# their last mode chip (GameSettings.room_minutes / room_teams, polish 4).
+	# their last mode, lives and team chip (_send_room_choices, polish 4).
 	_room_session = RoomSession.new(code, as_host, GameSettings.room_minutes if as_host else GameSettings.ROOM_MINUTES_MIN,
 		player_name, GameSettings.character)
 	_room_teams_pending = as_host and GameSettings.room_teams > 0
+	_room_mode_pending = as_host
+	_mode_tapped = ""
 	_seen_team = -1
 	_room_host = as_host
 	_mode = Mode.ROOM
@@ -1049,6 +1073,7 @@ func _enter_game() -> void:
 	_wait_since_msec = Time.get_ticks_msec()
 	_room_phase_seen = -1
 	_chat_seen = -1
+	_out_msec = 0
 	_play_wipe()
 	if not GameSettings.seen_help and _smoke == null:
 		_open_help() # the first match starts with the how-to-play card
@@ -1111,7 +1136,19 @@ func _new_room_code() -> String:
 
 # ---- ticking ----
 
+# What the match's steps cost since the last [perf] line: time in all, and how many.
+var _tick_usec := 0
+var _ticks := 0
+
+
 func _physics_process(_delta: float) -> void:
+	var tick_from := Time.get_ticks_usec()
+	_tick(_delta)
+	_tick_usec += Time.get_ticks_usec() - tick_from
+	_ticks += 1
+
+
+func _tick(_delta: float) -> void:
 	match _mode:
 		Mode.PRACTICE:
 			if not _panel_open(): # practice pauses while the panel is open
@@ -1210,7 +1247,9 @@ func _room_step() -> void:
 	if not playing:
 		_auto = false # every match starts with you at the controls
 	var buttons := 0
-	if playing and _auto:
+	if _watching_out():
+		pass # knocked out of a battle royale: nothing held, whoever was playing
+	elif playing and _auto:
 		buttons = _auto_buttons()
 	elif playing:
 		buttons = _local_buttons(0) # quick chat's strip leaves the controls live
@@ -1871,7 +1910,7 @@ func _refresh() -> void:
 	# Keep the arena's touch layout while the panel hides the controls or the result is up, so the
 	# arena doesn't jump. Watching, it uses the whole screen.
 	var over := _arena.state != null and _arena.state.match_over
-	_arena.touch_layout = _touch.visible or (_prefer_touch and _my_fighter() >= 0 and (_panel_open() or over) and _mode != Mode.MENU)
+	_arena.touch_layout = _touch.visible or (_prefer_touch and _my_fighter() >= 0 and _out_msec == 0 and (_panel_open() or over) and _mode != Mode.MENU)
 	# Text sizes follow the device, not the layout: a watcher on a phone has the whole screen but
 	# still reads the touch sizes (rooms v1, 2.6).
 	_arena.touch_text = _prefer_touch or TouchControls.handheld()
@@ -1884,7 +1923,7 @@ func _refresh() -> void:
 	_arena.hud_top_inset = safe.y + MENU_MARGIN + MENU_BUTTON + 10.0
 	if "hud_left_inset" in _arena:
 		_arena.set("hud_left_inset", safe.x)
-	_arena.auto_on = _auto
+	_arena.auto_on = _auto and _out_msec == 0 # nobody plays a fighter who is out
 	_arena.show_banner = _mode == Mode.ONLINE # practice and rooms have the result panel
 	_hud.visible = _mode != Mode.MENU
 	match _mode:
@@ -1908,7 +1947,8 @@ func _refresh() -> void:
 	# Each set once per refresh: hiding a button, even for an instant, cancels a press in progress.
 	# A duel's Play again waits for the last knock-out's beat, as the result panel does.
 	_again_button.visible = not _panel_open() and ((_mode == Mode.ONLINE and _can_play_again() \
-		and not _finish.held(Time.get_ticks_msec())) or _watching_out())
+		and not _finish.held(Time.get_ticks_msec())) or (_mode == Mode.PRACTICE and _out_buttons()))
+	_out_leave_button.visible = not _panel_open() and _out_buttons()
 
 	match _mode:
 		Mode.MENU:
@@ -1942,7 +1982,7 @@ func _refresh() -> void:
 	elif _mode == Mode.ONLINE and _session != null:
 		mine = int(_session.local_slot)
 	var shown: GameState = _arena.state
-	Standings.watch(shown) # who is knocked out, in order (a battle royale's placings)
+	_watch_standings(shown)
 	# ...and its charges, Dodge's cooldown and the recovery (TouchControls.show_fighter: reading only).
 	# A recovery only counts towards dropping the Up + Heavy prompt when a person did it on the touch
 	# controls (not a CPU, Auto play or the smoke test, which would also write the settings file).
@@ -1958,7 +1998,15 @@ func _refresh() -> void:
 	_refresh_panel()
 	_tend_focus()
 	_sync_web_copy()
-	_arena.queue_redraw()
+	# The arena is drawn once a shown frame, from _process: a redraw queued here would run after
+	# every match step (the engine flushes its queue inside the step loop), so a late frame holding
+	# two steps drew the whole arena twice and showed only the second. The smoke test has no frames
+	# to wait for and counts a draw a step.
+	_arena.ticks_pending += 1
+	if _smoke != null:
+		_arena.queue_redraw()
+	else:
+		_arena_dirty = true
 
 
 ## The top-right HUD buttons and the chat strip, in from the screen's cut-outs (only when the
@@ -2006,10 +2054,62 @@ func _on_match_end() -> void:
 	UiFx.haptic("ko")
 
 
-## Knocked out of an offline battle royale that is still going: you watch the rest (input-touch-10).
+## Knocked out of a battle royale that is still going, offline or in a room: you watch the rest
+## (input-touch-10).
 func _watching_out() -> bool:
-	return _mode == Mode.PRACTICE and _royale and _state != null and not _state.match_over \
-		and _state.fighters[0].action == Fighter.Action.ELIMINATED and _smoke == null
+	if _smoke != null:
+		return false
+	match _mode:
+		Mode.PRACTICE:
+			return _royale and out_of(_state, _rules, 0)
+		Mode.ROOM:
+			return _room_session != null and _room_session.phase == RoomSession.Phase.PLAYING \
+				and out_of(_room_session.state, _room_session.rules, _room_session.my_fighter)
+	return false
+
+
+## Whether fighter i is out of a battle royale that goes on without them.
+static func out_of(state: GameState, rules: MatchRules, i: int) -> bool:
+	return state != null and Standings.is_royale(rules) and not state.match_over and i >= 0 and i < state.fighters.size() \
+		and state.fighters[i].action == Fighter.Action.ELIMINATED
+
+
+## The line under "YOU'RE OUT": where fighter i came and, in a team battle royale, whether their
+## team can still win it.
+static func out_line(state: GameState, rules: MatchRules, i: int) -> String:
+	var line := "You placed %s of %d. " % [Standings.ordinal(Standings.royale_place(state, i)), state.fighters.size()]
+	if rules.team_of(i) == 0:
+		return line + "Watching the rest of the fight."
+	for j in state.fighters.size():
+		if state.fighters[j].action != Fighter.Action.ELIMINATED and Simulation.allies(rules, i, j):
+			return line + "Your team is still in!"
+	return line + "Your team is out too."
+
+
+## Notes who is knocked out, in order (a battle royale's placings): in a room, the server's order.
+func _watch_standings(state: GameState) -> void:
+	Standings.watch(state, _room_session.out_order if _mode == Mode.ROOM and _room_session != null else PackedInt32Array())
+
+
+## Knocked out of the battle royale on show: say so, where you came, and that you are watching now.
+func _refresh_out(state: GameState, rules: MatchRules, i: int) -> void:
+	_watch_standings(state) # first: the line below places whoever went out on this very frame
+	if not _watching_out():
+		if state == null or not state.match_over:
+			_out_msec = 0 # in it, or a new match; kept once over, so the arena's layout stays
+		return
+	if _out_msec == 0:
+		_out_msec = Time.get_ticks_msec()
+		UiFx.haptic("ko")
+	if Time.get_ticks_msec() - _out_msec < OUT_BANNER_MSEC:
+		_arena.status_big = "YOU'RE OUT"
+	_arena.status_small = PackedStringArray([out_line(state, rules, i)])
+
+
+## Whether the knocked-out screen's buttons show: not at once, as they come up where the thumbs
+## were still pressing.
+func _out_buttons() -> bool:
+	return _watching_out() and _out_msec > 0 and Time.get_ticks_msec() - _out_msec >= OUT_LEAVE_MSEC
 
 
 ## Behind the menu: the arena picked for practice, in its art (no match, so it just stands there).
@@ -2037,7 +2137,9 @@ func _update_sound() -> void:
 	var folder := ArenaStages.art_folder(_arena.rules.stage.id)
 	_sound.set_scene(folder if folder != "" else "shahn")
 	var you: int = _arena.you_index if _mode == Mode.ROOM else (0 if _mode == Mode.PRACTICE else (_session.local_slot if _session != null else 0))
-	var frames_left: int = _room_session.frames_left if _mode == Mode.ROOM and _room_session != null else -1
+	# No clock in a battle royale: its frames_left is 0, which would sound as the last second.
+	var frames_left: int = _room_session.frames_left if _mode == Mode.ROOM and _room_session != null \
+		and not Standings.is_royale(_arena.rules) else -1
 	_sound.arena_half = _arena.half_width() + 1.0 # 17 m, or 25 m on the big level
 	# Two people at one keyboard: nobody is "you", so both hear the winner's jingle.
 	if _mode == Mode.PRACTICE and not _p2_cpu:
@@ -2158,16 +2260,27 @@ func wait_cancel_button() -> Button:
 
 
 ## "Play again" goes under "P1 WINS!" and its hint, or under the status lines (online, when the
-## session ended without a winner).
+## session ended without a winner). Knocked out of a battle royale, Leave (and offline, Play again
+## beside it) goes along the bottom, where the thumbs were.
 func _place_again_button() -> void:
+	var view := get_viewport_rect().size
+	if _out_leave_button.visible:
+		# The bottom left corner: the ring closes on the middle, so that is where the fight you are
+		# watching ends up, and the corners are the first to empty.
+		var safe := UiTheme.safe_insets()
+		var x := 40.0 + safe.x
+		for b: Button in ([_again_button, _out_leave_button] if _again_button.visible else [_out_leave_button]):
+			b.custom_minimum_size = OUT_BUTTON
+			b.reset_size()
+			b.position = Vector2(x, view.y - b.size.y - 40.0 - safe.w)
+			x += b.size.x + 24.0
+		return
+	_again_button.custom_minimum_size = AGAIN_BUTTON
 	if not _again_button.visible:
 		return
-	var view := get_viewport_rect().size
 	var shown: GameState = _arena.state
 	var y := view.y * ArenaView.WINNER_Y + 90.0 if shown != null and shown.match_over else _arena.status_bottom() + 10.0
 	_again_button.reset_size()
-	if _watching_out():
-		y = view.y - _again_button.size.y - 40.0 - UiTheme.safe_insets().w # where the thumbs were
 	_again_button.position = Vector2((view.x - _again_button.size.x) / 2, y)
 
 
@@ -2259,15 +2372,9 @@ func _refresh_practice() -> void:
 	_arena.tags = tags
 	var nick := _winner_nick(_state)
 	_arena.over_hint = (nick + "   " if nick != "" else "") + _keys_hint("R / F5 / Restart = play again   Esc = menu")
-	if _watching_out():
-		# Knocked out of the battle royale: say so, where you came, and that you are watching now.
-		if _out_msec == 0:
-			_out_msec = Time.get_ticks_msec()
-			UiFx.haptic("ko")
-		var place := Standings.ordinal(Standings.royale_place(_state, 0))
-		if Time.get_ticks_msec() - _out_msec < OUT_BANNER_MSEC:
-			_arena.status_big = "YOU'RE OUT"
-		_arena.status_small = PackedStringArray(["You placed %s of %d. Watching the rest of the fight." % [place, _state.fighters.size()]])
+	_refresh_out(_state, _rules, 0)
+	if _smoke == null and not (GameSettings.show_debug and SettingsScreen.developer_rows()):
+		return # nobody sees the line: don't hash the whole state for it every step
 	var checksum := StateHasher.hex(_state.checksum())
 	if _smoke != null:
 		_arena.debug_text = "SMOKE TEST (bots)   frame %d/%d   checksum %s" % [_state.frame, _smoke.frames(), checksum]
@@ -2299,10 +2406,7 @@ func _refresh_room() -> void:
 		_room_screen.opened()
 	_room_screen.visible = lobby_shows
 	if s.phase == RoomSession.Phase.LOBBY and s.room_phase == "lobby":
-		if _room_teams_pending and s.is_host():
-			_room_teams_pending = false
-			if s.team_count != GameSettings.room_teams:
-				s.set_teams(GameSettings.room_teams)
+		_send_room_choices(s)
 		# Your own pick of a team landed: a small confirmation (polish 2).
 		var team := s.my_team()
 		if _seen_team >= 0 and team > 0 and team != _seen_team and Time.get_ticks_msec() - _team_asked_msec < 3000:
@@ -2341,7 +2445,31 @@ func _refresh_room() -> void:
 	elif playing and s.my_fighter < 0:
 		_arena.status_small = PackedStringArray(["You're watching: you'll get a team in the next match." if s.team_count > 0
 			else "You're watching: you'll play in the next match."])
+	_refresh_out(_arena.state, s.rules, s.my_fighter)
 	_arena.debug_text = "ROOM %s   %d players   frame %d" % [s.room, s.players.size(), s.state.frame if s.state != null else 0]
+
+
+## The host's remembered choices, sent once, when the lobby first says we are the host: the mode and
+## the lives, then the teams (which work the same in both modes). Only what differs from the room.
+## And the mode the host has tapped since, remembered when the room has taken it: one refused with
+## "update_needed" would turn the same old game away from the next room.
+func _send_room_choices(s: RoomSession) -> void:
+	if not s.is_host():
+		_mode_tapped = ""
+		return
+	if _mode_tapped != "" and s.mode == _mode_tapped:
+		_mode_tapped = ""
+		GameSettings.remember_room_mode(s.mode, GameSettings.room_lives)
+	if _room_mode_pending:
+		_room_mode_pending = false
+		if s.mode != GameSettings.room_mode:
+			s.set_mode(GameSettings.room_mode)
+		if s.lives != GameSettings.room_lives:
+			s.set_lives(GameSettings.room_lives)
+	if _room_teams_pending:
+		_room_teams_pending = false
+		if s.team_count != GameSettings.room_teams:
+			s.set_teams(GameSettings.room_teams)
 
 
 func _refresh_online() -> void:
@@ -2416,7 +2544,14 @@ func _warm_up() -> void:
 	_sound.pump(idle)
 
 
+# A match step changed what the arena shows since it last drew.
+var _arena_dirty := false
+
+
 func _process(_delta: float) -> void:
+	if _arena_dirty:
+		_arena_dirty = false
+		_arena.queue_redraw()
 	_warm_up()
 	_measure_frame()
 	if _smoke != null and not _smoke_done and _smoke_tail >= 0:
@@ -2427,22 +2562,41 @@ func _process(_delta: float) -> void:
 			SceneSmoke.TIMEOUT_MSEC, _state.frame if _state != null else -1, _smoke.error_note()])
 
 
-## While a room's match is on, every frame goes to the FrameMeter, and every 5 s its line (average
+## While a match is on (a room's, or an offline one), every frame goes to the FrameMeter, and every 5 s its line (average
 ## frame time and rate, the slowest frame, the arena's drawing time) is printed to the log: on
 ## Android, `adb logcat -s godot:I` shows it; on the web, the browser's console (polish 6). Nothing
 ## shows on screen, so release builds carry it too.
 func _measure_frame() -> void:
 	var s := _room_session
-	if _mode != Mode.ROOM or s == null or s.phase != RoomSession.Phase.PLAYING or _arena.state == null or _smoke != null:
+	var room := _mode == Mode.ROOM and s != null and s.phase == RoomSession.Phase.PLAYING
+	if not (room or _mode == Mode.PRACTICE) or _arena.state == null or not _arena.visible or _smoke != null:
 		_meter.reset()
 		return
+	RenderingServer.viewport_set_measure_render_time(get_viewport().get_viewport_rid(), true)
 	if not _meter.frame(Time.get_ticks_usec(), _arena.last_draw_usec):
 		return
+	var vp := get_viewport().get_viewport_rid()
+	var step_ms := _tick_usec / 1000.0 / maxf(1.0, _ticks)
+	var steps := _ticks
+	_tick_usec = 0
+	_ticks = 0
+	var draws := _arena.draw_count
+	var parts := []
+	for k: String in _arena.profile:
+		parts.append("%s %.1f" % [k, int(_arena.profile[k]) / 1000.0 / maxf(1.0, draws)])
+	_arena.profile.clear()
+	_arena.draw_usec_total = 0
+	_arena.draw_count = 0
 	var view := get_viewport().get_visible_rect().size
 	var screen := DisplayServer.window_get_size()
-	print(_meter.line("room of %d fighters, %s level, %dx%d window (%dx%d logical), %s" % [_arena.state.fighters.size(),
+	print(_meter.line(("room" if room else "offline match") + " of %d fighters, %s level, %dx%d window (%dx%d logical), %s" % [_arena.state.fighters.size(),
 		"big" if _arena.rules.stage.size == StageDefinition.SIZE_BIG else "normal", screen.x, screen.y, view.x, view.y,
-		"web" if OS.has_feature("web") else OS.get_name()]))
+		"web" if OS.has_feature("web") else OS.get_name()]) + ", match step %.2f ms (%d steps), %d arena draws" % [step_ms, steps, draws]
+		+ ", process and render at worst %.1f ms, viewport cpu %.1f ms, %d draw calls" % [
+			Performance.get_monitor(Performance.TIME_PROCESS) * 1000.0,
+			RenderingServer.viewport_get_measured_render_time_cpu(vp),
+			Performance.get_monitor(Performance.RENDER_TOTAL_DRAW_CALLS_IN_FRAME)]
+		+ "; arena parts: " + ", ".join(parts))
 
 
 func _finish_smoke() -> void:

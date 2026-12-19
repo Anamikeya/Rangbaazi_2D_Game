@@ -16,6 +16,9 @@ internal enum ArenaJoinOutcome
     Busy,
     Taken,
     NoRoom,
+
+    /// <summary>A game too old for a battle royale, at the door of one.</summary>
+    OldClient,
 }
 
 /// <summary>
@@ -59,9 +62,10 @@ internal sealed partial class ArenaServer : IDisposable
     /// <summary>
     /// Creates (host) or joins (guest) room <paramref name="code"/>. The joiner gets the lobby list,
     /// and so does everyone already there. Joining a room mid-match makes the player a spectator
-    /// until the next match.
+    /// until the next match. A game that can't draw a battle royale (<paramref name="version"/>) is
+    /// turned away from a room that plays one, even an empty one kept for its host.
     /// </summary>
-    public ArenaJoinOutcome Join(string code, bool host, int minutes, string name, string character, ArenaConnection connection)
+    public ArenaJoinOutcome Join(string code, bool host, int minutes, string name, string character, int version, ArenaConnection connection)
     {
         ArenaJoinOutcome outcome;
         int rooms;
@@ -71,8 +75,9 @@ internal sealed partial class ArenaServer : IDisposable
             if (_rooms.TryGetValue(code, out ArenaRoom? room))
             {
                 // An empty room kept for its host (EmptyRoomGrace) is theirs again, hosting or joining.
-                outcome = room.IsEmpty ? ArenaJoinOutcome.Joined
-                    : host ? ArenaJoinOutcome.Taken : room.IsFull ? ArenaJoinOutcome.Full : ArenaJoinOutcome.Joined;
+                outcome = host && !room.IsEmpty ? ArenaJoinOutcome.Taken
+                    : !room.CanPlay(version) ? ArenaJoinOutcome.OldClient
+                    : room.IsFull ? ArenaJoinOutcome.Full : ArenaJoinOutcome.Joined;
             }
             else if (!host)
             {
@@ -95,7 +100,7 @@ internal sealed partial class ArenaServer : IDisposable
             if (outcome == ArenaJoinOutcome.Joined)
             {
                 room!.EmptySinceMs = -1;
-                ArenaPlayer player = room.AddPerson(name, character, connection);
+                ArenaPlayer player = room.AddPerson(name, character, version, connection);
                 connection.Room = room;
                 connection.Player = player;
                 room.BroadcastLobby();
@@ -224,6 +229,21 @@ internal sealed partial class ArenaServer : IDisposable
                     room.BroadcastLobby();
                     return true;
 
+                case "mode" when isHost && room.Phase == ArenaPhase.Lobby:
+                    if (!ArenaModes.TryParse(request.Id, out ArenaMode mode)) return false;
+                    if (!room.SetMode(mode))
+                    {
+                        player.Send(ArenaMessages.Error("update_needed", "Someone in the room needs to update the game first."));
+                        return true;
+                    }
+                    room.BroadcastLobby();
+                    return true;
+
+                case "lives" when isHost && room.Phase == ArenaPhase.Lobby:
+                    room.Lives = Math.Clamp(request.Number, ArenaLimits.MinLives, ArenaLimits.MaxLives);
+                    room.BroadcastLobby();
+                    return true;
+
                 case "character" when room.Phase == ArenaPhase.Lobby:
                     player.Character = ArenaLimits.CleanCharacter(request.Id);
                     room.BroadcastLobby();
@@ -250,8 +270,8 @@ internal sealed partial class ArenaServer : IDisposable
                     room.BroadcastLobby();
                     return true;
 
-                case "start" when isHost && room.Phase == ArenaPhase.Lobby && !room.CanStart(out string why):
-                    player.Send(ArenaMessages.Error("teams_needed", why));
+                case "start" when isHost && room.Phase == ArenaPhase.Lobby && !room.CanStart(out string code, out string why):
+                    player.Send(ArenaMessages.Error(code, why));
                     return true;
 
                 case "start" when isHost && room.Phase == ArenaPhase.Lobby:
@@ -275,7 +295,7 @@ internal sealed partial class ArenaServer : IDisposable
                     room.Broadcast(ArenaMessages.Chat(player, request.Number));
                     return true;
 
-                case "settings" or "bots" or "start" or "end" or "stage" or "character" or "teams" or "team":
+                case "settings" or "bots" or "start" or "end" or "stage" or "character" or "teams" or "team" or "mode" or "lives":
                     player.Send(ArenaMessages.Error("not_allowed", "Only the host can do that, and only in the lobby."));
                     return true;
 
@@ -344,6 +364,8 @@ internal sealed partial class ArenaServer : IDisposable
                     byte[]? state = room.Tick(out bool backToLobby);
                     if (state is not null)
                     {
+                        // Before the frame that shows the knock-out, so a client has the placing when it draws it.
+                        if (room.OutGrew) room.Broadcast(ArenaMessages.Out(room));
                         room.Broadcast(state, WebSocketMessageType.Binary);
                         Interlocked.Increment(ref _framesRun);
                     }

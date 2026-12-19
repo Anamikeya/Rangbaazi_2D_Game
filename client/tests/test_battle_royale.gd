@@ -225,6 +225,248 @@ func test_placings_follow_the_order_fighters_were_knocked_out_in() -> void:
 	Standings.watch(null)
 
 
+## In a room the server's order wins, so every screen shows the same placings.
+func test_the_servers_order_wins_for_those_already_seen_to_go() -> void:
+	var rules := MatchRules.battle_royale(StageDefinition.rooftops(), 1)
+	var s := Simulation.create_initial_state(rules, 5, 3)
+	Standings.watch(null)
+	s.frame = 100
+	s.fighters[1].action = Fighter.Action.ELIMINATED
+	s.fighters[3].action = Fighter.Action.ELIMINATED
+	Standings.watch(s)
+	check_eq(Array(Standings.out_order), [1, 3], "worked out here: index order when both are first seen out at once")
+	Standings.watch(s, PackedInt32Array([3, 1, 0]))
+	check_eq(Array(Standings.out_order), [3, 1], "the server saw 3 go first; 0 is still in on this screen")
+	check_eq(Standings.royale_place(s, 1), 4, "so 1 placed 4th")
+	check_eq(Standings.still_in(s), 3, "three still in")
+	s.frame = 103
+	s.fighters[0].action = Fighter.Action.ELIMINATED
+	s.fighters[4].action = Fighter.Action.ELIMINATED
+	Standings.watch(s, PackedInt32Array([3, 1, 0]))
+	check_eq(Array(Standings.out_order), [3, 1, 0, 4], "0 is seen to go; 4, not in the list yet, comes after")
+	Standings.watch(s, PackedInt32Array([3, 1, 4, 0, 77]))
+	check_eq(Array(Standings.out_order), [3, 1, 4, 0], "until the server says otherwise; a stray index is ignored")
+	Standings.watch(null)
+
+
+func test_sides_in_counts_a_team_once() -> void:
+	var stage := StageDefinition.rooftops()
+	var solo := MatchRules.battle_royale(stage, 1)
+	var s := Simulation.create_initial_state(solo, 4, 3)
+	check_eq(Standings.sides_in(s, solo), 4, "everyone for themselves")
+	var teamed := MatchRules.battle_royale(stage, 1, PackedInt32Array(), PackedInt32Array([1, 1, 2, 2]))
+	check_eq(Standings.sides_in(s, teamed), 2, "two teams")
+	s.fighters[0].action = Fighter.Action.ELIMINATED
+	check_eq([Standings.sides_in(s, teamed), Standings.sides_in(s, solo)], [2, 3], "one of a team out: the team is in")
+	s.fighters[1].action = Fighter.Action.ELIMINATED
+	check_eq(Standings.sides_in(s, teamed), 1, "the whole team out")
+	for f in s.fighters:
+		f.action = Fighter.Action.ELIMINATED
+	check_eq(Standings.sides_in(s, teamed), 0, "nobody left")
+
+
+# ---- main.gd, without its scene: what it makes of the state ----
+
+const MAIN := preload("res://game/main.gd")
+
+
+func test_knocked_out_you_are_told_your_place_and_your_teams_chances() -> void:
+	var solo := MatchRules.battle_royale(StageDefinition.rooftops(), 1)
+	var s := Simulation.create_initial_state(solo, 4, 3)
+	Standings.watch(null)
+	check(not MAIN.out_of(s, solo, 0), "still in")
+	s.fighters[0].action = Fighter.Action.ELIMINATED
+	Standings.watch(s)
+	check(MAIN.out_of(s, solo, 0), "out of a match that goes on")
+	check(not MAIN.out_of(s, MatchRules.new(), 0), "only a battle royale is watched to its end")
+	check(not MAIN.out_of(s, solo, -1), "a watcher was never in")
+	check_eq(MAIN.out_line(s, solo, 0), "You placed 4th of 4. Watching the rest of the fight.", "alone")
+	var teamed := MatchRules.battle_royale(StageDefinition.rooftops(), 1, PackedInt32Array(), PackedInt32Array([1, 1, 2, 3]))
+	check_eq(MAIN.out_line(s, teamed, 0), "You placed 4th of 4. Your team is still in!", "a teammate fights on")
+	s.fighters[1].action = Fighter.Action.ELIMINATED
+	Standings.watch(s)
+	check_eq(MAIN.out_line(s, teamed, 0), "You placed 4th of 4. Your team is out too.", "nobody does")
+	s.match_over = true
+	check(not MAIN.out_of(s, solo, 0), "once it is over the result says it")
+	Standings.watch(null)
+
+
+## A RoomSession with no server that keeps what it would have sent.
+class Recorder extends RoomSession:
+	var sent: Array = []
+
+	func _init() -> void:
+		super("TEST", true, 10, "Ravi", "shahn", false)
+
+	func _send(message: Dictionary) -> void:
+		sent.append(message)
+
+
+func test_the_rooms_royale_requests() -> void:
+	var s := Recorder.new()
+	s.set_mode("royale")
+	s.set_lives(9)
+	s.set_lives(0)
+	check_eq(s.sent, [{"type": "mode", "id": "royale"}, {"type": "lives", "count": 5}, {"type": "lives", "count": 1}], "as the server reads them")
+
+
+func test_the_hosts_remembered_mode_lives_and_teams_are_sent_once() -> void:
+	var before := [GameSettings.room_mode, GameSettings.room_lives, GameSettings.room_teams]
+	GameSettings.room_mode = "royale"
+	GameSettings.room_lives = 1
+	GameSettings.room_teams = 3
+	var main := MAIN.new()
+	var s := Recorder.new()
+	main._room_mode_pending = true
+	main._room_teams_pending = true
+	main._send_room_choices(s)
+	check_eq(s.sent, [], "not before the lobby says we are the host")
+	s.my_id = 0
+	s.host_id = 0
+	main._send_room_choices(s)
+	check_eq(s.sent, [{"type": "mode", "id": "royale"}, {"type": "lives", "count": 1}, {"type": "teams", "count": 3}], "the mode, the lives, the teams")
+	main._send_room_choices(s)
+	check_eq(s.sent.size(), 3, "once: after that the lobby is the host's to change")
+	# A room that already is as remembered is asked for nothing.
+	s.sent.clear()
+	s.mode = "royale"
+	s.lives = 1
+	s.team_count = 3
+	main._room_mode_pending = true
+	main._room_teams_pending = true
+	main._send_room_choices(s)
+	check_eq(s.sent, [], "nothing to change")
+	main.free()
+	GameSettings.room_mode = before[0]
+	GameSettings.room_lives = before[1]
+	GameSettings.room_teams = before[2]
+	check_eq([GameSettings.room_mode_choice("capture"), GameSettings.room_mode_choice("royale")], ["timed", "royale"], "a saved mode is one the lobby has")
+	check_eq([GameSettings.room_lives_choice(0), GameSettings.room_lives_choice(4), GameSettings.room_lives_choice(12)], [1, 4, 5], "and the lives are 1 to 5")
+
+
+func test_knocked_out_in_a_room_you_stop_fighting_and_watch() -> void:
+	var main := MAIN.new()
+	var s := Recorder.new()
+	main._room_session = s
+	main._mode = MAIN.Mode.ROOM
+	var fighters := [{"id": 0, "name": "Ravi"}, {"id": 1, "name": "Neha"}, {"id": 2, "name": "CPU 1", "cpu": true}]
+	var start := {"type": "start", "mode": "royale", "lives": 1, "stage": "rooftops", "size": "big", "you": 0, "teams": 0,
+		"time_limit_frames": 0, "fighters": fighters, "out": []}
+	s._on_text(JSON.stringify(start))
+	check(main._fighting() and not main._watching_out(), "in it")
+	s.state.fighters[0].action = Fighter.Action.ELIMINATED
+	check(not main._fighting(), "out: the touch controls and Auto play go")
+	check(main._watching_out(), "and you watch")
+	check(not main._out_buttons(), "Leave waits a moment")
+	main._out_msec = Time.get_ticks_msec() - MAIN.OUT_LEAVE_MSEC
+	if main._out_msec > 0: # not in a test run younger than that
+		check(main._out_buttons(), "then it shows")
+	s.state.match_over = true
+	check(not main._watching_out() and not main._fighting(), "over: the result panel")
+	# A timed match: nobody is ever out of it, whatever the frame says.
+	start["mode"] = "timed"
+	start["time_limit_frames"] = 36000
+	s._on_text(JSON.stringify(start))
+	s.state.fighters[0].action = Fighter.Action.RESPAWNING
+	check(main._fighting() and not main._watching_out(), "a timed match goes on")
+	main.free()
+
+
+## The ring closes on the middle, so that is where the fight you are watching ends up: the
+## knocked-out screen's buttons stay left of it.
+func test_the_knocked_out_buttons_stay_off_the_middle() -> void:
+	check(40.0 + 2.0 * MAIN.OUT_BUTTON.x + 24.0 < 1920.0 * 0.36, "both fit left of the closed ring")
+
+
+## The line is worked out on the frame somebody goes out, so that frame's knock-outs count already.
+func test_your_place_is_right_on_the_frame_of_the_knock_out_itself() -> void:
+	for room: bool in [true, false]:
+		var main := MAIN.new()
+		main._arena = ArenaView.new()
+		main._out_msec = 1 # no buzz
+		var rules := MatchRules.battle_royale(StageDefinition.rooftops(), 1)
+		var s := Simulation.create_initial_state(rules, 8, 3)
+		var session := Recorder.new()
+		if room:
+			main._mode = MAIN.Mode.ROOM
+			main._room_session = session
+			session.phase = RoomSession.Phase.PLAYING
+			session.state = s
+			session.rules = rules
+			session.my_fighter = 0
+		else:
+			main._mode = MAIN.Mode.PRACTICE
+			main._royale = true
+			main._state = s
+			main._rules = rules
+		Standings.watch(null)
+		var order := PackedInt32Array()
+		for step: Array in [[10, 5], [20, 0], [30, 2]]: # frame, who goes out on it
+			s.frame = step[0]
+			s.fighters[step[1]].action = Fighter.Action.ELIMINATED
+			order.append(step[1])
+			session.out_order = order
+			main._refresh_out(s, rules, 0)
+			if step[0] >= 20:
+				check(main._arena.status_small[0].begins_with("You placed 7th of 8."), "frame %d, room %s: %s" % [step[0], room, main._arena.status_small[0]])
+		Standings.watch(null)
+		main._arena.free()
+		main.free()
+
+
+## A mode the server turns down ("update_needed") isn't kept for the next room.
+func test_the_mode_is_remembered_only_once_the_room_has_it() -> void:
+	var before := [GameSettings.room_mode, GameSettings.room_lives]
+	GameSettings.room_mode = "timed"
+	var main := MAIN.new()
+	var s := Recorder.new()
+	s.my_id = 0
+	s.host_id = 0
+	main._mode_tapped = "royale"
+	main._send_room_choices(s)
+	check_eq([GameSettings.room_mode, main._mode_tapped], ["timed", "royale"], "asked for, not there yet")
+	# Already remembered as royale, so that taking it writes nothing to the player's real file.
+	GameSettings.room_mode = "royale"
+	s.mode = "royale"
+	main._send_room_choices(s)
+	check_eq([GameSettings.room_mode, main._mode_tapped], ["royale", ""], "the room has it")
+	s.host_id = 1
+	main._mode_tapped = "timed"
+	main._send_room_choices(s)
+	check_eq(main._mode_tapped, "", "no longer the host: nothing to remember")
+	main.free()
+	GameSettings.room_mode = before[0]
+	GameSettings.room_lives = before[1]
+
+
+## The HUD edges the plate of the team with the most left in it, not of the best single fighter.
+func test_the_leading_team_of_a_royale_has_the_most_lives_left() -> void:
+	var teams := PackedInt32Array([1, 1, 1, 1, 2, 2, 2, 2])
+	var rules := MatchRules.battle_royale(StageDefinition.rooftops(), 2, PackedInt32Array(), teams)
+	var s := Simulation.create_initial_state(rules, 8, 3)
+	check_eq(Standings.leading_team(s, rules), 0, "level at the start")
+	for i in 8:
+		s.fighters[i].stocks = 1 if i > 3 else 0
+		if i in [1, 2, 3]:
+			s.fighters[i].action = Fighter.Action.ELIMINATED
+	s.fighters[0].stocks = 2
+	s.fighters[4].kos = 12
+	check_eq(Standings.leading_team(s, rules), 2, "four lives between them beat one fighter with two")
+	s.fighters[0].stocks = 4
+	check_eq(Standings.leading_team(s, rules), 2, "level on lives: the KOs")
+	s.fighters[0].kos = 12
+	check_eq(Standings.leading_team(s, rules), 0, "level on both")
+	for f in s.fighters:
+		f.action = Fighter.Action.ELIMINATED
+	check_eq(Standings.leading_team(s, rules), 0, "nobody left")
+	var timed := MatchRules.room(StageDefinition.rooftops(), 10, PackedInt32Array(), teams)
+	check_eq(Standings.leading_team(s, timed), 0, "a timed match, level on KOs and falls")
+	s.fighters[0].falls = 1
+	check_eq(Standings.leading_team(s, timed), 2, "fewer falls")
+	s.fighters[0].kos = 13
+	check_eq(Standings.leading_team(s, timed), 1, "more KOs")
+
+
 func test_ordinals_read_right() -> void:
 	check_eq(Standings.ordinal(1), "1st", "1")
 	check_eq(Standings.ordinal(2), "2nd", "2")
@@ -250,6 +492,11 @@ func test_the_ring_banner_warns_counts_down_and_tells_you_to_get_inside() -> voi
 	check_eq(ArenaView.ring_banner(s, rules, 1), "Get inside the ring!", "outside it, you are told")
 	check_eq(ArenaView.ring_banner(s, rules, 0), "", "inside, nothing")
 	check_eq(ArenaView.ring_banner(s, rules, -1), "", "nor while watching")
+	rules.ring_end_close_frames = 60
+	s.frame = 100000
+	for i in 2:
+		check_eq(ArenaView.ring_banner(s, rules, i), ArenaView.RING_GONE, "closed to nothing: no inside to send fighter %d to" % i)
+	check_eq(ArenaView.ring_banner(s, rules, -1), "", "nor a watcher")
 	s.match_over = true
 	check_eq(ArenaView.ring_banner(s, rules, 1), "", "nor once it is over")
 

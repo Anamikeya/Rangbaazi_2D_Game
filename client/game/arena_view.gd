@@ -82,6 +82,7 @@ const PLATE_W := 84.0
 const STRIP_GAP := 4.0
 const GROUP_GAP := 12.0
 const HEAD_PX := 40.0
+const STILL_IN_FIRST := 100000 # more than anyone's KOs (_draw_room_hud)
 ## Chips narrower than this put their KOs at the foot, beside the Josh bar, not on the face.
 const NARROW_CHIP := 80.0
 const PLUS_ONE_FRAMES := 45
@@ -229,6 +230,9 @@ var _hp_hold := {}
 # ([clip, frame, facing]) for its knocked-out ghost.
 var _hit_at := {}
 var _poses := {}
+# The kind of each fighter's last hit (HitReact.TYPES) and the way it was sent (1 right, -1 left).
+var _hit_kind := {}
+var _hit_side := {}
 var _flash := 0.0 # a heavy hit's whole-screen flash, fading
 # The specks (dust, sparks, debris, confetti): one pool, made once (Particles).
 var _specks := Particles.new()
@@ -265,6 +269,20 @@ var _crates_n := 0
 # texel white), and lights (added to what is under them). Filled while drawing, drawn by the
 # child nodes straight after.
 var _white: Node2D
+# The children behind this node that draw the scenery (see _draw), what they draw from, and the
+# camera the platforms were last drawn at. _ci is where the scenery helpers draw.
+var _backdrop: Node2D
+var _stage: Node2D
+var _scenery_on := false
+var _scenery_arena: Dictionary = {}
+var _scenery_size := Vector2.ZERO
+var _stage_key: Array = []
+var _stage_origin := Vector2.ZERO
+var _stage_ppm := 1.0
+var _ci: CanvasItem = self
+## The platforms are drawn afresh when the zoom has moved this far from the one they were drawn at
+## (a punch-in, the follow camera); below it they are only scaled, by under a pixel at their edges.
+const STAGE_REDRAW_ZOOM := 0.04
 var _glow: Node2D
 var _white_jobs: Array = []
 var _glow_jobs: Array = []
@@ -272,6 +290,7 @@ var _layers_drawn := false
 var _layer_shift := 0.0 # screen px a painted layer is moved by (parallax), while it is drawn
 var _quad := PackedVector2Array([Vector2.ZERO, Vector2.ZERO, Vector2.ZERO, Vector2.ZERO])
 var _quad_c := PackedColorArray([Color.WHITE, Color.WHITE, Color.WHITE, Color.WHITE])
+var _quad_uv := PackedVector2Array()
 # Per fighter, what the last frame showed: [josh, grounded, falls, active, x, y, action, weapon, kos].
 var _seen: Array = []
 var _seen_frame := -2
@@ -281,6 +300,8 @@ var _bursting: Array = []
 var _feed: Array = []
 var _bar_bottom := 0.0 # the y under the stats bar; the arena is drawn below it
 var _box_styles := {} # colour (html) -> StyleBoxFlat, built on first use
+var _tag_styles := {} # edge Color -> the same tag StyleBoxFlats, without building a key
+var _tag_styles_mine := {}
 # Name tags queued while the fighters are drawn ({i, x, y, word, you}), drawn by _draw_tags; and
 # the top of each fighter's placed tag this frame (fighter -> y), for its chat bubble.
 var _tags: Array = []
@@ -314,6 +335,22 @@ func _anim_frame() -> int:
 
 ## How long the last _draw took (microseconds), for FrameMeter's log line.
 var last_draw_usec := 0
+## Match steps since the last draw (the scene counts them); and all drawing since the scene last
+## read them: time and number of draws.
+var ticks_pending := 0
+var draw_usec_total := 0
+var draw_count := 0
+## Where the drawing time went, by part of the picture: usec since profile was last cleared (the
+## [perf] line and tools read it). Costs a clock read per part.
+var profile := {}
+var _lap_from := 0
+
+
+func _lap(part: String) -> void:
+	var now := Time.get_ticks_usec()
+	profile[part] = int(profile.get(part, 0)) + now - _lap_from
+	_lap_from = now
+
 
 ## Motion (rooms v1, polish 1): what eases in does so over EASE_FRAMES (0.15 s at 60 a second). At a
 ## match's start the HUD strip's plates and chips drop in one after another, STRIP_STAGGER frames
@@ -398,6 +435,16 @@ func _arena_stage() -> bool:
 
 func _draw() -> void:
 	var drawing_from := Time.get_ticks_usec()
+	# How many match steps this picture covers: what eases a little each draw eases that many times.
+	_any_hiding = false
+	if state != null:
+		for p in state.props:
+			if p.kind == Weapons.PROP_SHOT and p.shot == Weapons.SHOT_ZONE and WeaponTable.ROWS[Weapons.shot_row(p)][WeaponTable.C_HIDES] != 0:
+				_any_hiding = true
+				break
+	var steps := maxi(1, ticks_pending)
+	ticks_pending = 0
+	_lap_from = drawing_from
 	var font := ThemeDB.fallback_font
 	var size := get_viewport_rect().size
 	var arena_stage := _arena_stage()
@@ -419,13 +466,13 @@ func _draw() -> void:
 					final_ko_beat(Vector2(Fx.to_float(state.fighters[w].pos_x), Fx.to_float(state.fighters[w].pos_y) + 1.0), w)
 				else:
 					_beat_done = true
-			_over_draws += 1
+			_over_draws += steps
 		else:
 			if _over_draws > 0:
 				_beat_done = false
 				_last_ko_set = false
 			_over_draws = 0
-		_draws += 1
+		_draws += steps
 		if state.frame < _team_frame:
 			_team_kos.clear()
 			_team_rose.clear()
@@ -440,7 +487,7 @@ func _draw() -> void:
 			_origin += _shake_dir * (sin(_shake * 7.3) * _shake) + Vector2(-_shake_dir.y, _shake_dir.x) * (cos(_shake * 5.1) * _shake * 0.3)
 		else:
 			_origin += Vector2(sin(_shake * 7.3), cos(_shake * 5.1)) * _shake
-	_shake *= 0.86
+	_shake *= pow(0.86, steps)
 	if _shake <= 0.2:
 		_shake_dir = Vector2.ZERO
 	if _punch > 0.002 and shake_enabled:
@@ -450,33 +497,50 @@ func _draw() -> void:
 		var mid := Vector2(size.x * 0.5, (_bar_bottom + _floor_line(size)) * 0.5)
 		_origin = mid + (_origin - mid) * grow
 		_ppm *= grow
-	_punch *= 0.8
+	_punch *= pow(0.8, steps)
 	_tags.clear()
 
 	var arena := ArtLibrary.arena(rules.stage.id) if arena_stage else {}
+	# An arena's backdrop and its platforms are drawn by two children behind this node: the
+	# backdrop every frame, the platforms only when the level or the zoom changes (the camera moves
+	# them the rest of the time). Without the children (not in a tree) all is drawn here as before.
+	var scenery := not arena.is_empty() and _backdrop != null
+	if scenery != _scenery_on:
+		_scenery_on = scenery
+		_stage_key = []
+		if _backdrop != null:
+			_backdrop.queue_redraw()
+			_stage.queue_redraw()
 	if arena.is_empty():
 		draw_rect(_screen_rect(rules.stage.blast_zone), Color(1, 1, 1, 0.08), false, 2.0)
+	elif scenery:
+		_scenery_arena = arena
+		_scenery_size = size
+		_backdrop.queue_redraw()
 	else:
-		var sky := Color(str(arena.get("sky", "#1a1626")))
-		var sky_top := Color(str(arena.get("skyTop", arena.get("sky", "#1a1626"))))
-		draw_rect(Rect2(Vector2.ZERO, size), sky_top)
-		_draw_layers(arena, false)
-		_draw_beyond_art(arena, sky, sky_top, size)
-		_draw_ambient(size)
-	_draw_platform_supports(arena)
-	for i in rules.stage.platforms.size():
-		var platform: FxRect = rules.stage.platforms[i]
-		if not arena.is_empty() and _draw_platform_art(arena, i, platform):
-			continue
-		var r := _screen_rect(platform)
-		draw_rect(r, PLATFORM_COLOR)
-		draw_line(r.position, r.position + Vector2(r.size.x, 0), PLATFORM_EDGE, 3.0)
+		_draw_backdrop(arena, size)
+	_lap("sky and layers")
+	if scenery:
+		var key := [rules.stage, size]
+		if key != _stage_key or absf(_ppm / _stage_ppm - 1.0) > STAGE_REDRAW_ZOOM:
+			_stage_key = key
+			_stage_origin = _origin
+			_stage_ppm = _ppm
+			_stage.queue_redraw()
+		var k := _ppm / _stage_ppm
+		_stage.scale = Vector2(k, k)
+		_stage.position = _origin - _stage_origin * k
+	else:
+		_draw_stage(arena)
 	_draw_hazards(font, arena)
+	_lap("platforms")
 
 	if state != null:
 		if not arena.is_empty():
 			_draw_danger(size)
 		_draw_props(false)
+		_draw_impacts_behind()
+		_lap("props behind")
 		for i in state.fighters.size():
 			var f := state.fighters[i]
 			if not f.is_active():
@@ -490,16 +554,18 @@ func _draw() -> void:
 			_draw_held_weapon(font, f, i, seen)
 			if seen >= 1.0:
 				_draw_statuses(f, i)
+		_lap("fighters")
 		_draw_props(true)
 		_draw_blasts()
 		_draw_sprays()
 		_draw_fx(font)
+		_lap("props, blasts, fx")
 		if _flash > 0.02 and flash_enabled:
 			draw_rect(Rect2(Vector2.ZERO, size), Color(1.0, 0.97, 0.9, 0.16 * _flash))
-		_flash *= 0.72
+		_flash *= pow(0.72, steps)
 		if _edge_red > 0.02 and flash_enabled:
 			_draw_edge_red(size, _edge_red)
-		_edge_red *= 0.9
+		_edge_red *= pow(0.9, steps)
 		# Hitboxes after every body, so a fighter drawn later doesn't hide the hit landing on it.
 		for f in state.fighters:
 			if not f.is_active() or not show_hitboxes:
@@ -510,6 +576,7 @@ func _draw() -> void:
 		if not arena.is_empty():
 			_draw_layers(arena, true)
 		_draw_ring(font, size)
+		_lap("front layers, ring")
 		_draw_tags(font, size)
 		_draw_numbers(font)
 		_draw_ko_words(font, size)
@@ -517,13 +584,19 @@ func _draw() -> void:
 		_draw_bubbles(font)
 		_draw_offscreen_markers(size)
 		_draw_offscreen_crates(size)
+		_lap("tags, numbers, markers")
 		if room_mode:
 			_draw_room_hud(font, size)
 		else:
 			_draw_hud(font, size)
 		_draw_feed(font, size)
 		_draw_start_banner(font, size)
+		_draw_last_few(font, size)
+		_lap("hud")
 		match_draws += 1
+	else:
+		_last_few.step(null, null) # no match: the next one counts from its own first frame
+		_last_few_line = ""
 
 	var status_fade := _status_ease()
 	var status_drop := (1.0 - status_fade) * -10.0
@@ -546,7 +619,10 @@ func _draw() -> void:
 	if debug_text != "":
 		_text(font, debug_text, size.x / 2, size.y - 18.0, 16, Color(1, 1, 1, 0.5), false)
 	_end_layers()
+	_lap("status")
 	last_draw_usec = Time.get_ticks_usec() - drawing_from
+	draw_usec_total += last_draw_usec
+	draw_count += 1
 
 
 ## Fighter i's colour: its team's (TeamStyle) in a team match, else its own from PLAYER_COLORS.
@@ -558,7 +634,13 @@ func _color_of(i: int) -> Color:
 
 ## How a fighter is drawn on this screen: 1 seen, 0 hidden in a cloud (Simulation.is_hidden), or
 ## faintly when it is the viewer's own fighter or a teammate, who always see each other.
+# Whether any hiding cloud is out this frame (worked out once a draw, not per fighter).
+var _any_hiding := false
+
+
 func _seen_alpha(i: int) -> float:
+	if not _any_hiding:
+		return 1.0
 	if not Simulation.is_hidden(state, rules, i):
 		return 1.0
 	return HIDDEN_OWN_ALPHA if _own_side(i) else 0.0
@@ -1154,21 +1236,20 @@ func _draw_held_weapon(_font: Font, f: Fighter, i: int, seen := 1.0) -> void:
 	var use: int = held[WeaponTable.C_USE]
 	if use == WeaponTable.USE_SWING and WeaponInfo.clip(f.weapon) != "jab":
 		if m != null:
-			var af := float(f.action_frame)
-			if af < m.startup:
-				angle = lerpf(-0.5, -2.2, af / maxf(1.0, m.startup))       # wind up, back over the shoulder
-			elif af < m.startup + m.active:
-				angle = lerpf(-2.2, 1.0, (af - m.startup + 1.0) / maxf(1.0, m.active)) # the swing
-			else:
-				angle = lerpf(1.0, -0.5, (af - m.startup - m.active) / maxf(1.0, m.recovery))
+			# Drawn back and held, round in a frame or two, a little past the end, and back.
+			var style := HitReact.style(Weapons.row_of_move(f.move))
+			var arc: Array = HitReact.ARCS.get(style, HitReact.ARCS["swing"])
+			var connected := f.hit_stop > 0 and not f.frozen_by_hit and f.attack_connected
+			angle = HitReact.swing_angle(style, f.action_frame, m.startup, m.active, m.recovery, connected, -0.5)
 			# The arc it cuts: from the top of the swing to the blade while it is out, then
 			# closing up behind it for a few frames.
 			var cut := f.action_frame - m.startup
 			if cut >= 0 and cut < m.active:
-				_draw_smear(hand, length * _ppm, -2.2, angle, facing, turn, _color_of(i), 0.8 * seen)
+				grow = 1.14 # pulled long by its own speed
+				_draw_smear(hand, length * _ppm, arc[0], angle, facing, turn, _color_of(i), 0.85 * seen)
 			elif cut >= m.active and cut < m.active + SMEAR_TAIL:
 				var gone := float(cut - m.active + 1) / (SMEAR_TAIL + 1)
-				_draw_smear(hand, length * _ppm, lerpf(-2.2, 1.0, gone), 1.0, facing, turn, _color_of(i), 0.8 * seen * (1.0 - gone))
+				_draw_smear(hand, length * _ppm, lerpf(arc[0], arc[1], gone), arc[1], facing, turn, _color_of(i), 0.85 * seen * (1.0 - gone))
 		else:
 			angle += loose
 	elif m != null and f.move == MoveData.Id.WEAPON_THROW:
@@ -1712,6 +1793,8 @@ static func _spray_colour(row: PackedInt64Array) -> Color:
 ## weapon holding it: an ice block (a freeze), sparks (a shock), a spin (a slip), a trap's jaws (a root
 ## by a trap) or a net (any other root).
 func _draw_statuses(f: Fighter, i: int) -> void:
+	if f.mark_frames <= 0 and f.dot_frames <= 0 and f.stun_weapon == 0 and f.slow_frames <= 0:
+		return
 	var body := _screen_rect(Simulation.hurtbox(f, rules.tuning))
 	var painted := _painter(i) != null
 	if painted:
@@ -1822,6 +1905,8 @@ func _screen_rect(r: FxRect) -> Rect2:
 const RING_COLOR := Color("b55cff")
 const RING_WARN_FRAMES := 300 # the edges pulse and a countdown shows for the last 5 s before it closes
 const RING_NEWS_FRAMES := 150 # "The ring is closing!" stays up this long
+const RING_OUTSIDE := "Get inside the ring!"
+const RING_GONE := "No ring left: last one in wins!"
 
 
 ## What the ring's banner says on this frame, for the fighter `you` (-1: watching): "" for nothing.
@@ -1832,8 +1917,11 @@ static func ring_banner(match_state: GameState, match_rules: MatchRules, you: in
 	var frame := match_state.frame
 	if you >= 0 and you < match_state.fighters.size():
 		var me := match_state.fighters[you]
-		if me.is_active() and absi(me.pos_x) > Simulation.ring_half(match_rules, frame):
-			return "Get inside the ring!"
+		var half := Simulation.ring_half(match_rules, frame)
+		if me.is_active() and half <= 0:
+			return RING_GONE # closed to nothing: there is no inside to send you to
+		if me.is_active() and absi(me.pos_x) > half:
+			return RING_OUTSIDE
 	var to_close := match_rules.ring_hold_frames - frame
 	if to_close > 0 and to_close <= RING_WARN_FRAMES:
 		return "The ring closes in %d" % ceili(to_close / 60.0)
@@ -1863,21 +1951,145 @@ func _draw_ring(font: Font, size: Vector2) -> void:
 	draw_line(Vector2(right, 0.0), Vector2(right, size.y), edge, 6.0)
 	var banner := ring_banner(state, rules, you_index)
 	if banner != "":
-		var outside := banner.begins_with("Get")
+		var outside := banner == RING_OUTSIDE or banner == RING_GONE
 		var flash := 0.65 + 0.35 * absf(sin(frame * 0.2)) if outside else 1.0
-		_text(font, banner, size.x / 2.0, _bar_bottom + 74.0, 50 if touch_text else 44, Color(DANGER if outside else Color.WHITE, flash))
+		_text(font, banner, size.x / 2.0, _ring_banner_y(font, size), 50 if touch_text else 44, Color(DANGER if outside else Color.WHITE, flash))
+
+
+# ---- the announcer (battle royale v1, section 4) ----
+
+## The line for how many are still in: "" for most numbers, once the match is over, and for two left
+## on one team (the match is theirs).
+static func last_few_line(match_state: GameState, match_rules: MatchRules) -> String:
+	if match_state == null or not Standings.is_royale(match_rules) or match_state.match_over:
+		return ""
+	var left: Array[int] = []
+	for i in match_state.fighters.size():
+		if match_state.fighters[i].action != Fighter.Action.ELIMINATED:
+			left.append(i)
+	match left.size():
+		5: return "5 LEFT"
+		3: return "FINAL 3"
+		2: return "" if Simulation.allies(match_rules, left[0], left[1]) else "FINAL DUEL"
+	return ""
+
+
+## Watches the number still in, and gives each line once, as the number drops to it. The banner and
+## the sound (SoundDirector) each keep one and are shown the same frames, so they agree.
+class LastFew:
+	## A frame up to this far back is a guess taken back (rollback), not a new match.
+	const REWIND := 30
+	var _frame := -1
+	var _count := 0
+	var _fewest := 0 # the fewest seen in: a knock-out taken back and done again says nothing new
+
+	## The line to announce on this frame, or "". The first frame seen of a match only counts: a
+	## watcher who joins late isn't told what happened before. (A room stands at frame 0, with
+	## everyone in, until its first STATE arrives, so what follows frame 0 counts as first too.) When
+	## several go out at once, or frames are skipped, only the number now left is said.
+	func step(match_state: GameState, match_rules: MatchRules) -> String:
+		if match_state == null or not Standings.is_royale(match_rules):
+			_frame = -1
+			return ""
+		if match_state.frame == _frame:
+			return ""
+		var n := match_state.fighters.size()
+		var fresh := _frame <= 0 or n != _count or match_state.frame < _frame - REWIND
+		_frame = match_state.frame
+		_count = n
+		var left := Standings.still_in(match_state)
+		if fresh or left >= _fewest:
+			_fewest = left if fresh else _fewest
+			return ""
+		_fewest = left
+		return ArenaView.last_few_line(match_state, match_rules)
+
+
+const LAST_FEW_FRAMES := 110 # how long a line stays up
+const LAST_FEW_HEIGHT := 78.0
+var _last_few := LastFew.new()
+var _last_few_line := ""
+var _last_few_at := 0
+
+
+## Where the line's band goes: at the top, over the sky, under whatever is already said there: the
+## ring's banner (its baseline, or 0 for none) and the status lines (their plate's foot, or 0).
+## Static, for tests.
+static func last_few_top(bar_bottom: float, ring_y: float, status_end: float) -> float:
+	var top := bar_bottom + 16.0
+	if ring_y > 0.0:
+		top = maxf(top, ring_y + 20.0)
+	if status_end > 0.0:
+		top = maxf(top, status_end + 12.0)
+	return top
+
+
+## The foot of the status lines' plate, or 0 with nothing to say.
+func _status_end(font: Font, size: Vector2) -> float:
+	return status_plate(font, size).end.y if status_big != "" or not status_small.is_empty() else 0.0
+
+
+## The ring banner's baseline: under the HUD strip, or under the status plate while that has its big
+## line ("YOU'RE OUT"), which reaches up to the same place.
+func _ring_banner_y(font: Font, size: Vector2) -> float:
+	var y := _bar_bottom + 74.0
+	return maxf(y, _status_end(font, size) + 56.0) if status_big != "" else y
+
+
+## "5 LEFT", "FINAL 3", "FINAL DUEL": a short slanted band, gold for the duel. It slams in, holds,
+## and fades; lighter while a fighter is behind it.
+func _draw_last_few(font: Font, size: Vector2) -> void:
+	var said := _last_few.step(state, rules)
+	if said != "":
+		_last_few_line = said
+		_last_few_at = state.frame
+	if _last_few_line == "":
+		return
+	var since := state.frame - _last_few_at
+	if state.match_over or since >= LAST_FEW_FRAMES or since < -LastFew.REWIND:
+		_last_few_line = ""
+		return
+	since = maxi(0, since)
+	var fade := ease_in(since / 5.0) * (1.0 - clampf((since - (LAST_FEW_FRAMES - 20)) / 20.0, 0.0, 1.0))
+	var ring_y := _ring_banner_y(font, size) if ring_banner(state, rules, you_index) != "" else 0.0
+	var top := last_few_top(_bar_bottom, ring_y, _status_end(font, size))
+	var font_size := 60 if touch_text else 54
+	var width := font.get_string_size(_last_few_line, HORIZONTAL_ALIGNMENT_LEFT, -1, font_size).x + 150.0
+	var band := Rect2((size.x - width) / 2.0, top, width, LAST_FEW_HEIGHT)
+	var fill := 0.8
+	for r: Rect2 in _fighter_rects():
+		if band.intersects(r):
+			fill = 0.3
+			break
+	var duel := _last_few_line == "FINAL DUEL"
+	var edge := GOLD if duel else UiTheme.ACCENT
+	var lean := LAST_FEW_HEIGHT * 0.35
+	var dark := Color(UiTheme.PANEL, fill * fade)
+	_grad_quad(band.position + Vector2(lean, 0.0), Vector2(band.end.x + lean, top), band.end - Vector2(lean, 0.0), Vector2(band.position.x - lean, band.end.y), dark, dark, dark, dark)
+	draw_line(band.position + Vector2(lean, 0.0), Vector2(band.end.x + lean, top), Color(edge, fade), 4.0, true)
+	draw_line(Vector2(band.position.x - lean, band.end.y), band.end - Vector2(lean, 0.0), Color(edge, fade), 4.0, true)
+	var slam := 1.6 - 0.6 * ease_in(since / 8.0)
+	draw_set_transform(Vector2(size.x / 2.0, top + LAST_FEW_HEIGHT / 2.0), 0.0, Vector2(slam, slam))
+	_text(font, _last_few_line, 0.0, font_size * 0.36, font_size, Color(GOLD if duel else Color.WHITE, fade))
+	draw_set_transform_matrix(Transform2D.IDENTITY)
 
 
 func _draw_room_hud(font: Font, size: Vector2) -> void:
 	var n := state.fighters.size()
 	var teams := PackedInt32Array()
 	var kos := PackedInt32Array()
+	var royale := Standings.is_royale(rules)
 	for i in n:
 		teams.append(rules.team_of(i) if rules.has_teams() else 0)
-		kos.append(state.fighters[i].kos)
-	var layout := hud_strip(size.x, hud_right_inset, teams, you_index, kos)
+		# A strip too narrow for everyone keeps those still in a battle royale before those out of it.
+		var still := royale and state.fighters[i].action != Fighter.Action.ELIMINATED
+		kos.append(state.fighters[i].kos + (STILL_IN_FIRST if still else 0))
+	var strip_key := [size.x, hud_right_inset, teams, you_index, kos]
+	if strip_key != _strip_key:
+		_strip_key = strip_key
+		_strip_layout = hud_strip(size.x, hud_right_inset, teams, you_index, kos)
+	var layout := _strip_layout
 
-	var royale := Standings.is_royale(rules)
 	var secs := ceili(time_left_frames / 60.0)
 	var clock := "%d:%02d" % [secs / 60, secs % 60]
 	if royale:
@@ -1892,7 +2104,7 @@ func _draw_room_hud(font: Font, size: Vector2) -> void:
 	draw_style_box(_box_style(-1), plate)
 	_text(font, clock, plate.get_center().x, plate.position.y + (45.0 if royale else 49.0), 36 if royale else int(50 * throb), Color.WHITE if secs > 30 else DANGER, false)
 
-	var leader := _leading_team()
+	var leader := Standings.leading_team(state, rules)
 	for item: Dictionary in layout["items"]:
 		var r: Rect2 = item["rect"]
 		# At the match's start each one drops in, outwards from the clock (polish 1).
@@ -1924,6 +2136,25 @@ static func strip_drop(frame: int, away: float) -> float:
 ## "collapsed": bool}. When the chips don't fit at CHIP_MIN: in teams, the other teams shrink to
 ## their total plates and only yours keeps its chips; in a free-for-all, you and the most KOs that
 ## fit, then a "+n" chip. Static, so tests can check it fits every screen.
+static var _dot_tex: ImageTexture
+# The strip's layout, worked out again only when what it depends on changes.
+var _strip_key: Array = []
+var _strip_layout := {}
+
+
+## A small white disc with a one-pixel soft edge, for dots drawn many times a frame.
+static func dot_texture() -> Texture2D:
+	if _dot_tex == null:
+		var n := 16
+		var img := Image.create(n, n, false, Image.FORMAT_RGBA8)
+		for y in n:
+			for x in n:
+				var d := Vector2(x + 0.5 - n * 0.5, y + 0.5 - n * 0.5).length()
+				img.set_pixel(x, y, Color(1, 1, 1, clampf(n * 0.5 - 0.5 - d, 0.0, 1.0)))
+		_dot_tex = ImageTexture.create_from_image(img)
+	return _dot_tex
+
+
 static func hud_strip(width: float, right_inset: float, teams: PackedInt32Array, you: int, kos: PackedInt32Array) -> Dictionary:
 	var n := teams.size()
 	var x0 := BAR_MARGIN
@@ -2074,18 +2305,6 @@ static func _strip_widths(groups: Array, you: int, avail: float, more: int) -> V
 	return Vector2((free - YOU_MIN) / (chips - 1), YOU_MIN)
 
 
-## The team ahead on KOs, then fewer falls (Standings.teams_ranked), or 0 while the best two are level.
-func _leading_team() -> int:
-	if not rules.has_teams():
-		return 0
-	var ranked := Standings.teams_ranked(state, rules)
-	if ranked.is_empty():
-		return 0
-	if ranked.size() > 1 and ranked[0]["kos"] == ranked[1]["kos"] and ranked[0]["falls"] == ranked[1]["falls"]:
-		return 0
-	return int(ranked[0]["team"])
-
-
 ## A team's total plate: its colour band, symbol and KOs; the leader's edged in white; "+1" rising
 ## under it when its total goes up.
 func _draw_team_plate(font: Font, r: Rect2, team: int, leading: bool) -> void:
@@ -2100,6 +2319,12 @@ func _draw_team_plate(font: Font, r: Rect2, team: int, leading: bool) -> void:
 	var bump := plate_bump(since)
 	r = r.grow_individual(r.size.x * bump / 2.0, r.size.y * bump / 2.0, r.size.x * bump / 2.0, r.size.y * bump / 2.0)
 	draw_style_box(_plate_style(leading), r)
+	if Standings.is_royale(rules) and not _team_in(team):
+		# A battle royale: a team with nobody left in is crossed out, as a fighter's chip is.
+		draw_rect(Rect2(r.position.x + 3.0, r.position.y + 3.0, 10.0, r.size.y - 6.0), Color(c, 0.4))
+		TeamStyle.draw_glyph(self, r.get_center() + Vector2(5.0, 0.0), 12.0, team)
+		_draw_cross(r)
+		return
 	draw_rect(Rect2(r.position.x + 3.0, r.position.y + 3.0, 10.0, r.size.y - 6.0), c)
 	# The total never runs into the symbol: past 9 the symbol gets smaller, and the number's size
 	# fits what is left (34 px for one digit, about 30 for two, 24 for three).
@@ -2122,6 +2347,25 @@ func _draw_team_plate(font: Font, r: Rect2, team: int, leading: bool) -> void:
 		# It pops out bigger than it settles (an ease that overshoots), then rises and fades.
 		var pop := plus_one_pop(since)
 		_text(font, "+1", r.get_center().x, r.end.y + 30.0 - 14.0 * t, int(30 * pop), Color(GOLD, 1.0 - t * t))
+
+
+func _team_in(team: int) -> bool:
+	for i in state.fighters.size():
+		if rules.team_of(i) == team and state.fighters[i].action != Fighter.Action.ELIMINATED:
+			return true
+	return false
+
+
+func _draw_cross(r: Rect2) -> void:
+	var m := r.grow(-10.0)
+	draw_line(m.position, m.end, Color(DANGER, 0.9), 4.0)
+	draw_line(Vector2(m.end.x, m.position.y), Vector2(m.position.x, m.end.y), Color(DANGER, 0.9), 4.0)
+
+
+## How far apart a chip's life pips are: 9 px, or closer when `lives` of them would run into what is
+## at `end` (the chip's edge, or the KOs on a narrow one) from the first at `start`.
+static func pip_gap(lives: int, start: float, end: float) -> float:
+	return clampf((end - start) / maxi(1, lives - 1), 4.0, 9.0)
 
 
 ## How much bigger a team's plate is drawn `since` draws after its total rose: up and back over
@@ -2167,7 +2411,9 @@ func _draw_strip_chip(font: Font, r: Rect2, i: int) -> void:
 	# The Josh bar along the bottom: its length and colour (short of the KOs on a narrow chip).
 	var bar_end := r.end.x - 8.0 - ((ko_w + 8.0) if narrow and show_ko else 0.0)
 	var bar := Rect2(r.position.x + 12.0, r.end.y - 9.0, bar_end - r.position.x - 12.0, 4.0)
-	if rules.health > 0:
+	if f.action == Fighter.Action.ELIMINATED:
+		pass # out for good: no bar (it would read as full health)
+	elif rules.health > 0:
 		_draw_health_bar(Rect2(bar.position.x, bar.position.y - 2.0, bar.size.x, 6.0), i, f, a)
 	else:
 		draw_rect(bar, Color(1, 1, 1, 0.15 * a))
@@ -2213,12 +2459,18 @@ func _draw_strip_chip(font: Font, r: Rect2, i: int) -> void:
 	# A battle royale: the lives left, as pips along the chip's foot; a cross once they are out.
 	if Standings.is_royale(rules):
 		if f.action == Fighter.Action.ELIMINATED:
-			var m := r.grow(-10.0)
-			draw_line(m.position, m.end, Color(DANGER, 0.9), 4.0)
-			draw_line(Vector2(m.end.x, m.position.y), Vector2(m.position.x, m.end.y), Color(DANGER, 0.9), 4.0)
+			_draw_cross(r)
 		else:
-			for s in mini(f.stocks, 5):
-				draw_circle(Vector2(r.position.x + 17.0 + s * 9.0, r.end.y - 15.0), 3.5, Color(GOLD, a))
+			var pips := mini(f.stocks, 5)
+			var first := r.position.x + 17.0
+			var pip_end := ko_at.x - 9.0 if narrow and show_ko else r.end.x - 9.0
+			var gap := pip_gap(pips, first, pip_end)
+			# A texture rather than draw_circle: a filled circle is a 64-sided polygon of its own,
+			# a buffer and a draw call apiece every frame.
+			var dot := dot_texture()
+			var pr := minf(3.5, gap * 0.45) * 8.0 / 7.5
+			for s in pips:
+				draw_texture_rect(dot, Rect2(first + s * gap - pr, r.end.y - 15.0 - pr, pr * 2.0, pr * 2.0), false, Color(GOLD, a))
 
 
 ## A chip's box: the dark fill, rounded; yours edged 3 px in white.
@@ -2338,8 +2590,13 @@ func _draw_tags(font: Font, size: Vector2) -> void:
 		_tags.clear()
 	if _tags.is_empty():
 		return
-	_tags.sort_custom(func(a: Dictionary, b: Dictionary) -> bool:
-		return (bool(a["you"]) and not bool(b["you"])) or (bool(a["you"]) == bool(b["you"]) and int(a["i"]) < int(b["i"])))
+	# Yours first, the rest as queued (the fighter loop queues them by index).
+	for k in _tags.size():
+		if bool(_tags[k]["you"]):
+			var mine_tag: Dictionary = _tags[k]
+			_tags.remove_at(k)
+			_tags.push_front(mine_tag)
+			break
 	var team_match := rules.has_teams()
 	var wanted: Array[Rect2] = []
 	var texts := PackedStringArray()
@@ -2451,14 +2708,17 @@ static func _clamp_rect(r: Rect2, bounds: Rect2) -> Rect2:
 static func _overlap(r: Rect2, placed: Array[Rect2]) -> float:
 	var total := 0.0
 	for q in placed:
-		var i := r.intersection(q)
-		if i.has_area():
-			total += i.get_area()
+		if r.intersects(q):
+			total += r.intersection(q).get_area()
 	return total
 
 
 ## The pill behind a tag: the dark fill, edged 3 px in the fighter's colour (yours white).
 func _tag_style(edge: Color, mine: bool) -> StyleBoxFlat:
+	var styles: Dictionary = _tag_styles_mine if mine else _tag_styles
+	var found: StyleBoxFlat = styles.get(edge)
+	if found != null:
+		return found
 	var key := "tag" + edge.to_html() + ("y" if mine else "")
 	if not _box_styles.has(key):
 		var box := StyleBoxFlat.new()
@@ -2468,6 +2728,7 @@ func _tag_style(edge: Color, mine: bool) -> StyleBoxFlat:
 		box.set_corner_radius_all(20)
 		box.anti_aliasing = true
 		_box_styles[key] = box
+	styles[edge] = _box_styles[key]
 	return _box_styles[key]
 
 
@@ -2533,8 +2794,6 @@ func _draw_fighter_art(font: Font, painter: FighterPainter, f: Fighter, i: int, 
 	if result != FighterPainter.Result.NONE and not f.grounded:
 		var below := _surface_below(f.pos_x, f.pos_y)
 		painter.result_drop = -1.0 if below == NO_SURFACE else Fx.to_float(f.pos_y - below) * ART_PX_PER_M
-	painter.observe(f, frame)
-	var picked := painter.pick(f, frame, result, rules)
 	# The way a blow that is freezing them sends them: their velocity where the sim has it, or
 	# away from whoever struck (a room isn't sent the others' velocity).
 	var frozen := f.hit_stop > 0 and f.frozen_by_hit
@@ -2544,6 +2803,12 @@ func _draw_fighter_art(font: Font, painter: FighterPainter, f: Fighter, i: int, 
 		var by := f.last_hit_by - 1
 		if hit_dir.length_squared() < 0.0001 and by >= 0 and by < state.fighters.size() and by != i:
 			hit_dir = Vector2(signf(Fx.to_float(f.pos_x - state.fighters[by].pos_x)), 0.0)
+		elif hit_dir.length_squared() < 0.0001:
+			hit_dir = Vector2(float(_hit_side.get(i, 0.0)), 0.0) # a room says neither: as the burst was drawn
+	painter.hit_way = hit_dir
+	painter.hit_type = str(_hit_kind.get(i, HitReact.DEFAULT))
+	painter.observe(f, frame)
+	var picked := painter.pick(f, frame, result, rules)
 	painter.pose(f, frame, rules, picked[0], picked[1], result, hit_dir)
 	var intangible := Simulation.is_intangible(f, t)
 	var alpha := (0.45 if intangible else 1.0) * seen * painter.fx_alpha
@@ -2813,11 +3078,11 @@ func _layer_piece(tex: Texture2D, sx: float, from: float, to: float, at: float, 
 	b.x += _layer_shift
 	var src := Rect2(from * sx, 0.0, (to - from) * sx, tex.get_height())
 	if mirrored:
-		draw_set_transform(Vector2(b.x, 0.0), 0.0, Vector2(-1, 1))
-		draw_texture_rect_region(tex, Rect2(0.0, a.y, b.x - a.x, b.y - a.y), src, modulate)
-		draw_set_transform_matrix(Transform2D.IDENTITY)
+		_ci.draw_set_transform(Vector2(b.x, 0.0), 0.0, Vector2(-1, 1))
+		_ci.draw_texture_rect_region(tex, Rect2(0.0, a.y, b.x - a.x, b.y - a.y), src, modulate)
+		_ci.draw_set_transform_matrix(Transform2D.IDENTITY)
 	else:
-		draw_texture_rect_region(tex, Rect2(a, b - a), src, modulate)
+		_ci.draw_texture_rect_region(tex, Rect2(a, b - a), src, modulate)
 
 
 ## One platform in its arena's art: left cap, tiled middle, right cap, the art hanging below the
@@ -2840,13 +3105,13 @@ func _draw_platform_art(arena: Dictionary, index: int, platform: FxRect) -> bool
 	var cap := float(piece.get("cap", 20)) * scale
 	var tile := float(piece.get("tile", 72)) * scale
 	var h := maxf(r.size.y, cap * left.get_height() / maxf(1.0, left.get_width()))
-	draw_texture_rect(left, Rect2(r.position.x, r.position.y, cap, h), false)
-	draw_texture_rect(right, Rect2(r.end.x - cap, r.position.y, cap, h), false)
+	_ci.draw_texture_rect(left, Rect2(r.position.x, r.position.y, cap, h), false)
+	_ci.draw_texture_rect(right, Rect2(r.end.x - cap, r.position.y, cap, h), false)
 	var x := r.position.x + cap
 	var end := r.end.x - cap
 	while x < end - 0.5:
 		var w := minf(tile, end - x)
-		draw_texture_rect_region(middle, Rect2(x, r.position.y, w, h), Rect2(0, 0, middle.get_width() * w / tile, middle.get_height()))
+		_ci.draw_texture_rect_region(middle, Rect2(x, r.position.y, w, h), Rect2(0, 0, middle.get_width() * w / tile, middle.get_height()))
 		x += w
 	return true
 
@@ -3046,7 +3311,9 @@ func _watch_fx() -> void:
 			var struck := f.hit_count != int(s[9])
 			if hurt > 0:
 				var by := f.last_hit_by - 1
-				_add_fx("hit", x, y + 0.95, 14, _character(by) if by >= 0 and by != i else who, 1.0 + minf(hurt, 25.0) / 18.0)
+				# A fist's hit keeps its fighter's own painted burst; a weapon's is the weapon's (below).
+				if not struck or f.last_hit_weapon == Weapons.NONE:
+					_add_fx("hit", x, y + 0.95, 14, _character(by) if by >= 0 and by != i else who, 1.0 + minf(hurt, 25.0) / 18.0)
 				# A real blow (not a poison tick or the ring): the white flash, a shake along it, and
 				# sparks flying the way it sends them. Three strengths: every blow shakes a little; a
 				# solid one throws sparks; a heavy one flashes the screen and punches the camera in.
@@ -3063,9 +3330,11 @@ func _watch_fx() -> void:
 					var spark_c := _color_of(by).lightened(0.55) if by >= 0 and by != i else Color("fff3c4")
 					if by >= 0 and by < n and by != i and rules.rage_percent > 0 and Simulation.rage_multiplier(state.fighters[by].josh, rules) >= RAGE_SHOWS:
 						spark_c = FLAME.lightened(0.25)
-					_push_fx({"kind": "impact", "x": x - side * 0.3, "y": y + 0.95, "age": 0, "life": 13, "dir": side,
-						"size": 0.8 + minf(hurt, 30.0) / 22.0 + minf(speed, 0.5) * 1.5, "color": spark_c, "seed": state.frame * 31 + i * 7,
-						"heavy": hurt >= HEAVY_HIT})
+					var type := _kind_of_hit(i, f, x, y)
+					_hit_kind[i] = type
+					_hit_side[i] = side
+					_push_impact(type, f.last_hit_weapon, x, y, side, 0.75 + minf(hurt, 30.0) / 34.0 + minf(speed, 0.5) * 0.8,
+						spark_c, state.frame * 31 + i * 7, hurt >= HEAVY_HIT)
 					if hurt >= SOLID_HIT:
 						_specks.burst(x, y + 0.95, 5 if hurt < HEAVY_HIT else 12, 0.12, 0.2 + minf(speed, 0.4) * 0.6, 0.35 if side > 0.0 else PI - 0.35, 0.7,
 							12.0, 0.07, spark_c.lerp(Color.WHITE, 0.5), Particles.STREAK, 0.006, 0.9)
@@ -3150,23 +3419,51 @@ func _speed_of(f: Fighter, s: Array, x: float, y: float, frames: int) -> Vector2
 	return v if v.length_squared() < 2.25 else Vector2.ZERO
 
 
-## The way (+1 right, -1 left) a blow sends fighter i at (x, y) metres when the state says neither
-## how fast it flies nor who hit it (a room's frames): away from the nearest fighter whose attack
-## has connected, or else back from the way it faces.
-func _struck_from(i: int, x: float, y: float) -> float:
+## Who most likely struck fighter i at (x, y) metres when the state doesn't say (a room's frames):
+## the nearest fighter whose attack has connected, or -1.
+func _struck_by(i: int, x: float, y: float) -> int:
 	var best := 36.0 # within 6 m
-	var side := 0.0
+	var who := -1
 	for j in state.fighters.size():
 		var o := state.fighters[j]
-		if j == i or not o.attack_connected or not o.is_active():
+		if j == i or not o.attack_connected or not o.is_active() or Simulation.allies(rules, i, j):
 			continue
 		var d := Vector2(x - Fx.to_float(o.pos_x), y - Fx.to_float(o.pos_y))
-		if d.length_squared() < best and d.x != 0.0:
+		if d.length_squared() < best:
 			best = d.length_squared()
-			side = signf(d.x)
+			who = j
+	return who
+
+
+## The way (+1 right, -1 left) a blow sends fighter i at (x, y) metres when the state says neither
+## how fast it flies nor who hit it: away from whoever most likely did, or else back from the way it
+## faces.
+func _struck_from(i: int, x: float, y: float) -> float:
+	var by := _struck_by(i, x, y)
+	var side := signf(x - Fx.to_float(state.fighters[by].pos_x)) if by >= 0 else 0.0
 	if side == 0.0:
 		side = -1.0 if state.fighters[i].facing > 0 else 1.0
 	return side
+
+
+## What kind of hit fighter i has just taken (HitReact.TYPES): the weapon's own, or for fists by the
+## move that landed. A hazard's is a slam.
+func _kind_of_hit(i: int, f: Fighter, x: float, y: float) -> String:
+	if f.last_hit_weapon != Weapons.NONE:
+		var type := WeaponInfo.impact(f.last_hit_weapon)
+		return type if type != "" else HitReact.DEFAULT
+	var by := f.last_hit_by - 1
+	if by < 0 or by >= state.fighters.size() or by == i:
+		by = _struck_by(i, x, y)
+	if by >= 0:
+		match state.fighters[by].move:
+			MoveData.Id.JAB:
+				return "pop"
+			MoveData.Id.UP_HEAVY:
+				return "uppercut"
+			MoveData.Id.GROUND_SLAM:
+				return "crush"
+	return HitReact.DEFAULT
 
 
 ## Speeds (metres a frame) from which running raises dust and a turn skids.
@@ -3281,8 +3578,8 @@ func _knocked_out(i: int, killer: int, x: float, y: float, josh: int, c: Color, 
 			if side == 0.0:
 				side = 1.0
 		var spark_c := _color_of(by).lightened(0.55) if by >= 0 else Color("fff3c4")
-		_push_fx({"kind": "impact", "x": x - side * 0.3, "y": y + 0.95, "age": 0, "life": 15, "dir": side,
-			"size": 2.4, "color": spark_c, "seed": state.frame * 31 + i * 7, "heavy": true})
+		var last := state.fighters[i]
+		_push_impact(_kind_of_hit(i, last, x, y), last.last_hit_weapon, x, y, side, 2.0, spark_c, state.frame * 31 + i * 7, true)
 		if rules.health > 0 and josh < rules.health:
 			_push_fx({"kind": "dmg", "i": i, "x": x + side * 1.1, "y": y + DAMAGE_UP, "age": 0, "life": DAMAGE_FRAMES, "amount": rules.health - josh,
 				"size": 1.4, "drift": side, "heal": false, "edge": c.darkened(0.5)})
@@ -3499,12 +3796,29 @@ func _push_fx(fx: Dictionary) -> void:
 	_fx.pop_front()
 
 
+## Starts the burst of a blow of this kind (HitReact.TYPES) on a fighter whose feet are at (x, y)
+## metres, sent to `side`. A crushing one cracks the floor if it is just below.
+func _push_impact(type: String, weapon: int, x: float, y: float, side: float, size: float, colour: Color, seed: int, heavy: bool) -> void:
+	var below := _surface_below(int(x * Fx.ONE), int(y * Fx.ONE))
+	var floor_y := Fx.to_float(below) if below != NO_SURFACE else -INF
+	var splash := _spray_colour(WeaponTable.ROWS[weapon]) if type == "splat" and weapon > 0 and weapon < WeaponTable.COUNT else Color.WHITE
+	_push_fx({"kind": "impact", "x": x - side * 0.3, "y": y + 0.95, "age": 0, "life": ImpactFx.life(type), "dir": side, "size": size,
+		"color": colour, "seed": seed, "heavy": heavy, "type": type, "floor": floor_y if y - floor_y < CRACK_REACH else -INF, "splash": splash})
+
+
 func _add_fx(kind: String, x: float, y: float, life: int, who: String, fx_size: float) -> void:
 	_push_fx({"kind": kind, "x": x, "y": y, "age": 0, "life": life, "who": who, "size": fx_size})
 
 
 func _fx_point(fx: Dictionary) -> Vector2:
 	return Vector2(_origin.x + float(fx["x"]) * _ppm, _origin.y - float(fx["y"]) * _ppm)
+
+
+## The part of each blow's burst that goes behind the fighters (the rest is drawn by _draw_fx).
+func _draw_impacts_behind() -> void:
+	for fx: Dictionary in _fx:
+		if str(fx["kind"]) == "impact":
+			_draw_impact(fx, _fx_point(fx), float(fx["age"]) / float(fx["life"]), false)
 
 
 func _draw_fx(font: Font) -> void:
@@ -3555,7 +3869,7 @@ func _draw_fx(font: Font) -> void:
 					draw_circle(at, reach * (0.3 + 0.9 * second), Color(1, 1, 1, 0.6 * (1.0 - second)), false, maxf(2.0, _ppm * 0.06), true)
 				_draw_burst(at, reach * 1.15, 10, Color(c, fade), maxf(3.0, _ppm * 0.08))
 			"impact":
-				_draw_impact(fx, at, t)
+				_draw_impact(fx, at, t, true)
 			"dmg":
 				pass # drawn after the name tags (_draw_numbers), so no tag sits on a number
 			"soul":
@@ -3747,7 +4061,10 @@ func _grad_quad(a: Vector2, b: Vector2, c: Vector2, d: Vector2, ca: Color, cb: C
 	_quad_c[1] = cb
 	_quad_c[2] = cc
 	_quad_c[3] = cd
-	draw_polygon(_quad, _quad_c)
+	# A primitive, not a polygon: four corners batch like a rect instead of being triangulated
+	# into a buffer and a draw call of their own. Into _ci, which is this node but while the
+	# scenery children draw.
+	_ci.draw_primitive(_quad, _quad_c, _quad_uv)
 
 
 # ---- soft shapes, lights and the white layer ----
@@ -3815,8 +4132,70 @@ void fragment() { COLOR = vec4(1.0, 1.0, 1.0, texture(TEXTURE, UV).a * tint.a); 
 
 
 ## Makes the two layers once this node is in the tree, and empties last frame's work.
+## The sky, the far layers, what lies beyond the level's art and the ambient motes, drawn into _ci.
+func _draw_backdrop(arena: Dictionary, size: Vector2) -> void:
+	var sky := Color(str(arena.get("sky", "#1a1626")))
+	var sky_top := Color(str(arena.get("skyTop", arena.get("sky", "#1a1626"))))
+	_ci.draw_rect(Rect2(Vector2.ZERO, size), sky_top)
+	_draw_layers(arena, false)
+	_draw_beyond_art(arena, sky, sky_top, size)
+	_draw_ambient(size)
+
+
+## The platforms and the posts under them, drawn into _ci at the present camera.
+func _draw_stage(arena: Dictionary) -> void:
+	_draw_platform_supports(arena)
+	for i in rules.stage.platforms.size():
+		var platform: FxRect = rules.stage.platforms[i]
+		if not arena.is_empty() and _draw_platform_art(arena, i, platform):
+			continue
+		var r := _screen_rect(platform)
+		_ci.draw_rect(r, PLATFORM_COLOR)
+		_ci.draw_line(r.position, r.position + Vector2(r.size.x, 0), PLATFORM_EDGE, 3.0)
+
+
+func _paint_backdrop() -> void:
+	if not _scenery_on:
+		return
+	var from := Time.get_ticks_usec()
+	_ci = _backdrop
+	_draw_backdrop(_scenery_arena, _scenery_size)
+	_ci = self
+	_add_time("sky and layers", Time.get_ticks_usec() - from)
+
+
+func _paint_stage() -> void:
+	if not _scenery_on:
+		return
+	var from := Time.get_ticks_usec()
+	var origin := _origin
+	var ppm := _ppm
+	_origin = _stage_origin
+	_ppm = _stage_ppm
+	_ci = _stage
+	_draw_stage(_scenery_arena)
+	_ci = self
+	_origin = origin
+	_ppm = ppm
+	_add_time("platforms", Time.get_ticks_usec() - from)
+
+
+func _add_time(part: String, usec: int) -> void:
+	profile[part] = int(profile.get(part, 0)) + usec
+	draw_usec_total += usec
+
+
 func _start_layers() -> void:
 	if _white == null and is_inside_tree():
+		# Behind this node, in this order: the backdrop, then the platforms.
+		_backdrop = Node2D.new()
+		_backdrop.show_behind_parent = true
+		add_child(_backdrop)
+		_backdrop.draw.connect(_paint_backdrop)
+		_stage = Node2D.new()
+		_stage.show_behind_parent = true
+		add_child(_stage)
+		_stage.draw.connect(_paint_stage)
 		_glow = Node2D.new()
 		var add := CanvasItemMaterial.new()
 		add.blend_mode = CanvasItemMaterial.BLEND_MODE_ADD
@@ -4014,15 +4393,15 @@ func _draw_ambient(size: Vector2) -> void:
 			continue
 		var at := Vector2(px * size.x, top + py * tall)
 		if _ambient == AMBIENT_LEAVES:
-			draw_set_transform(at, now * (1.0 + r3) + k, Vector2(1.0, 0.5))
-			draw_rect(Rect2(-dot * 0.5, -dot * 0.5, dot, dot), Color(_ambient_c.lerp(Color("c7562b"), r1 * 0.6), alpha))
-			draw_set_transform_matrix(Transform2D.IDENTITY)
+			_ci.draw_set_transform(at, now * (1.0 + r3) + k, Vector2(1.0, 0.5))
+			_ci.draw_rect(Rect2(-dot * 0.5, -dot * 0.5, dot, dot), Color(_ambient_c.lerp(Color("c7562b"), r1 * 0.6), alpha))
+			_ci.draw_set_transform_matrix(Transform2D.IDENTITY)
 			continue
 		# Soft dots (one small texture, so they batch); embers and fireflies with a hard bright core.
 		var glow := dot * (2.6 if _ambient == AMBIENT_FIREFLIES else 1.7)
-		draw_texture_rect(soft, Rect2(at.x - glow, at.y - glow, glow * 2.0, glow * 2.0), false, Color(_ambient_c, alpha))
+		_ci.draw_texture_rect(soft, Rect2(at.x - glow, at.y - glow, glow * 2.0, glow * 2.0), false, Color(_ambient_c, alpha))
 		if _ambient == AMBIENT_FIREFLIES or _ambient == AMBIENT_EMBERS:
-			draw_rect(Rect2(at.x - dot * 0.3, at.y - dot * 0.3, dot * 0.6, dot * 0.6), Color(1, 1, 1, alpha))
+			_ci.draw_rect(Rect2(at.x - dot * 0.3, at.y - dot * 0.3, dot * 0.6, dot * 0.6), Color(1, 1, 1, alpha))
 
 
 ## The arrow over your own fighter while _mark_you runs (the start of the match, and after each of
@@ -4072,34 +4451,30 @@ func _draw_beyond_art(arena: Dictionary, sky: Color, sky_top: Color, size: Vecto
 	if art_top > 0.0:
 		_draw_sky_above(sky_top, art_top, size)
 		var fade := SKY_FADE * _ppm
-		var points := PackedVector2Array()
-		var colours := PackedColorArray()
-		for k in SKY_FADE_STEPS + 1:
-			var t := float(k) / SKY_FADE_STEPS
-			var y := art_top + fade * t
-			var c := Color(sky_top, 1.0 - smoothstep(0.0, 1.0, t))
-			points.append_array([Vector2(0, y), Vector2(size.x, y)])
-			colours.append_array([c, c])
 		for k in SKY_FADE_STEPS:
-			var i := 2 * k
-			draw_polygon(PackedVector2Array([points[i], points[i + 1], points[i + 3], points[i + 2]]),
-				PackedColorArray([colours[i], colours[i + 1], colours[i + 3], colours[i + 2]]))
+			var t0 := float(k) / SKY_FADE_STEPS
+			var t1 := float(k + 1) / SKY_FADE_STEPS
+			var y0 := art_top + fade * t0
+			var y1 := art_top + fade * t1
+			var c0 := Color(sky_top, 1.0 - smoothstep(0.0, 1.0, t0))
+			var c1 := Color(sky_top, 1.0 - smoothstep(0.0, 1.0, t1))
+			_grad_quad(Vector2(0, y0), Vector2(size.x, y0), Vector2(size.x, y1), Vector2(0, y1), c0, c0, c1, c1)
 	var art_bottom := _level_point(0.0, LEVEL_HEIGHT).y
 	if art_bottom < size.y:
-		draw_polygon(PackedVector2Array([Vector2(0, art_bottom - 1.0), Vector2(size.x, art_bottom - 1.0), Vector2(size.x, size.y), Vector2(0, size.y)]),
-			PackedColorArray([ground, ground, ground.darkened(0.5), ground.darkened(0.5)]))
+		var dark := ground.darkened(0.5)
+		_grad_quad(Vector2(0, art_bottom - 1.0), Vector2(size.x, art_bottom - 1.0), Vector2(size.x, size.y), Vector2(0, size.y), ground, ground, dark, dark)
 	var clear := Color(OUT_DIM, 0.0)
 	var band := OUT_FADE * _ppm
-	for side: int in [-1, 1]:
+	for k in 2:
+		var side := k * 2 - 1
 		var edge := _origin.x + side * _half_w() * _ppm
 		if (side < 0 and edge <= 0.0) or (side > 0 and edge >= size.x):
 			continue # the side is off screen
 		var outer := edge + side * band
-		draw_polygon(PackedVector2Array([Vector2(edge, 0), Vector2(outer, 0), Vector2(outer, size.y), Vector2(edge, size.y)]),
-			PackedColorArray([clear, OUT_DIM, OUT_DIM, clear]))
+		_grad_quad(Vector2(edge, 0), Vector2(outer, 0), Vector2(outer, size.y), Vector2(edge, size.y), clear, OUT_DIM, OUT_DIM, clear)
 		var far := 0.0 if side < 0 else size.x
 		if (side < 0 and outer > 0.0) or (side > 0 and outer < size.x):
-			draw_rect(Rect2(minf(outer, far), 0.0, absf(far - outer), size.y), OUT_DIM)
+			_ci.draw_rect(Rect2(minf(outer, far), 0.0, absf(far - outer), size.y), OUT_DIM)
 
 
 ## The sky above the painting, from the screen's top down to y = art_top: skyTop at the painting's
@@ -4111,9 +4486,8 @@ func _draw_sky_above(sky_top: Color, art_top: float, size: Vector2) -> void:
 	var top_y := maxf(0.0, art_top - reach)
 	var top_colour := sky_top.lerp(deep, (art_top - top_y) / reach)
 	if top_y > 0.0:
-		draw_rect(Rect2(0.0, 0.0, size.x, top_y + 1.0), deep)
-	draw_polygon(PackedVector2Array([Vector2(0, top_y), Vector2(size.x, top_y), Vector2(size.x, art_top + 1.0), Vector2(0, art_top + 1.0)]),
-		PackedColorArray([top_colour, top_colour, sky_top, sky_top]))
+		_ci.draw_rect(Rect2(0.0, 0.0, size.x, top_y + 1.0), deep)
+	_grad_quad(Vector2(0, top_y), Vector2(size.x, top_y), Vector2(size.x, art_top + 1.0), Vector2(0, art_top + 1.0), top_colour, top_colour, sky_top, sky_top)
 
 
 ## The tone the sky deepens to above the painting: a little darker and more saturated than skyTop,
@@ -4499,32 +4873,22 @@ func _died_in_place(x: float, y: float) -> bool:
 	return x > Fx.to_float(zone.min_x) + 1.0 and x < Fx.to_float(zone.max_x) - 1.0 and y > Fx.to_float(zone.min_y) + 1.0 and y < Fx.to_float(zone.max_y) - 1.0
 
 
-## A hit's impact: a bright core, a ring, and sparks thrown the way the blow sends the fighter
-## (a few backwards), in the attacker's colour, gone in a fifth of a second.
-func _draw_impact(fx: Dictionary, at: Vector2, t: float) -> void:
-	var dir := float(fx["dir"])
+## Where a blow landed: a soft dark patch so it reads on a pale wall, a light for a heavy one, and the
+## burst of that kind of hit (ImpactFx).
+func _draw_impact(fx: Dictionary, at: Vector2, t: float, front: bool) -> void:
 	var c: Color = fx["color"]
-	var m := _ppm * float(fx["size"])
-	if t < 0.3:
-		# A soft dark disc first, so the white core and the sparks read on a pale wall.
-		_soft(at, m * 0.95, Color(0.04, 0.03, 0.07, 0.3 * (1.0 - t / 0.3)))
-		draw_circle(at, m * 0.42 * (1.0 - t), Color(1, 1, 1, 0.95 * (1.0 - t / 0.3)))
-		if bool(fx.get("heavy", false)):
-			_light(at, m * 1.5, Color(c.lerp(Color.WHITE, 0.5), 0.7 * (1.0 - t / 0.3)))
-	draw_circle(at, m * (0.25 + 1.1 * t), Color(c, 0.8 * (1.0 - t)), false, maxf(2.0, m * 0.08 * (1.0 - t)), true)
-	var seed := int(fx["seed"])
-	for k in 10:
-		var r1 := _rand01(seed, k)
-		var r2 := _rand01(seed + 13, k)
-		var back := k >= 8
-		var a := (r1 - 0.5) * 2.2 + (PI if dir < 0.0 else 0.0)
-		if back:
-			a += PI
-		var v := Vector2(cos(a), sin(a) * 0.8 - 0.15)
-		var reach := m * (0.3 + (0.7 if back else 1.5) * (0.6 + 0.4 * r2) * ease_out(t))
-		var length := m * (0.3 if back else 0.55) * (1.0 - t)
-		var w := maxf(1.5, m * 0.07 * (1.0 - t))
-		draw_line(at + v * reach, at + v * (reach + length), Color(c.lerp(Color.WHITE, 0.4), 1.0 - t), w, true)
+	var m := maxf(_ppm * float(fx["size"]), IMPACT_MIN_PX)
+	var floor_y := float(fx["floor"])
+	if t < 0.3 and not front:
+		_soft(at, m * 1.1, Color(0.04, 0.03, 0.07, 0.3 * (1.0 - t / 0.3)))
+		if bool(fx["heavy"]):
+			_light(at, m * 1.6, Color(c.lerp(Color.WHITE, 0.5), 0.7 * (1.0 - t / 0.3)))
+	ImpactFx.draw(self, front, str(fx["type"]), at, m, float(fx["dir"]), int(fx["age"]), int(fx["seed"]),
+		_origin.y - floor_y * _ppm if floor_y != -INF else INF, c, fx["splash"])
+
+
+const IMPACT_MIN_PX := 26.0 # a burst still reads in a big room's whole-level view
+const CRACK_REACH := 1.2    # metres over the floor within which a crushing blow cracks it
 
 
 ## The damage rising off a fighter, coloured and sized by how hard it was (four sizes; from 15 up
@@ -4683,7 +5047,7 @@ func _draw_platform_supports(arena: Dictionary) -> void:
 		var light := base.lightened(0.18)
 		var under := r.position.y + maxf(r.size.y, 0.3 * _ppm)
 		var sh := PLATFORM_SHADOW * _ppm
-		draw_polygon(PackedVector2Array([Vector2(r.position.x + 4.0, under), Vector2(r.end.x - 4.0, under), Vector2(r.end.x - 4.0 - sh * 0.5, under + sh), Vector2(r.position.x + 4.0 + sh * 0.5, under + sh)]),
+		_ci.draw_polygon(PackedVector2Array([Vector2(r.position.x + 4.0, under), Vector2(r.end.x - 4.0, under), Vector2(r.end.x - 4.0 - sh * 0.5, under + sh), Vector2(r.position.x + 4.0 + sh * 0.5, under + sh)]),
 			PackedColorArray([Color(0, 0, 0, 0.26), Color(0, 0, 0, 0.26), Color(0, 0, 0, 0.0), Color(0, 0, 0, 0.0)]))
 		var left := Fx.to_float(p.min_x)
 		var width := Fx.to_float(p.max_x - p.min_x)
@@ -4711,13 +5075,13 @@ func _draw_platform_supports(arena: Dictionary) -> void:
 				var inward := 1.0 if x < left + width / 2.0 else -1.0
 				var from := Vector2(sx, under + BRACE * _ppm * 0.9)
 				var to := Vector2(sx + inward * BRACE * _ppm, under - 1.0)
-				draw_line(from, to, rim, maxf(3.0, POST_W * _ppm * 0.62), true)
-				draw_line(from, to, body, maxf(2.0, POST_W * _ppm * 0.42), true)
+				_ci.draw_line(from, to, rim, maxf(3.0, POST_W * _ppm * 0.62), true)
+				_ci.draw_line(from, to, body, maxf(2.0, POST_W * _ppm * 0.42), true)
 			# A small shadow where the post meets what it stands on.
 			if not faded:
-				draw_set_transform(Vector2(sx, y1), 0.0, Vector2(1.0, 0.3))
-				draw_circle(Vector2.ZERO, hw * 2.2, Color(0, 0, 0, 0.22))
-				draw_set_transform_matrix(Transform2D.IDENTITY)
+				_ci.draw_set_transform(Vector2(sx, y1), 0.0, Vector2(1.0, 0.3))
+				_ci.draw_circle(Vector2.ZERO, hw * 2.2, Color(0, 0, 0, 0.22))
+				_ci.draw_set_transform_matrix(Transform2D.IDENTITY)
 
 
 ## One post down to rect's end: dark rim, body, a lit left edge; when `faded`, from fade_y down it
@@ -4726,16 +5090,16 @@ func _post(rect: Rect2, fade_y: float, faded: bool, body: Color, rim: Color, lig
 	if rect.size.y <= 1.0:
 		return
 	if not faded:
-		draw_rect(rect.grow_individual(1.5, 0.0, 1.5, 0.0), rim)
-		draw_rect(rect, body)
-		draw_rect(Rect2(rect.position, Vector2(rect.size.x * 0.28, rect.size.y)), light)
+		_ci.draw_rect(rect.grow_individual(1.5, 0.0, 1.5, 0.0), rim)
+		_ci.draw_rect(rect, body)
+		_ci.draw_rect(Rect2(rect.position, Vector2(rect.size.x * 0.28, rect.size.y)), light)
 		return
 	var solid := Rect2(rect.position, Vector2(rect.size.x, maxf(0.0, fade_y - rect.position.y)))
 	if solid.size.y > 1.0:
 		_post(solid, 0.0, false, body, rim, light)
 	var a := Vector2(rect.position.x - 1.5, fade_y)
 	var b := Vector2(rect.end.x + 1.5, rect.end.y)
-	draw_polygon(PackedVector2Array([a, Vector2(b.x, a.y), b, Vector2(a.x, b.y)]),
+	_ci.draw_polygon(PackedVector2Array([a, Vector2(b.x, a.y), b, Vector2(a.x, b.y)]),
 		PackedColorArray([body, body, Color(body, 0.0), Color(body, 0.0)]))
 
 

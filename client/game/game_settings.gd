@@ -42,15 +42,19 @@ static var touch_alpha := 1.0
 ## How many more times the touch controls prompt "Up + Heavy" off the stage: the prompt stops once
 ## the recovery has been used this many times.
 static var up_hints_left := 3
-## The host's last room choices, used when they host the next room (rooms v1, polish 4): the mode
-## chip (0 free-for-all, or 2 to 4 teams) and the match length in minutes.
+## The host's last room choices, used when they host the next room (rooms v1, polish 4): the teams
+## chip (0 free-for-all, or 2 to 4 teams), the match length in minutes, the mode (a timed match or a
+## battle royale) and a battle royale's lives.
 const ROOM_TEAM_CHOICES := [0, 2, 3, 4]
 const ROOM_MINUTES_MIN := 10
 const ROOM_MINUTES_MAX := 15
 static var room_teams := 0
 static var room_minutes := 10
+const ROOM_MODES := ["timed", "royale"]
+static var room_mode := "timed"
+static var room_lives := 3
 ## Battle royale (docs/design/battle-royale-v1.md): how many fighters an offline one has (you and
-## the CPUs) and the lives each gets, there and as the host's default in a room.
+## the CPUs) and the lives each gets.
 const ROYALE_FIGHTERS_MIN := 4
 const ROYALE_FIGHTERS_MAX := 15
 const ROYALE_LIVES_MIN := 1
@@ -92,6 +96,8 @@ static func load_settings() -> void:
 	touch_alpha = _one_of(float(cfg.get_value("touch", "alpha", 1.0)), TOUCH_ALPHAS)
 	room_teams = room_teams_choice(int(cfg.get_value("room", "teams", 0)))
 	room_minutes = room_minutes_choice(int(cfg.get_value("room", "minutes", ROOM_MINUTES_MIN)))
+	room_mode = room_mode_choice(str(cfg.get_value("room", "mode", "timed")))
+	room_lives = room_lives_choice(int(cfg.get_value("room", "lives", 3)))
 	royale_fighters = clampi(int(cfg.get_value("royale", "fighters", 8)), ROYALE_FIGHTERS_MIN, ROYALE_FIGHTERS_MAX)
 	royale_lives = clampi(int(cfg.get_value("royale", "lives", 3)), ROYALE_LIVES_MIN, ROYALE_LIVES_MAX)
 
@@ -106,7 +112,28 @@ static func room_minutes_choice(value: int) -> int:
 	return clampi(value, ROOM_MINUTES_MIN, ROOM_MINUTES_MAX)
 
 
-## Remembers the host's choice (the lobby's mode chips or minutes slider) and saves it if it changed.
+## A saved mode if it is one the lobby has, else the timed match.
+static func room_mode_choice(id: String) -> String:
+	return id if ROOM_MODES.has(id) else "timed"
+
+
+## A saved number of lives kept to the lobby slider's 1 to 5.
+static func room_lives_choice(value: int) -> int:
+	return clampi(value, ROYALE_LIVES_MIN, ROYALE_LIVES_MAX)
+
+
+## Remembers the host's mode and lives and saves them if they changed.
+static func remember_room_mode(mode: String, lives: int) -> void:
+	var m := room_mode_choice(mode)
+	var l := room_lives_choice(lives)
+	if m == room_mode and l == room_lives:
+		return
+	room_mode = m
+	room_lives = l
+	save()
+
+
+## Remembers the host's choice (the lobby's team chips or minutes slider) and saves it if it changed.
 static func remember_room(teams: int, minutes: int) -> void:
 	var t := room_teams_choice(teams)
 	var m := room_minutes_choice(minutes)
@@ -147,6 +174,8 @@ static func save() -> void:
 	cfg.set_value("touch", "alpha", touch_alpha)
 	cfg.set_value("room", "teams", room_teams)
 	cfg.set_value("room", "minutes", room_minutes)
+	cfg.set_value("room", "mode", room_mode)
+	cfg.set_value("room", "lives", room_lives)
 	cfg.set_value("royale", "fighters", royale_fighters)
 	cfg.set_value("royale", "lives", royale_lives)
 	cfg.save(PATH)

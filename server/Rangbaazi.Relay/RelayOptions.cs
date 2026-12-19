@@ -38,8 +38,9 @@ public sealed record RelayOptions
 
     /// <summary>
     /// For local end-to-end tests only: when above 0, every arena match lasts this many seconds
-    /// instead of the host's 10 to 15 minutes, so a test can watch one end. 0 (the default) in
-    /// production.
+    /// instead of the host's 10 to 15 minutes, so a test can watch one end; in a battle
+    /// royale the ring has closed to nothing after this many, and the match ends soon after. 0 (the
+    /// default) in production.
     /// </summary>
     public int ArenaMatchSeconds { get; init; }
 

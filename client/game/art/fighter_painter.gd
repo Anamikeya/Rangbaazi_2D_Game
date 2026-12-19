@@ -73,6 +73,9 @@ const RESULT_GRAVITY := 1.1    # art pixels a frame, each frame: one caught in t
 const HOP_FRAMES := 16         # the hop that opens each celebration
 const HOP_PX := 18.0
 const DODGE_STRETCH_FRAMES := 4
+const REACT_THEN_TUMBLE := 7   # frames a launched fighter keeps the pose of the hit before it tumbles
+## How much of attack_pose()'s gather and snap a weapon's swing gets (0.5 for the rest).
+const SWING_WEIGHT := {"weapon_smash": 1.5, "weapon_swing": 1.1, "weapon_slash": 1.0, "weapon_sweep": 0.9, "weapon_throw": 0.8, "weapon_thrust": 0.9}
 const GUTS_POP_FRAMES := 12
 const VICTORY_CLIPS := ["victory_a", "victory_b", "taunt"]
 
@@ -104,6 +107,15 @@ var fx_offset := Vector2.ZERO
 var fx_facing := 1
 var fx_alpha := 1.0
 var fx_flash := 0.0
+## What kind of hit landed last (HitReact.TYPES), which the arena sets before observe().
+var hit_type := HitReact.DEFAULT
+## The way that hit sends it (x right, y up; zero if not known), set with it.
+var hit_way := Vector2.ZERO
+## The stretch of a fighter flung by a hit: the way (screen, unit length) and how far along it
+## (0 for none). It is about the body's middle and doesn't turn with a tumble, so draw() adds it.
+var fx_way := Vector2.UP
+var fx_along := 0.0
+var fx_from := BODY_CENTRE # art pixels above the feet the stretch is measured from
 ## True while the fighter is launched and turning over (stars go round its head).
 var tumbling := false
 var _phase := 0
@@ -125,8 +137,13 @@ var _launched := false
 var _prev_facing := 0
 var _turn_at := -100
 var _dodge_clip := ""
-var _hit_from := -100
+var _hit_from := -100   # the frame of the hit being taken
+var _hit_free := -1      # the frame it was let go (-1 while it is still frozen)
 var _hit_power := 0.0
+var _hit_dir := Vector2.ZERO
+var _hit_kind := HitReact.DEFAULT
+var _prev_hits := -1
+var _prev_josh := 0
 var _prev_armor := 0
 var _armor_at := -100
 var _celebrating := -1
@@ -200,8 +217,9 @@ func observe(f: Fighter, frame: int) -> void:
 	_have_last = true
 	_last_frame = frame
 	var steps := clampi(gap, 1, SPRING_STEPS)
-	for n in steps:
-		_step_springs()
+	if PACK_EXTRAS: # the springs only turn the split pieces, which are not drawn without them
+		for n in steps:
+			_step_springs()
 	if steady:
 		_watch(f, frame, fall_speed, old_vy)
 		_step_life(f, frame, steps, fall_speed, moved)
@@ -214,6 +232,8 @@ func observe(f: Fighter, frame: int) -> void:
 	_prev_running = f.grounded and absf(_vx) > 0.03
 	_prev_facing = f.facing
 	_prev_armor = f.armor_frames
+	_prev_hits = f.hit_count
+	_prev_josh = f.josh
 
 
 ## A new match (or the first sight of this fighter): nothing is remembered. One seen standing at
@@ -230,6 +250,8 @@ func _forget(f: Fighter, frame: int) -> void:
 	_celebrating = -1
 	_turn_at = -100
 	_hit_from = -100
+	_hit_free = -1
+	_prev_hits = -1
 	_armor_at = -100
 
 
@@ -247,6 +269,8 @@ func _settle() -> void:
 	tumbling = false
 	_dodge_clip = ""
 	footfall = false
+	_hit_from = -100
+	_hit_free = -1
 
 
 ## Once a sim frame (or once for the few a draw skipped): the squash spring and its kicks on
@@ -314,10 +338,27 @@ func _step_life(f: Fighter, frame: int, steps: int, fall_speed: float, moved: fl
 	_launched = launched
 	if f.action != Fighter.Action.DODGE:
 		_dodge_clip = ""
-	# A blow that freezes it: how hard, for the squash (pose() counts from here).
-	if f.hit_stop > 0 and f.frozen_by_hit and (_prev_hit_stop == 0 or f.hit_stop > _prev_hit_stop):
+	# A blow: what kind and how hard, for the crush (pose() counts from here). One that doesn't
+	# freeze it (a bullet of a burst) only rattles it.
+	var held := f.hit_stop > 0 and f.frozen_by_hit
+	var another := _prev_hits >= 0 and f.hit_count != _prev_hits and f.josh > _prev_josh
+	if held and (_prev_hit_stop == 0 or f.hit_stop > _prev_hit_stop or another):
 		_hit_from = frame
-		_hit_power = hit_power(f.hit_stop)
+		_hit_free = -1
+		_hit_power = HitReact.power(f.hit_stop)
+		_hit_dir = hit_way
+		_hit_kind = hit_type
+	elif another and not held:
+		_hit_from = frame
+		_hit_free = frame
+		_hit_power = HitReact.CHIP_POWER
+		_hit_dir = hit_way
+		_hit_kind = "pop"
+	elif _hit_free < 0 and (not held or frame - _hit_from > HitReact.FREEZE_MOST):
+		_hit_free = frame
+	# Whatever it does next of its own accord ends the wobble.
+	if _hit_free >= 0 and (f.action == Fighter.Action.ATTACK or f.action == Fighter.Action.DODGE or not f.is_active()):
+		_hit_from = -100
 	if f.armor_frames > 0 and _prev_armor == 0:
 		_armor_at = frame
 
@@ -382,26 +423,6 @@ static func lean_for(vx: float) -> float:
 
 static func tumble_rate(speed: float) -> float:
 	return clampf(speed * 1.5, TUMBLE_MIN, TUMBLE_MAX)
-
-
-## How hard a blow squashes, from the frames it freezes for (4 for a tap, 10 and up for a heavy).
-static func hit_power(hit_stop: int) -> float:
-	return clampf(0.08 + (hit_stop - 4) / 6.0 * 0.22, 0.08, 0.3)
-
-
-## A blow's squash: crushed along the way it is sent for the first two frames, then sprung out
-## along it, dying away. `dir` is the way the blow sends them (any length), `since` frames ago.
-static func hit_squash(dir: Vector2, power: float, since: int) -> Vector2:
-	var h := 1.0
-	var v := 0.0
-	if dir != Vector2.ZERO:
-		var n := dir.normalized()
-		h = absf(n.x)
-		v = absf(n.y)
-	if since < 2:
-		return Vector2(1.0 + power * (0.8 * v - h), 1.0 + power * (0.8 * h - v))
-	var r := power * pow(0.8, since - 2)
-	return Vector2(1.0 + r * (0.6 * h - 0.5 * v), 1.0 + r * (0.6 * v - 0.5 * h))
 
 
 ## A turn's width through its frames, signed: -1 is the old way at full width, +1 the new; it
@@ -561,6 +582,14 @@ func pick(f: Fighter, frame: int, result: int = Result.NONE, rules: MatchRules =
 			return ["falling_loop", frame + _phase]
 	else:
 		_result_start = -1
+	# Struck: the pose of that kind of hit, held while it is frozen and then flung out of it. One
+	# turning over goes on to the tumble once it is clear of the blow.
+	if _reacting(frame):
+		if _hit_free < 0:
+			return [_react_clip(f), clampi(frame - _hit_from, 0, HitReact.HOLD_LAST)]
+		var since := frame - _hit_free
+		if f.action == Fighter.Action.HITSTUN and not (tumbling and since >= REACT_THEN_TUMBLE):
+			return [_react_clip(f), HitReact.HOLD_LAST + 1 + since]
 	match f.action:
 		Fighter.Action.ATTACK:
 			if f.move == MoveData.Id.GROUND_SLAM:
@@ -570,6 +599,10 @@ func pick(f: Fighter, frame: int, result: int = Result.NONE, rules: MatchRules =
 					return ["ground_slam_plunge", af - SLAM_HANG]
 				return ["ground_slam_impact", maxi(0, af - 49)]
 			var weapon_clip := THROW_CLIP if f.move == MoveData.Id.WEAPON_THROW else WeaponInfo.clip(Weapons.row_of_move(f.move))
+			var style := "throw" if f.move == MoveData.Id.WEAPON_THROW else HitReact.style(Weapons.row_of_move(f.move))
+			if style != "" and rules != null and not Simulation.guarding(f):
+				var m := rules.tuning.moves.get_move(f.move)
+				return ["weapon_" + style, HitReact.swing_frame(af, m.startup, m.active, m.recovery)]
 			if CLIP_STRIKE.has(weapon_clip) and rules != null:
 				return _weapon_pose(f, rules, weapon_clip)
 			return [MOVE_CLIPS.get(f.move, "jab"), af]
@@ -617,6 +650,16 @@ func pick(f: Fighter, frame: int, result: int = Result.NONE, rules: MatchRules =
 	return ["idle", frame + _phase]
 
 
+## True from a hit until its wobble has died away.
+func _reacting(frame: int) -> bool:
+	return _hit_from >= 0 and frame >= _hit_from and (_hit_free < 0 or frame - _hit_free < HitReact.TAIL)
+
+
+## The reaction's clip: turned round when the blow came from behind.
+func _react_clip(f: Fighter) -> String:
+	return HitReact.react_name(_hit_kind, _hit_dir.x * f.facing > 0.0)
+
+
 ## The winners' celebration `t` frames in: their victory clips and their taunt, one after the
 ## other and round again, each fighter starting on a different one.
 func _victory_pose(t: int) -> Array:
@@ -643,6 +686,8 @@ func pose(f: Fighter, frame: int, rules: MatchRules, clip_name: String, clip_fra
 	fx_facing = f.facing
 	fx_alpha = 1.0
 	fx_flash = 0.0
+	fx_along = 0.0
+	var hit := Vector2.ONE
 	if not f.grounded and f.action != Fighter.Action.HITSTUN and result == Result.NONE:
 		s *= air_stretch(_vy)
 	match f.action:
@@ -650,7 +695,9 @@ func pose(f: Fighter, frame: int, rules: MatchRules, clip_name: String, clip_fra
 			if f.move != MoveData.Id.GROUND_SLAM and rules != null and not Simulation.guarding(f):
 				var m := rules.tuning.moves.get_move(f.move)
 				if m != null:
-					var k := 0.5 if f.move == MoveData.Id.JAB or Weapons.row_of_move(f.move) != 0 else 1.0
+					var k := 0.5 if f.move == MoveData.Id.JAB else 1.0
+					if Weapons.row_of_move(f.move) != 0:
+						k = float(SWING_WEIGHT.get(clip_name, 0.5))
 					var a := attack_pose(f.action_frame, m.startup, m.active, m.recovery, k, f.hit_stop > 0 and not f.frozen_by_hit)
 					s *= Vector2(a[0], a[1])
 					lean += float(a[2]) * f.facing
@@ -662,11 +709,31 @@ func pose(f: Fighter, frame: int, rules: MatchRules, clip_name: String, clip_fra
 					s *= Vector2(1.0 - 0.15 * left, 1.0 + 0.12 * left)
 				else:
 					s *= Vector2(1.0 + 0.15 * left, 1.0 - 0.1 * left)
-	# Frozen by a blow: crushed along it, then sprung out, tipped the way it is sent.
-	if f.hit_stop > 0 and f.frozen_by_hit and _hit_power > 0.0:
-		var since := maxi(0, frame - _hit_from)
-		s *= hit_squash(hit_dir, _hit_power, since)
-		lean += signf(hit_dir.x) * _hit_power * 0.5
+	# Struck (HitReact): crushed and held while frozen, then sprung out along its flight and wobbling
+	# to rest. In the air that stretch follows the flight, not the turning body (fx_along).
+	if _reacting(frame):
+		if _hit_free < 0:
+			if hit_dir != Vector2.ZERO:
+				_hit_dir = hit_dir
+			hit = HitReact.held(_hit_kind, _hit_power, frame - _hit_from)
+			off.x += signf(_hit_dir.x) * HitReact.push(_hit_kind) * _hit_power
+			lean += signf(_hit_dir.x) * HitReact.tip(_hit_kind) * _hit_power
+		else:
+			var a := HitReact.wobble(_hit_kind, _hit_power, frame - _hit_free)
+			var way := Vector2(_vx, _vy)
+			if way.length() < 0.05:
+				way = _hit_dir
+			if HitReact.springs_up(_hit_kind) or way == Vector2.ZERO:
+				way = Vector2.UP
+			if f.grounded or (f.action != Fighter.Action.HITSTUN and not tumbling):
+				# On its feet: upright, so it doesn't sink into the floor.
+				var both := HitReact.along_across(a)
+				hit = Vector2(both.y, both.x) if absf(way.y) > absf(way.x) else both
+			else:
+				fx_way = Vector2(way.x, -way.y).normalized()
+				fx_along = a
+				# One springing up off the floor grows from its feet, or they would go through it.
+				fx_from = 0.0 if HitReact.springs_up(_hit_kind) else BODY_CENTRE
 	# A turn in a run or in the air.
 	var turned := frame - _turn_at
 	if turned >= 0 and turned < TURN_FRAMES and f.action == Fighter.Action.IDLE:
@@ -709,7 +776,11 @@ func pose(f: Fighter, frame: int, rules: MatchRules, clip_name: String, clip_fra
 				s.y *= 1.0 + 0.03 * sin((frame + _phase) * 0.06)
 	elif clip_name == "idle":
 		s.y *= 1.0 + 0.012 * sin((frame + _phase) * 0.09) # breath
-	fx_stretch = Vector2(clampf(s.x, 0.1, STRETCH_MOST), clampf(s.y, 0.5, STRETCH_MOST))
+	s = Vector2(clampf(s.x, 0.1, STRETCH_MOST), clampf(s.y, 0.5, STRETCH_MOST))
+	if hit != Vector2.ONE:
+		# A hit may pull the body further than anything else does.
+		s = Vector2(clampf(s.x * hit.x, 0.1, HitReact.MOST), clampf(s.y * hit.y, HitReact.LEAST, HitReact.MOST))
+	fx_stretch = s
 	fx_lean = lean
 	fx_offset = off
 
@@ -738,9 +809,9 @@ func draw(canvas: CanvasItem, feet: Vector2, px: float, facing: int, clip_name: 
 	head_valid = false
 	if _rig.is_empty():
 		return
-	var clip := ArtLibrary.clip(character_id, clip_name)
+	var clip := _clip(clip_name)
 	if clip.is_empty():
-		clip = ArtLibrary.clip(character_id, "idle")
+		clip = _clip("idle")
 		clip_name = "idle"
 	var d := maxi(1, int(clip.get("d", 1)))
 	var f := frame % d if bool(clip.get("loop", false)) else clampi(frame, 0, d - 1)
@@ -748,12 +819,40 @@ func draw(canvas: CanvasItem, feet: Vector2, px: float, facing: int, clip_name: 
 	if spin != 0.0 or lean != 0.0:
 		var middle := Vector2(0.0, -BODY_CENTRE * px * stretch.y)
 		base = Transform2D(lean, feet) * Transform2D(spin, middle) * Transform2D(0.0, Vector2(px * facing * stretch.x, px * stretch.y), 0.0, -middle)
+	if fx_along != 0.0:
+		base = stretch_along(fx_way, fx_along, feet + Vector2(0.0, -fx_from * px)) * base
+	# However flat the body is crushed, the hands and feet keep more of their own shape.
+	var limb := Vector2(1.0 / sqrt(maxf(0.1, stretch.x)), 1.0 / sqrt(maxf(0.1, stretch.y)))
+	var ease_limbs := stretch.y < 0.8 or stretch.x < 0.8
+	var plan := _plan(clip_name, clip, f)
+	if not ease_limbs and _springs.is_empty():
+		# The usual case: each part's transform was composed once with the plan.
+		for e: Array in plan:
+			if e[5]:
+				continue
+			var mm: Transform2D = base * (e[9] as Transform2D)
+			var mark: int = e[10]
+			if mark == 1:
+				hand_position = mm.origin
+				hand_valid = true
+			elif mark == 2:
+				head_position = mm.origin
+				head_valid = true
+			var t: Texture2D = e[6]
+			if t == null:
+				continue
+			canvas.draw_set_transform_matrix(mm)
+			canvas.draw_texture_rect(t, e[7], false, Color(tint.r, tint.g, tint.b, float(e[8]) * alpha))
+		canvas.draw_set_transform_matrix(Transform2D.IDENTITY)
+		return
 	var world: Dictionary = {}
-	for e: Array in _plan(clip_name, clip, f):
+	for e: Array in plan:
 		var part: String = e[0]
 		var pose: Array = e[1]
 		var sprung := _spring_angle(part) if not _springs.is_empty() else 0.0
 		var local: Transform2D = e[2] if sprung == 0.0 else Transform2D(pose[2] + sprung, Vector2(pose[3], pose[4]), 0.0, Vector2(pose[0], pose[1]))
+		if ease_limbs and LIMBS.has(part):
+			local = Transform2D(Vector2(local.x.x * limb.x, local.x.y * limb.y), Vector2(local.y.x * limb.x, local.y.y * limb.y), local.origin)
 		var parent: String = e[3]
 		var m: Transform2D = ((world[parent] if world.has(parent) else e[4]) * local) if parent != "" else local
 		world[part] = m
@@ -773,6 +872,18 @@ func draw(canvas: CanvasItem, feet: Vector2, px: float, facing: int, clip_name: 
 	canvas.draw_set_transform_matrix(Transform2D.IDENTITY)
 
 
+const LIMBS := ["frontHand", "backHand", "frontFoot", "backFoot"]
+
+
+## Stretches about `middle` by 1 + a along `way` (unit length) and gives up as much across it.
+static func stretch_along(way: Vector2, a: float, middle: Vector2) -> Transform2D:
+	var both := HitReact.along_across(a)
+	var d := both.x - both.y
+	var m := Transform2D(Vector2(both.y + d * way.x * way.x, d * way.x * way.y), Vector2(d * way.x * way.y, both.y + d * way.y * way.y), Vector2.ZERO)
+	m.origin = middle - m * middle
+	return m
+
+
 ## What draw() does for frame f of a clip, worked out once and kept (rooms v1, polish 6: fifteen
 ## fighters sampled their keyframes from dictionaries on every frame): per part in draw order,
 ## [part, pose, its local transform without a spring, parent, the parent's own transform for when
@@ -781,6 +892,23 @@ func draw(canvas: CanvasItem, feet: Vector2, px: float, facing: int, clip_name: 
 var _plans: Dictionary = {}
 var _planned := 0
 const PLAN_LIMIT := 6000
+
+
+# The clips this painter has asked ArtLibrary for, by name (only found ones are kept).
+var _clips: Dictionary = {}
+var _clips_of := ""
+
+
+func _clip(clip_name: String) -> Dictionary:
+	if _clips_of != character_id:
+		_clips.clear()
+		_clips_of = character_id
+	var c: Dictionary = _clips.get(clip_name, {})
+	if c.is_empty():
+		c = ArtLibrary.clip(character_id, clip_name)
+		if not c.is_empty():
+			_clips[clip_name] = c
+	return c
 
 
 func _plan(clip_name: String, clip: Dictionary, f: int) -> Array:
@@ -828,6 +956,16 @@ func _plan(clip_name: String, clip: Dictionary, f: int) -> Array:
 					pivot = geo.get("pivot", pivot)
 				rect = Rect2(-w * float(pivot["x"]), -h * float(pivot["y"]), w, h)
 		out.append([part, pose, local, parent, parent_own, skipped, tex, rect, clampf(pose[5], 0.0, 1.0)])
+	# Each part's transform composed with its parent's, as draw() would without springs or eased
+	# limbs, and whether it is the hand or the head (draw() reports where those are).
+	var world := {}
+	for e: Array in out:
+		var m: Transform2D = e[2]
+		if e[3] != "":
+			m = (world[e[3]] if world.has(e[3]) else e[4]) * m
+		world[e[0]] = m
+		e.append(m)
+		e.append(1 if e[0] == "frontHand" else (2 if e[0] == "head" else 0))
 	if complete:
 		if _planned >= PLAN_LIMIT:
 			_plans.clear()

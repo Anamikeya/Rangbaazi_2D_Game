@@ -10,6 +10,7 @@ const TEST_SCRIPTS := [
 	"res://tests/test_weapon_rules.gd",
 	"res://tests/test_teams.gd",
 	"res://tests/test_battle_royale.gd",
+	"res://tests/test_room_royale_ui.gd",
 	"res://tests/test_health.gd",
 	"res://tests/test_balance.gd",
 	"res://tests/test_state_coverage.gd",

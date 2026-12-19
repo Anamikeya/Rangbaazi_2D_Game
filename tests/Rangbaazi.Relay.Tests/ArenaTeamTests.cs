@@ -20,7 +20,7 @@ public sealed class ArenaTeamTests : IDisposable
     // ---- helpers: a room driven directly ----
 
     private ArenaPlayer Person(ArenaRoom room, string name) =>
-        room.AddPerson(name, "shahn", new ArenaConnection(new FakeWebSocket(), _server));
+        room.AddPerson(name, "shahn", ArenaLimits.ProtocolVersion, new ArenaConnection(new FakeWebSocket(), _server));
 
     private ArenaRoom Room(int people, int bots = 0, int teams = 0)
     {
@@ -211,11 +211,12 @@ public sealed class ArenaTeamTests : IDisposable
     public void Start_needs_two_teams_in_use()
     {
         ArenaRoom room = Room(1, teams: 2);
-        Assert.False(room.CanStart(out string reason));
+        Assert.False(room.CanStart(out string code, out string reason));
+        Assert.Equal("teams_needed", code);
         Assert.Equal("Put someone on a second team to start.", reason);
         room.SetBots(1);
-        Assert.True(room.CanStart(out _));
-        Assert.True(Room(1).CanStart(out _)); // a free-for-all is unchanged
+        Assert.True(room.CanStart(out _, out _));
+        Assert.True(Room(1).CanStart(out _, out _)); // a free-for-all is unchanged
     }
 
     [Fact]
@@ -406,7 +407,7 @@ public sealed class ArenaTeamTests : IDisposable
     private ArenaConnection Joined(string code, bool host)
     {
         var connection = new ArenaConnection(new FakeWebSocket(), _server);
-        Assert.Equal(ArenaJoinOutcome.Joined, _server.Join(code, host, 10, "P", "shahn", connection));
+        Assert.Equal(ArenaJoinOutcome.Joined, _server.Join(code, host, 10, "P", "shahn", ArenaLimits.ProtocolVersion, connection));
         return connection;
     }
 
@@ -445,7 +446,7 @@ public sealed class ArenaTeamTests : IDisposable
         Assert.Equal(1, _server.RoomCount);
         _server.CloseEmptyRooms(t0 + 60_000 + grace);
         Assert.Equal(0, _server.RoomCount);
-        Assert.Equal(ArenaJoinOutcome.NoRoom, _server.Join("GRACE", false, 10, "P", "shahn", new ArenaConnection(new FakeWebSocket(), _server)));
+        Assert.Equal(ArenaJoinOutcome.NoRoom, _server.Join("GRACE", false, 10, "P", "shahn", ArenaLimits.ProtocolVersion, new ArenaConnection(new FakeWebSocket(), _server)));
     }
 
     [Fact]
@@ -455,7 +456,7 @@ public sealed class ArenaTeamTests : IDisposable
         ArenaJoinOutcome Join(string code, bool host, out ArenaConnection connection)
         {
             connection = new ArenaConnection(new FakeWebSocket(), server);
-            return server.Join(code, host, 10, "P", "shahn", connection);
+            return server.Join(code, host, 10, "P", "shahn", ArenaLimits.ProtocolVersion, connection);
         }
 
         long t0 = Environment.TickCount64;
@@ -583,7 +584,7 @@ public sealed class ArenaTeamTests : IDisposable
     public async Task An_old_client_is_told_to_update_with_code_old_client()
     {
         await using RelayHost host = await RelayHost.StartAsync();
-        RelayClient client = await Connect(host, "OLDV2", true, "Old", ArenaLimits.ProtocolVersion - 1);
+        RelayClient client = await Connect(host, "OLDV2", true, "Old", ArenaLimits.MinProtocolVersion - 1);
         JsonElement error = await client.ReceiveJsonAsync("error");
         Assert.Equal("old_client", error.GetProperty("code").GetString());
         Assert.Contains("out of date", error.GetProperty("message").GetString());

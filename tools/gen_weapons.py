@@ -79,7 +79,7 @@ FLIGHT_DOCS = {
 SWEET_DISTANCE = {"tip", "pointblank"}
 
 # Presentation columns (client/game/weapon_info.gd), and columns only this file reads.
-INFO_COLUMNS = {"key", "name", "verb", "shout", "clip", "words", "length", "shot"}
+INFO_COLUMNS = {"key", "name", "verb", "shout", "clip", "words", "length", "shot", "impact"}
 META_COLUMNS = {"batch"}
 CLIPS = ["jab", "neutral_heavy", "side_heavy", "down_heavy"]
 # How a row's shot is drawn when its flight's usual drawing would be wrong (a bullet is a streak, an
@@ -88,6 +88,10 @@ CLIPS = ["jab", "neutral_heavy", "side_heavy", "down_heavy"]
 # (the launcher stays in the hand); "orb" a dark glowing ball (Dark Energy); "wave" a shockwave
 # along the ground (the Thunder Hammer's).
 SHOT_LOOKS = ["", "spin", "pebble", "bolt", "rocket", "orb", "wave"]
+# What a weapon's hit does to whoever it lands on, for drawing only: how they are squashed and sent
+# (client/game/art/hit_react.gd) and the burst drawn over it (client/game/impact_fx.gd). A weapon
+# that never hits has none. "uppercut" is the fists' up heavy; no weapon needs it yet.
+IMPACTS = ["", "crush", "slam", "uppercut", "pop", "slash", "pierce", "blast", "shock", "burn", "freeze", "splat", "snare"]
 FISTS = {"name": "", "verb": "Kick", "words": ["Mukka", "Knuckle", "Thappad", "Fist"]}
 
 # Move ids a row can't take: the fist moves (1 to 6) and the shared WeaponThrow (14).
@@ -330,6 +334,10 @@ def validate(rows):
             raise Refused(f"{where}: '{r['clip']}' is not a clip")
         if "shot" in r and r["shot"] not in SHOT_LOOKS:
             raise Refused(f"{where}: '{r['shot']}' is not a shot look")
+        if "impact" in r and r["impact"] not in IMPACTS:
+            raise Refused(f"{where}: '{r['impact']}' is not an impact")
+        if r.get("dmg", 0) > 0 and not r.get("impact"):
+            raise Refused(f"{where}: a row that does damage needs an impact")
         if "words" in r and (not isinstance(r["words"], list) or len(r["words"]) != 4):
             raise Refused(f"{where}: words is four nickname words")
     for r in rows:
@@ -570,6 +578,7 @@ def write_info(rows):
         ("SHOUTS", [""] + [shown(r, "shout", "") for r in rows]),
         ("CLIPS", [""] + [shown(r, "clip", "side_heavy") for r in rows]),
         ("SHOTS", [""] + [r.get("shot", "") for r in rows]),
+        ("IMPACTS", [""] + [shown(r, "impact", "") for r in rows]),
     ]
     o = []
     o.append("class_name WeaponInfo")
@@ -578,7 +587,7 @@ def write_info(rows):
     o.append("## What the game shows for each weapon id (0 is fists): the pack key of its sprite and sound, its")
     o.append("## HUD name, the touch button's verb, its sweet-spot shout, the fighter clip its attack borrows,")
     o.append("## how its shot is drawn when that isn't its flight's usual drawing (spin, pebble, bolt, rocket, orb,")
-    o.append("## wave),")
+    o.append("## wave), what its hit does to whoever it lands on (HitReact, ImpactFx),")
     o.append("## how long it is drawn in the hand, and four nickname words. The sims never read this.")
     o.append("")
     for name, values in cols:
@@ -601,7 +610,7 @@ def write_info(rows):
     o.append("")
     for fn, arr, ret, default in [("key", "KEYS", "String", '""'), ("name", "NAMES", "String", '""'), ("verb", "VERBS", "String", '""'),
                                   ("shout", "SHOUTS", "String", '""'), ("clip", "CLIPS", "String", '""'),
-                                  ("shot", "SHOTS", "String", '""'),
+                                  ("shot", "SHOTS", "String", '""'), ("impact", "IMPACTS", "String", '""'),
                                   ("length", "LENGTHS", "float", "0.0")]:
         o.append("")
         o.append(f"static func {fn}(id: int) -> {ret}:")

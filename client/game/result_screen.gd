@@ -5,7 +5,8 @@ extends Control
 ## their WON pose with a ring). main.gd shows it when the match is over and hides the touch controls.
 ##   Rooms, free-for-all: everyone ranked (Standings.fighters_ranked): place, face, name, KOs, falls;
 ##     the winner on top, your row lit; two columns past 8. A bar counts down to the lobby.
-##   Rooms, teams: "BLUE TEAM WINS!" (or the draw and why), the MVP and their nickname, then the teams
+##   Rooms, teams: "BLUE TEAM WINS!" (or the draw and why), the MVP and their nickname (in a battle
+##     royale, who was still in), then the teams
 ##     in rank order (Standings.teams_ranked), each with its members and their KOs.
 ##   Practice: "YOU WIN!" / "YOU LOSE", the two fighters, and Play again, Change fighter, Change arena
 ##     and Menu.
@@ -476,17 +477,27 @@ func _draw_title(font: Font, y: float, teams: bool) -> float:
 			y += 52.0
 			y = _draw_tiebreak(font, y, cx)
 			var mvp := "MVP  %s" % _name(w)
-			if nickname != "":
+			var standing := standing_line(state, rules, names)
+			if standing != "":
+				# A battle royale's winner is whoever is left, not the one with the most KOs.
+				mvp = standing
+			elif nickname != "":
 				mvp += "  %s" % nickname
-			_centred(font, mvp, cx, y, 34, GOLD)
+			# Up to four names: kept clear of the winner's portrait at the panel's left.
+			var fitted := fit_line(font, mvp, 34, _panel.size.x - 2.0 * PORTRAIT_SIDE)
+			_centred(font, fitted[0], cx, y, fitted[1], GOLD)
 		else:
 			var text := "DRAW"
-			if ranked.size() >= 2:
+			if Standings.is_royale(rules):
+				_centred(font, ROYALE_DRAW, cx, y + 52.0, 34, Color.WHITE)
+			elif ranked.size() >= 2:
 				text = "DRAW: %s and %s level on %d KOs and %d falls" % [TeamStyle.name_of(ranked[0]["team"]), TeamStyle.name_of(ranked[1]["team"]),
 					int(ranked[0]["kos"]), int(ranked[0]["falls"])]
 			_punch(cx, y - 24.0)
 			_centred(font, text, cx, y, 52 if text.length() > 4 else 68, Color.WHITE)
 			draw_set_transform_matrix(Transform2D.IDENTITY)
+			if Standings.is_royale(rules):
+				y += 52.0
 		return y + 40.0
 	var title := "DRAW"
 	var color := Color.WHITE
@@ -507,7 +518,11 @@ func _draw_title(font: Font, y: float, teams: bool) -> float:
 	y += 52.0
 	if not practice:
 		y = _draw_tiebreak(font, y, cx)
-	var draw_line_text := draw_line_for(state, names) if w < 0 and not practice and not Standings.is_royale(rules) else ""
+	var draw_line_text := ""
+	if w < 0 and Standings.is_royale(rules):
+		draw_line_text = ROYALE_DRAW
+	elif w < 0 and not practice:
+		draw_line_text = draw_line_for(state, names)
 	if draw_line_text != "":
 		var fit := font.get_string_size(draw_line_text, HORIZONTAL_ALIGNMENT_LEFT, -1, 34).x
 		var line_size := 34 if fit <= _panel.size.x - 60.0 else maxi(24, int(34 * (_panel.size.x - 60.0) / fit))
@@ -533,6 +548,44 @@ func _draw_tiebreak(font: Font, y: float, cx: float) -> float:
 		return y
 	_centred(font, line, cx, y - 6.0, 30, Color(1, 1, 1, 0.8))
 	return y + TIEBREAK_H
+
+
+const PORTRAIT_SIDE := 184.0 # what the corner portrait (stage_rects) takes of the title's width, each side
+
+
+## A line and its font size, to go in `room` px: smaller down to LINE_MIN, then cut with an ellipsis.
+## Static, for tests.
+const LINE_MIN := 24
+static func fit_line(font: Font, text: String, font_size: int, room: float) -> Array:
+	var width := font.get_string_size(text, HORIZONTAL_ALIGNMENT_LEFT, -1, font_size).x
+	if width <= room:
+		return [text, font_size]
+	var small := maxi(LINE_MIN, int(font_size * room / width))
+	var cut := text
+	while cut.length() > 1 and font.get_string_size(cut, HORIZONTAL_ALIGNMENT_LEFT, -1, small).x > room:
+		cut = cut.trim_suffix("…").left(-1).strip_edges() + "…"
+	return [cut, small]
+
+
+## A battle royale nobody won: the last ones in were knocked out on the same frame.
+const ROYALE_DRAW := "The last ones in went out together"
+
+
+## Under a winning team's title in a battle royale, who of them was still in: "Last one standing:
+## Raju", or "Still standing: Raju and Meena". "" in any other match.
+static func standing_line(match_state: GameState, match_rules: MatchRules, fighter_names: PackedStringArray) -> String:
+	if match_state.winner_index < 0 or not Standings.is_royale(match_rules):
+		return ""
+	var left := PackedStringArray()
+	for i in match_state.fighters.size():
+		if match_state.fighters[i].action != Fighter.Action.ELIMINATED:
+			left.append(fighter_names[i] if i < fighter_names.size() else "P%d" % (i + 1))
+	if left.is_empty():
+		return ""
+	var who := left[0]
+	for k in range(1, left.size()):
+		who += (" and " if k == left.size() - 1 else ", ") + left[k]
+	return ("Last one standing: " if left.size() == 1 else "Still standing: ") + who
 
 
 ## "on fewer falls (11 v 12)" when the winner (a team, or in a free-for-all a fighter) is level on KOs
@@ -662,7 +715,10 @@ func _draw_teams(font: Font, top: float) -> void:
 		member_h = maxf(28.0, ((bottom - top) / per_col - 14.0 - TEAM_HEAD - 14.0) / maxf(1.0, most))
 		card_h = TEAM_HEAD + most * member_h + 14.0
 	var leader := 0
-	if ranked.size() > 0 and (ranked.size() == 1 or ranked[0]["kos"] != ranked[1]["kos"] or ranked[0]["falls"] != ranked[1]["falls"]):
+	if Standings.is_royale(rules):
+		# The team still in, however the KOs stand.
+		leader = rules.team_of(state.winner_index) if state.winner_index >= 0 else 0
+	elif ranked.size() > 0 and (ranked.size() == 1 or ranked[0]["kos"] != ranked[1]["kos"] or ranked[0]["falls"] != ranked[1]["falls"]):
 		leader = int(ranked[0]["team"])
 	for k in ranked.size():
 		var t: Dictionary = ranked[k]
@@ -692,9 +748,13 @@ func _draw_teams(font: Font, top: float) -> void:
 			var base := r.position.y + r.size.y * 0.5 + fs * 0.36
 			var head := r.size.y - 4.0
 			_draw_head(i, Rect2(r.position.x + 8.0, r.get_center().y - head / 2.0, head * 1.2, head))
-			var who := _name(i) + ("  (you)" if i == you else "") + ("  MVP" if i == state.winner_index else "")
+			# A battle royale's winner is only the first of those still in, so there it is they who are
+			# gold, and nobody is called the MVP.
+			var royale := Standings.is_royale(rules)
+			var lit := state.fighters[i].action != Fighter.Action.ELIMINATED if royale else i == state.winner_index
+			var who := _name(i) + ("  (you)" if i == you else "") + ("  MVP" if lit and not royale else "")
 			draw_string(font, Vector2(r.position.x + 16.0 + head * 1.2, base), who, HORIZONTAL_ALIGNMENT_LEFT, r.size.x - 200.0, fs,
-				GOLD if i == state.winner_index else Color.WHITE)
+				GOLD if lit else Color.WHITE)
 			_right(font, "%d KO%s" % [state.fighters[i].kos, "" if state.fighters[i].kos == 1 else "s"], r.end.x - 10.0, base, fs, Color.WHITE)
 			my += member_h
 		draw_set_transform(Vector2.ZERO)

@@ -156,12 +156,14 @@ static func shared_clips() -> Dictionary:
 	return _shared
 
 
-## A fighter's move: their own if they have one, otherwise the shared one, otherwise {}.
+## A fighter's move: their own if they have one, otherwise the shared one, otherwise one of the hit
+## reactions and weapon swings the game makes itself (HitReact), otherwise {}.
 static func clip(character_id: String, clip_name: String) -> Dictionary:
 	var own: Dictionary = character(character_id).get("clips", {})
 	if own.has(clip_name):
 		return own[clip_name]
-	return shared_clips().get(clip_name, {})
+	var shared := shared_clips()
+	return shared[clip_name] if shared.has(clip_name) else HitReact.clip(clip_name)
 
 
 ## An arena's {title, layers, pieces, platforms}, or {}.

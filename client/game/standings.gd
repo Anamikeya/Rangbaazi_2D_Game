@@ -55,6 +55,35 @@ static func teams_ranked(state: GameState, rules: MatchRules) -> Array:
 	return out
 
 
+## The team ahead now (the HUD edges its plate), or 0 while the best two are level or with no teams:
+## on KOs, then fewer falls; in a battle royale on the lives its fighters still have between them,
+## then KOs. (teams_ranked goes by the best single fighter there: right for placings, not for this.)
+static func leading_team(state: GameState, rules: MatchRules) -> int:
+	if not rules.has_teams():
+		return 0
+	var royale := is_royale(rules)
+	var best := 0
+	var best_score := Vector2i.ZERO
+	var level := false
+	for entry: Dictionary in teams_ranked(state, rules):
+		var score := Vector2i(entry["kos"], -int(entry["falls"]))
+		if royale:
+			var lives := 0
+			for i: int in entry["members"]:
+				if state.fighters[i].action != Fighter.Action.ELIMINATED:
+					lives += state.fighters[i].stocks
+			if lives == 0:
+				continue # out of it
+			score = Vector2i(lives, entry["kos"])
+		if best == 0 or score > best_score:
+			best = entry["team"]
+			best_score = score
+			level = false
+		elif score == best_score:
+			level = true
+	return 0 if level else best
+
+
 static func _best_place(order: Array, members: Array) -> int:
 	var best := order.size()
 	for i: int in members:
@@ -76,8 +105,10 @@ static func is_royale(rules: MatchRules) -> bool:
 
 
 ## Notes who has just been knocked out. A new match (the frame went back, or nobody is out) starts
-## the list afresh; null forgets it.
-static func watch(state: GameState) -> void:
+## the list afresh; null forgets it. `order` is a room's own list from the server
+## (RoomSession.out_order), which wins over what was worked out here, so that every screen shows the
+## same placings; it may name someone still in on this screen, who waits until they are seen to go.
+static func watch(state: GameState, order := PackedInt32Array()) -> void:
 	if state == null:
 		out_order = PackedInt32Array()
 		_watched_frame = -1
@@ -86,8 +117,11 @@ static func watch(state: GameState) -> void:
 		out_order = PackedInt32Array()
 	_watched_frame = state.frame
 	var kept := PackedInt32Array()
+	for i in order:
+		if i >= 0 and i < state.fighters.size() and state.fighters[i].action == Fighter.Action.ELIMINATED and not kept.has(i):
+			kept.append(i)
 	for i in out_order:
-		if i < state.fighters.size() and state.fighters[i].action == Fighter.Action.ELIMINATED:
+		if not kept.has(i) and i < state.fighters.size() and state.fighters[i].action == Fighter.Action.ELIMINATED:
 			kept.append(i)
 	for i in state.fighters.size():
 		if state.fighters[i].action == Fighter.Action.ELIMINATED and not kept.has(i):
@@ -102,6 +136,18 @@ static func still_in(state: GameState) -> int:
 		if f.action != Fighter.Action.ELIMINATED:
 			n += 1
 	return n
+
+
+## How many sides are still in: a team counts once however many of it are left, and a fighter with
+## no team is a side of their own.
+static func sides_in(state: GameState, rules: MatchRules) -> int:
+	var firsts: Array[int] = []
+	for i in state.fighters.size():
+		if state.fighters[i].action == Fighter.Action.ELIMINATED:
+			continue
+		if not firsts.any(func(j: int) -> bool: return rules != null and Simulation.allies(rules, j, i)):
+			firsts.append(i)
+	return firsts.size()
 
 
 ## A battle royale's placings, best first: those still in (the winner first, then the most lives,

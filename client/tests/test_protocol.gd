@@ -51,7 +51,7 @@ func test_relay_url() -> void:
 
 
 func test_a_state_frame_of_protocol_5_is_read() -> void:
-	check_eq(RoomSession.PROTOCOL_VERSION, 7, "the arena protocol version")
+	check_eq(RoomSession.PROTOCOL_VERSION, 8, "the arena protocol version")
 	check_eq([RoomSession.FIGHTER_BYTES, RoomSession.PROP_BYTES], [34, 17], "a fighter's and a prop's bytes")
 	var frame := SHARED_FRAME.hex_decode()
 	check_eq(frame.size(), RoomSession.HEADER_BYTES + 2 * RoomSession.FIGHTER_BYTES + 1 + 5 * RoomSession.PROP_BYTES, "the frame's size")
@@ -209,6 +209,115 @@ func test_the_start_size_picks_the_level() -> void:
 		"teams": 0, "size": "huge", "fighters": fighters}))
 	check_eq(future.phase, RoomSession.Phase.ENDED, "an unknown size ends the session")
 	check_eq(future.end_message, "This game is too old for the room: update it.", "and says to update")
+
+
+# ---- battle royale in rooms (battle-royale-v1.md, section 2) ----
+
+## The TEXT a server sends for a room of `n` in battle royale, with `more` on top.
+func _royale_text(type: String, n: int, more := {}) -> String:
+	var members := []
+	for i in n:
+		members.append({"id": i, "name": "P%d" % i, "cpu": i > 0, "character": "shahn", "team": 0, "left": false})
+	var msg := {"type": type, "mode": "royale", "lives": 2, "minutes": 10, "stage": "rooftops", "teams": 0, "you": 0}
+	if type == "lobby":
+		msg.merge({"protocol": RoomSession.PROTOCOL_VERSION, "room": "TEST", "phase": "lobby", "host": 0, "max": 15, "players": members})
+	else:
+		msg.merge({"time_limit_frames": 0, "size": "big", "fighters": members, "out": []})
+	msg.merge(more, true)
+	return JSON.stringify(msg)
+
+
+func test_a_room_is_timed_until_the_server_says_royale() -> void:
+	var s := _offline_session()
+	check_eq([s.mode, s.lives, s.is_royale()], ["timed", 3, false], "a new room")
+	s._on_text(_royale_text("lobby", 2))
+	check_eq([s.mode, s.lives, s.is_royale()], ["royale", 2, true], "the host picked battle royale")
+	s._on_text(_royale_text("lobby", 2, {"mode": "timed", "lives": 9}))
+	check_eq([s.mode, s.lives, s.is_royale()], ["timed", 5, false], "and back; lives kept to the slider's range")
+	for code in ["update_needed", "players_needed"]:
+		s._on_text(JSON.stringify({"type": "error", "code": code, "message": code}))
+		check_eq([s.phase, s.current_notice()], [RoomSession.Phase.LOBBY, code], "%s is a notice" % code)
+
+
+func test_a_royale_start_builds_the_royale_rules() -> void:
+	var s := _offline_session()
+	s._on_text(_royale_text("start", 4))
+	check_eq(s.phase, RoomSession.Phase.PLAYING, "playing")
+	check(Standings.is_royale(s.rules), "a stock match with a ring")
+	check_eq(s.rules.fingerprint(), MatchRules.battle_royale(StageDefinition.by_id("rooftops", StageDefinition.SIZE_BIG), 2).fingerprint(),
+		"the same rules as the sim's own factory, on the big level")
+	check_eq(s.state.fighters.map(func(f: Fighter) -> int: return f.stocks), [2, 2, 2, 2], "everyone starts with the room's lives")
+	check_eq(s.frames_left, 0, "no clock")
+
+	# A server that shortens the matches (ARENA_MATCH_SECONDS) says how its ring runs.
+	s._on_text(_royale_text("start", 4, {"ring_hold_frames": 490, "ring_close_frames": 1472, "ring_end_hold_frames": 218, "ring_end_close_frames": 220}))
+	check_eq(Simulation.ring_half(s.rules, 490), s.rules.stage.blast_zone.max_x, "open until its hold ends")
+	check_eq(Simulation.ring_half(s.rules, 490 + 1472), 6 * Fx.ONE, "then at its smallest")
+	check_eq(Simulation.ring_half(s.rules, 2400), 0, "and gone at the 40 seconds")
+
+	# Teams, as in a timed room; and a timed start after a royale is a timed match again.
+	var teamed := _offline_session()
+	teamed._on_text(_royale_text("start", 2, {"teams": 2, "fighters": [{"id": 0, "team": 1}, {"id": 1, "team": 2}]}))
+	check_eq([teamed.rules.team_of(0), teamed.rules.team_of(1)], [1, 2], "the teams are in the rules")
+	s._on_text(_royale_text("start", 4, {"mode": "timed", "time_limit_frames": 36000, "size": "normal"}))
+	check(not Standings.is_royale(s.rules), "timed again")
+	check_eq([s.rules.time_limit_frames, s.frames_left, s.state.fighters[0].stocks], [36000, 36000, 0], "with its clock and no lives")
+
+	var future := _offline_session()
+	future._on_text(_royale_text("start", 2, {"mode": "capture"}))
+	check_eq([future.phase, future.end_code], [RoomSession.Phase.ENDED, "old_client"], "a mode this game doesn't know: update it")
+
+
+func test_lives_follow_the_falls_in_every_state_frame() -> void:
+	var s := _offline_session()
+	s._on_text(_royale_text("start", 2))
+	var frame := SHARED_FRAME.hex_decode()
+	for falls: int in [1, 0, 2, 7]: # the first frame a late joiner gets may already have falls in it
+		frame.encode_u16(RoomSession.HEADER_BYTES + 18, falls)
+		s._apply(frame)
+		check_eq(s.state.fighters[0].falls, falls, "falls")
+		check_eq(s.state.fighters[0].stocks, maxi(0, 2 - falls), "%d falls of 2 lives" % falls)
+
+
+## The server sends nothing after the frame that ends a match, so a buffer that has run dry must not
+## wait for more than that.
+func test_the_last_frames_of_a_match_are_shown_after_a_stall() -> void:
+	var s := _offline_session()
+	s._on_text(_royale_text("start", 2))
+	var frame := SHARED_FRAME.hex_decode()
+	frame[9] = frame[9] & 0xFE
+	for n in 2:
+		frame.encode_u32(1, 100 + n)
+		s._buffer.append(frame.duplicate())
+	s._play_buffer()
+	check_eq(s.state.frame, 0, "mid-match it waits for three")
+	frame.encode_u32(1, 102)
+	frame[9] = frame[9] | 1
+	s._buffer = [s._buffer[1], frame]
+	for n in 2:
+		s._play_buffer()
+	check_eq([s.state.frame, s.state.match_over], [102, true], "two frames left, the second ending the match: both shown")
+	for n in 5:
+		s._play_buffer()
+	check_eq(s.state.frame, 102, "then it stays on the last")
+
+
+func test_the_out_order_comes_from_the_server_and_ends_with_the_match() -> void:
+	var s := _offline_session()
+	s._on_text(_royale_text("lobby", 5))
+	s._on_text(JSON.stringify({"type": "out", "order": [1]}))
+	check_eq(s.out_order.size(), 0, "nothing in the lobby")
+	s._on_text(_royale_text("start", 5, {"out": [4, 0]}))
+	check_eq(Array(s.out_order), [4, 0], "someone joining mid-match gets the order so far")
+	s._on_text(JSON.stringify({"type": "out", "order": [4, 0, 2]}))
+	check_eq(Array(s.out_order), [4, 0, 2], "the whole list each time")
+	s._on_text(JSON.stringify({"type": "out", "order": [4, 0, 2, 2, 99, -1, "x"]}))
+	check_eq(Array(s.out_order), [4, 0, 2], "only this match's fighters, once each")
+	s._on_text(_royale_text("start", 5))
+	check_eq(s.out_order.size(), 0, "a new match starts with nobody out")
+	s._on_text(JSON.stringify({"type": "out", "order": [3]}))
+	s._on_text(_royale_text("lobby", 5))
+	check_eq(s.out_order.size(), 0, "and the lobby forgets it")
 
 
 func test_team_full_and_teams_needed_are_notices_that_keep_the_session() -> void:

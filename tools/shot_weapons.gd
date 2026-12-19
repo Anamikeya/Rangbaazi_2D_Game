@@ -177,6 +177,14 @@ func _step() -> void:
 		_save("over")
 		var ms := (Time.get_ticks_usec() - _started_usec) / 1000.0 / maxf(1.0, _frame)
 		print("frames %d, %.1f ms a frame on average (saving pictures included)" % [_frame, ms])
+		var parts := []
+		var all := 0
+		for k: String in _view.profile:
+			all += int(_view.profile[k])
+			parts.append("%s %.2f" % [k, int(_view.profile[k]) / 1000.0 / maxf(1.0, _view.match_draws)])
+		print("arena drawing %.2f ms a frame: %s" % [all / 1000.0 / maxf(1.0, _view.match_draws), ", ".join(parts)])
+		print("draw calls %d, primitives %d, canvas items %d" % [Performance.get_monitor(Performance.RENDER_TOTAL_DRAW_CALLS_IN_FRAME),
+			Performance.get_monitor(Performance.RENDER_TOTAL_PRIMITIVES_IN_FRAME), Performance.get_monitor(Performance.RENDER_TOTAL_OBJECTS_IN_FRAME)])
 		quit(0)
 
 

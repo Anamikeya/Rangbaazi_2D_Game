@@ -354,7 +354,7 @@ public sealed class ArenaTests
     [Fact]
     public void State_frames_have_the_protocol_5_layout()
     {
-        Assert.Equal(7, ArenaLimits.ProtocolVersion);
+        Assert.Equal(8, ArenaLimits.ProtocolVersion); // 8 added battle royale's messages and left STATE as it was
         Assert.Equal((34, 17), (ArenaBinary.FighterBytes, ArenaBinary.PropBytes));
         MatchRules rules = MatchRules.Room(Stages.Rooftops, 10);
         byte[] bytes = ArenaBinary.EncodeState(SharedState(rules), rules);

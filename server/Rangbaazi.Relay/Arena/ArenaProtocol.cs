@@ -25,8 +25,24 @@ internal static class ArenaLimits
     /// would draw the match wrong. 7: balance v1 (docs/design/balance-v1.md): the same messages, but
     /// the server's sim has new knockback, big-level spawns and Guts timing (sim version 11), which
     /// an older client's own sim (lobby backdrop, practice) and big-level spawn points don't match.
+    /// 8: battle royale (battle royale v1, section 2): <c>mode</c> and <c>lives</c> in lobby and
+    /// start, the <c>out</c> message; STATE and the sim are the same.
     /// </summary>
-    public const int ProtocolVersion = 7;
+    public const int ProtocolVersion = 8;
+
+    /// <summary>The oldest game let in: 7 plays timed rooms, which 8 did not change. Anything older is told to update.</summary>
+    public const int MinProtocolVersion = 7;
+
+    /// <summary>The oldest game that can draw a battle royale (the ring, the lives): older ones are kept out of those rooms.</summary>
+    public const int RoyaleProtocolVersion = 8;
+
+    /// <summary>Lives each in a battle royale: the host's slider.</summary>
+    public const int MinLives = 1;
+    public const int MaxLives = 5;
+    public const int DefaultLives = 3;
+
+    /// <summary>A battle royale needs someone to beat: with one fighter the sim's match never ends.</summary>
+    public const int MinRoyaleFighters = 2;
 
     /// <summary>Teams in a room (rooms v1, section 1.1): 2 to 4 of them, at most 4 members each.</summary>
     public const int MaxTeams = 4;
@@ -109,9 +125,32 @@ internal static class PlayerName
     }
 }
 
+/// <summary>What a room plays: the timed match, or a battle royale (battle royale v1).</summary>
+internal enum ArenaMode
+{
+    Timed,
+    Royale,
+}
+
+/// <summary>The modes' names in messages.</summary>
+internal static class ArenaModes
+{
+    public const string Timed = "timed";
+    public const string Royale = "royale";
+
+    public static bool TryParse(string? id, out ArenaMode mode)
+    {
+        mode = id == Royale ? ArenaMode.Royale : ArenaMode.Timed;
+        return id is Timed or Royale;
+    }
+}
+
 /// <summary>TEXT frames the arena sends: small JSON objects encoded as UTF-8.</summary>
 internal static class ArenaMessages
 {
+    /// <summary>The text of an <c>old_client</c> refusal, from the door or from a battle royale room.</summary>
+    public const string OldClientText = "This copy of the game is out of date: refresh the page or install the new app.";
+
     public static byte[] Lobby(ArenaRoom room, ArenaPlayer you) => Write(w =>
     {
         w.WriteString("type", "lobby");
@@ -119,6 +158,7 @@ internal static class ArenaMessages
         w.WriteNumber("protocol", ArenaLimits.ProtocolVersion);
         w.WriteString("room", room.Code);
         w.WriteString("phase", room.Phase.ToString().ToLowerInvariant());
+        WriteMode(w, room);
         w.WriteNumber("minutes", room.Minutes);
         w.WriteString("stage", room.StageId);
         w.WriteNumber("you", you.Id);
@@ -143,9 +183,18 @@ internal static class ArenaMessages
     public static byte[] Start(ArenaRoom room, ArenaPlayer you) => Write(w =>
     {
         w.WriteString("type", "start");
+        WriteMode(w, room);
         w.WriteString("stage", room.StageId);
         w.WriteNumber("minutes", room.Minutes);
         w.WriteNumber("time_limit_frames", room.Rules!.TimeLimitFrames);
+        if (room.Mode == ArenaMode.Royale)
+        {
+            // The client draws the ring from its own rules; a short test match (ArenaRoom.Shortened) has another.
+            w.WriteNumber("ring_hold_frames", room.Rules!.RingHoldFrames);
+            w.WriteNumber("ring_close_frames", room.Rules!.RingCloseFrames);
+            w.WriteNumber("ring_end_hold_frames", room.Rules!.RingEndHoldFrames);
+            w.WriteNumber("ring_end_close_frames", room.Rules!.RingEndCloseFrames);
+        }
         w.WriteNumber("you", you.Fighter);
         w.WriteNumber("teams", room.TeamCount);
         w.WriteString("size", room.Rules!.Stage.Size == StageSize.Big ? "big" : "normal");
@@ -162,7 +211,28 @@ internal static class ArenaMessages
             w.WriteEndObject();
         }
         w.WriteEndArray();
+        WriteOrder(w, "out", room.Out); // for someone who joins mid-match to watch
     });
+
+    /// <summary>Who is knocked out for good in a battle royale, the first out first: always the whole list.</summary>
+    public static byte[] Out(ArenaRoom room) => Write(w =>
+    {
+        w.WriteString("type", "out");
+        WriteOrder(w, "order", room.Out);
+    });
+
+    private static void WriteMode(Utf8JsonWriter w, ArenaRoom room)
+    {
+        w.WriteString("mode", room.Mode == ArenaMode.Royale ? ArenaModes.Royale : ArenaModes.Timed);
+        w.WriteNumber("lives", room.Lives);
+    }
+
+    private static void WriteOrder(Utf8JsonWriter w, string name, List<int> order)
+    {
+        w.WriteStartArray(name);
+        foreach (int fighter in order) w.WriteNumberValue(fighter);
+        w.WriteEndArray();
+    }
 
     public static byte[] Chat(ArenaPlayer from, int phrase) => Write(w =>
     {

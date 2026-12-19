@@ -1,19 +1,24 @@
 class_name RoomScreen
 extends Control
 ## The room lobby (RoomSession). Left: a fixed top bar (Leave room, the room's code in large type and
-## a Copy link button), one chip row for the mode (free-for-all, or 2 to 4 teams), and a scrolling
+## a Copy link button), a chip row for the match (timed, or a battle royale), one for the sides
+## (free-for-all, or 2 to 4 teams), and a scrolling
 ## list of who's in: the team cards (TeamBoard) or, in a free-for-all, a grid of player chips.
 ## Middle: your fighter (tap to change, in the character circle), ringed in your team's colour.
 ## Right: the arena card with "Change arena" under it (the host's, in the arena slider), the status
-## line, then the host's sliders for the match length (10 to 15 minutes) and the CPUs, each with its
-## ends labelled, and Start. Guests see the host's choices as read-only chips ("10 min", "12 CPUs",
-## "3 teams") and a waiting line. Leaving asks first ("Leave the room?  Stay / Leave"), from the
+## line, then the host's sliders for the match length (10 to 15 minutes; in a battle royale the lives,
+## 1 to 5, in its place) and the CPUs, each with its ends labelled, and Start. Guests see the host's
+## choices as read-only chips ("Timed match", "10 min", "12 CPUs", "3 teams") and a waiting line. Leaving asks first ("Leave the room?  Stay / Leave"), from the
 ## Leave room button and from Android's back alike. Built from code; main.gd feeds it the session
-## each tick (docs/design/rooms-teams-view-ui-v1.md, 1.8 and fixes 4, 7, 14, 15).
+## each tick (docs/design/rooms-teams-view-ui-v1.md, 1.8 and fixes 4, 7, 14, 15;
+## docs/design/battle-royale-v1.md, sections 2 and 4).
 
 signal minutes_changed(minutes: int)
 signal bots_changed(count: int)
 signal teams_changed(count: int)
+## The host tapped "Timed match" ("timed") or "Battle royale" ("royale"), or moved the Lives slider.
+signal mode_changed(id: String)
+signal lives_changed(count: int)
 signal team_picked(team: int)
 signal start_pressed
 ## "Leave" was picked on the "Leave the room?" question.
@@ -23,10 +28,16 @@ signal arena_requested
 ## Copy link: main.gd copies the room's link (or code) the same way the duel's button does.
 signal copy_requested
 
-## The mode chips, left to right: free-for-all, then 2, 3 and 4 teams.
+## The match chips, left to right, and the mode each one asks for.
+const MATCH_OPTIONS := ["Timed match", "Battle royale"]
+const MATCH_IDS := ["timed", "royale"]
+## The chips for the sides, left to right: free-for-all, then 2, 3 and 4 teams.
 const MODE_OPTIONS := ["Free-for-all", "2 teams", "3 teams", "4 teams"]
 const STATUS_TEAMS_CAP := "4 a team at most: 9+ players need 3 teams, 13+ need 4."
 const STATUS_ONE_TEAM := "Put someone on a second team to start."
+## A battle royale has to leave someone to beat: fewer than this many members can't start one.
+const ROYALE_MEMBERS_MIN := 2
+const STATUS_PLAYERS := "Add a CPU or a friend to start a battle royale."
 const SLIDER_HEIGHT := 96.0
 
 var _title: Label
@@ -34,6 +45,7 @@ var _share: Label
 var _copy: Button
 var _status: Label
 var _players_title: Label
+var _match_row: ChoiceRow
 var _mode_row: ChoiceRow
 var _scroll: ScrollContainer
 var _board: TeamBoard
@@ -49,11 +61,17 @@ var _change_arena: Button
 var _host_box: VBoxContainer
 var _minutes_slider: HSlider
 var _minutes_label: Label
+var _minutes_line: HBoxContainer
+## In a battle royale, where the match length is otherwise: the same height, so nothing moves.
+var _lives_slider: HSlider
+var _lives_label: Label
+var _lives_line: HBoxContainer
 var _bots_slider: HSlider
 var _bots_label: Label
 var _start: Button
 ## A guest's view of the host's choices: chips that can't be tapped, and a waiting line.
 var _guest_box: VBoxContainer
+var _guest_match: Label
 var _guest_minutes: Label
 var _guest_bots: Label
 var _guest_mode: Label
@@ -64,6 +82,9 @@ var _last_key := ""
 ## While the host drags a slider, their value wins over the server's until it has caught up.
 var _local_until_msec := 0
 const LOCAL_MSEC := 1000
+## A tapped chip lights at once, before the server agrees. This long after the last tap the chips are
+## set from the session again, whether or not it changed: a refusal changes nothing in the lobby.
+var _recheck_at := 0
 var _syncing := false
 ## Motion (rooms v1, polish 1): START pulses gently while it can be pressed (PULSE_SEC a beat), the
 ## status line fades in when its words change, and new chips and team cards fade in, each over
@@ -72,6 +93,12 @@ const PULSE_SEC := 1.6
 ## The room code's type in the top bar, and the smallest it shrinks to (_fit_title).
 const TITLE_SIZE := 64
 const TITLE_MIN := 40
+## The two chip rows in the left column: together no taller than leaves four team cards in view at
+## 1920 x 1080.
+const CHIP_HEIGHT := 88.0
+## The right column's width, and the arena's name in it.
+const COLUMN_WIDTH := 620.0
+const NAME_SIZE := 40
 const PULSE_SCALE := 0.035
 const FADE_SEC := 0.15
 var _status_text := ""
@@ -131,9 +158,16 @@ func _ready() -> void:
 	top.add_child(_copy)
 	_share = _label("", UiTheme.SMALL, UiTheme.TEXT_DIM, HORIZONTAL_ALIGNMENT_LEFT)
 	_share.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
-	left.add_child(_share)
+	left.add_child(_share) # one line at every size: a second one costs the team cards their room
+	_match_row = ChoiceRow.make("", MATCH_OPTIONS, 0, func(i: int) -> void:
+		_chip_tapped()
+		mode_changed.emit(MATCH_IDS[i]), 0.0, CHIP_HEIGHT)
+	for i in MATCH_OPTIONS.size():
+		_match_row.chip_at(i).add_theme_font_size_override("font_size", 30)
+	left.add_child(_match_row)
 	_mode_row = ChoiceRow.make("", MODE_OPTIONS, 0, func(i: int) -> void:
-		teams_changed.emit(0 if i == 0 else i + 1), 0.0, 88.0)
+		_chip_tapped()
+		teams_changed.emit(0 if i == 0 else i + 1), 0.0, CHIP_HEIGHT)
 	for i in MODE_OPTIONS.size():
 		# Small enough that the four chips fit the left column at 16:9 and 4:3.
 		_mode_row.chip_at(i).add_theme_font_size_override("font_size", 28) # four chips across the column: 30 pushes START off a 1920 screen
@@ -178,17 +212,17 @@ func _ready() -> void:
 	# Right: the arena and the host's settings.
 	var right := VBoxContainer.new()
 	right.add_theme_constant_override("separation", 14)
-	right.custom_minimum_size = Vector2(620, 0)
+	right.custom_minimum_size = Vector2(COLUMN_WIDTH, 0)
 	columns.add_child(right)
 	_arena = ArtPreview.new()
-	_arena.custom_minimum_size = Vector2(620, 250)
+	_arena.custom_minimum_size = Vector2(COLUMN_WIDTH, 250)
 	_arena.pressed.connect(func() -> void: arena_requested.emit())
 	right.add_child(_arena)
 	var name_row := HBoxContainer.new()
 	name_row.alignment = BoxContainer.ALIGNMENT_CENTER
 	name_row.add_theme_constant_override("separation", 18)
 	right.add_child(name_row)
-	_arena_name = _label("", 40, UiTheme.ACCENT)
+	_arena_name = _label("", NAME_SIZE, UiTheme.ACCENT)
 	name_row.add_child(_arena_name)
 	_big_chip = UiTheme.info_chip("BIG ARENA", UiTheme.SMALL, UiTheme.ACCENT)
 	_big_chip.size_flags_vertical = Control.SIZE_SHRINK_CENTER
@@ -212,7 +246,16 @@ func _ready() -> void:
 	_minutes_slider = _slider(10, 15, func(v: int) -> void:
 		_minutes_label.text = "Match length: %d min" % v
 		minutes_changed.emit(v))
-	_host_box.add_child(_slider_row(_minutes_slider, "10", "15"))
+	_minutes_line = _slider_row(_minutes_slider, "10", "15")
+	_host_box.add_child(_minutes_line)
+	_lives_label = _label("", 32, UiTheme.TEXT, HORIZONTAL_ALIGNMENT_LEFT)
+	_host_box.add_child(_lives_label)
+	_lives_slider = _slider(RoomSession.MIN_LIVES, RoomSession.MAX_LIVES, func(v: int) -> void:
+		_lives_label.text = "Lives: %d" % v
+		lives_changed.emit(v))
+	_lives_line = _slider_row(_lives_slider, str(RoomSession.MIN_LIVES), str(RoomSession.MAX_LIVES))
+	_host_box.add_child(_lives_line)
+	_show_length(false)
 	_bots_label = _label("", 32, UiTheme.TEXT, HORIZONTAL_ALIGNMENT_LEFT)
 	_host_box.add_child(_bots_label)
 	_bots_slider = _slider(0, 14, func(v: int) -> void:
@@ -237,16 +280,32 @@ func _ready() -> void:
 	chips.add_theme_constant_override("h_separation", 14)
 	chips.add_theme_constant_override("v_separation", 12)
 	_guest_box.add_child(chips)
+	_guest_match = UiTheme.info_chip("", 34, UiTheme.ACCENT)
 	_guest_minutes = UiTheme.info_chip("", 34)
 	_guest_bots = UiTheme.info_chip("", 34)
 	_guest_mode = UiTheme.info_chip("", 34)
-	for c in [_guest_minutes, _guest_bots, _guest_mode]:
+	for c in [_guest_match, _guest_minutes, _guest_bots, _guest_mode]:
 		chips.add_child(c)
 	_guest_wait = _label("", 40, UiTheme.ACCENT, HORIZONTAL_ALIGNMENT_LEFT)
 	_guest_wait.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 	_guest_box.add_child(_guest_wait)
 
 	_build_leave_question()
+
+
+## The host's length of the match: the minutes, or in a battle royale the lives. The other is hidden,
+## so keys and pads pass over it.
+func _show_length(royale: bool) -> void:
+	_minutes_label.visible = not royale
+	_minutes_line.visible = not royale
+	_lives_label.visible = royale
+	_lives_line.visible = royale
+
+
+## A chip answers the moment the server does, even just after a slider was let go.
+func _chip_tapped() -> void:
+	_local_until_msec = 0
+	_recheck_at = Time.get_ticks_msec() + LOCAL_MSEC
 
 
 ## START's gentle pulse while it can be pressed: a little bigger and brighter on each beat.
@@ -363,8 +422,11 @@ func show_lobby(session: RoomSession, share_link: String) -> void:
 	# The waiting line's dots move on every tick, whatever else changed.
 	_guest_wait.text = ("Waiting for the host to start" + UiTheme.dots()) if session.room_phase == "lobby" \
 		else ("A match is on: you'll join the next one" + UiTheme.dots())
-	var key := "%s|%d|%d|%s|%s|%s|%d|%s" % [session.room, session.host_id, session.minutes, str(session.players),
-		share_link, session.stage_id, session.team_count, notice]
+	if _recheck_at > 0 and Time.get_ticks_msec() >= _recheck_at:
+		_recheck_at = 0
+		_last_key = ""
+	var key := "%s|%d|%d|%s|%s|%s|%d|%s|%s|%d" % [session.room, session.host_id, session.minutes, str(session.players),
+		share_link, session.stage_id, session.team_count, notice, session.mode, session.lives]
 	if key == _last_key:
 		return
 	if Time.get_ticks_msec() < _local_until_msec:
@@ -372,15 +434,21 @@ func show_lobby(session: RoomSession, share_link: String) -> void:
 	_last_key = key
 	_title.text = session.room
 	_fit_title()
-	_share.text = ("Friends tap the link, or type the code under Join on the menu." if share_link != ""
-		else "Friends type this code under Join on the menu.")
+	_share.text = ("Friends tap the link, or type the code in Join." if share_link != ""
+		else "Friends type this code in Join on the menu.")
 	var host := session.is_host()
 	var members := session.players.size()
 	var teams := session.team_count > 0
-	# 9 or more play the big level (StageDefinition.size_for), as the server will pick at the start.
-	_big_chip.visible = StageDefinition.size_for(members) == StageDefinition.SIZE_BIG
+	var royale := session.is_royale()
+	# 9 or more play the big level (StageDefinition.size_for), and a battle royale always does (its
+	# ring needs room to close), as the server will pick at the start.
+	_big_chip.visible = royale or StageDefinition.size_for(members) == StageDefinition.SIZE_BIG
+	_fit_arena_name()
 
-	# The mode chips: lit for everyone, tappable for the host; too few teams for the room greyed.
+	_match_row.select(1 if royale else 0)
+	_match_row.set_locked(not host)
+	_match_row.visible = host
+	# The chips for the sides: the host's to tap; too few teams for the room greyed.
 	_mode_row.select(0 if not teams else session.team_count - 1)
 	_mode_row.set_locked(not host)
 	# A guest can't change the mode, and THE HOST'S MATCH chips already say it: no row of chips
@@ -403,14 +471,19 @@ func show_lobby(session: RoomSession, share_link: String) -> void:
 	_host_box.visible = host
 	_change_arena.visible = host
 	_guest_box.visible = not host
-	_guest_minutes.text = "%d min" % session.minutes
+	_guest_match.text = MATCH_OPTIONS[1 if royale else 0]
+	_guest_minutes.text = ("%d %s" % [session.lives, "life" if session.lives == 1 else "lives"]) if royale \
+		else "%d min" % session.minutes
 	_guest_bots.text = "%d CPU%s" % [session.bot_count(), "" if session.bot_count() == 1 else "s"]
 	_guest_mode.text = "%d teams" % session.team_count if teams else "Free-for-all"
+	_show_length(royale)
 	_syncing = true
 	_minutes_slider.value = session.minutes
+	_lives_slider.value = session.lives
 	_bots_slider.value = session.bot_count()
 	_syncing = false
 	_minutes_label.text = "Match length: %d min" % session.minutes
+	_lives_label.text = "Lives: %d" % session.lives
 	_bots_label.text = "CPU fighters: %d" % session.bot_count()
 
 	var sizes := session.team_sizes()
@@ -422,11 +495,14 @@ func show_lobby(session: RoomSession, share_link: String) -> void:
 			used += 1
 		most = maxi(most, sizes[t])
 		fewest = mini(fewest, sizes[t])
-	var can_start := not teams or used >= 2
+	var too_few := royale and members < ROYALE_MEMBERS_MIN
+	var can_start := (not teams or used >= 2) and not too_few
 	_start.disabled = not can_start
 	# One status line for every reason, the most pressing first.
 	if notice != "":
 		_status.text = notice
+	elif too_few:
+		_status.text = STATUS_PLAYERS
 	elif teams and not can_start:
 		_status.text = STATUS_ONE_TEAM
 	elif teams and most - fewest >= 2:
@@ -434,6 +510,9 @@ func show_lobby(session: RoomSession, share_link: String) -> void:
 		_status.text = "Teams are uneven (%d v %d)." % [most, fewest]
 	elif host and needed > 2:
 		_status.text = STATUS_TEAMS_CAP if teams or members >= 9 else ""
+	elif royale:
+		_status.text = ("Last team in wins. Tap a team to join it." if teams \
+			else "Last one standing wins. Stay in the ring!")
 	elif teams:
 		_status.text = "Tap a team to join it. Slide to set the match, then start." if host \
 			else "Tap a team to join it."
@@ -499,6 +578,15 @@ func _fit_title() -> void:
 		_title.add_theme_font_size_override("font_size", font_size)
 
 
+## The arena's name at up to NAME_SIZE, smaller when a long one would not fit beside "BIG ARENA": a
+## row wider than the column would push the whole column to the edge of the screen.
+func _fit_arena_name() -> void:
+	var font := _arena_name.get_theme_font("font")
+	var room := COLUMN_WIDTH - (_big_chip.get_combined_minimum_size().x + 18.0 if _big_chip.visible else 0.0)
+	var width := font.get_string_size(_arena_name.text, HORIZONTAL_ALIGNMENT_LEFT, -1, NAME_SIZE).x
+	_arena_name.add_theme_font_size_override("font_size", NAME_SIZE if width <= room else int(NAME_SIZE * room / width))
+
+
 ## The room code's label, for tests.
 func title_label() -> Label:
 	return _title
@@ -531,8 +619,14 @@ func team_board() -> TeamBoard:
 	return _board
 
 
+## The chips for the sides: free-for-all, or 2 to 4 teams.
 func mode_row() -> ChoiceRow:
 	return _mode_row
+
+
+## The chips for the match: timed, or a battle royale.
+func match_row() -> ChoiceRow:
+	return _match_row
 
 
 func leave_button() -> Button:
@@ -552,7 +646,7 @@ func status_text() -> String:
 
 
 func guest_chips() -> Array[Label]:
-	return [_guest_minutes, _guest_bots, _guest_mode]
+	return [_guest_match, _guest_minutes, _guest_bots, _guest_mode]
 
 
 func guest_box() -> Control:
@@ -565,6 +659,14 @@ func host_box() -> Control:
 
 func minutes_slider() -> HSlider:
 	return _minutes_slider
+
+
+func lives_slider() -> HSlider:
+	return _lives_slider
+
+
+func bots_slider() -> HSlider:
+	return _bots_slider
 
 
 ## A slider with its two ends labelled (the least and the most it can be).

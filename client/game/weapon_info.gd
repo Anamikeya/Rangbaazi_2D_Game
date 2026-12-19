@@ -4,7 +4,7 @@ extends RefCounted
 ## What the game shows for each weapon id (0 is fists): the pack key of its sprite and sound, its
 ## HUD name, the touch button's verb, its sweet-spot shout, the fighter clip its attack borrows,
 ## how its shot is drawn when that isn't its flight's usual drawing (spin, pebble, bolt, rocket, orb,
-## wave),
+## wave), what its hit does to whoever it lands on (HitReact, ImpactFx),
 ## how long it is drawn in the hand, and four nickname words. The sims never read this.
 
 const KEYS := [
@@ -107,6 +107,23 @@ const SHOTS := [
 	"", "", "", "", "", "orb", "", "",
 	"", "", "", "", "", "", "", "",
 	"wave", "", "", "",
+]
+
+const IMPACTS := [
+	"", "crush", "slam", "slam", "blast", "pop", "blast", "pierce",
+	"slam", "", "blast", "blast", "blast", "slam", "pop", "slam",
+	"slash", "blast", "snare", "slash", "slam", "slam", "slam", "slam",
+	"slam", "crush", "slam", "splat", "crush", "burn", "slam", "slam",
+	"blast", "crush", "blast", "crush", "snare", "slam", "slam", "slam",
+	"slam", "slam", "pierce", "slam", "slam", "slam", "snare", "slam",
+	"crush", "slash", "slash", "pierce", "slash", "slash", "pierce", "pierce",
+	"slash", "pierce", "pierce", "pierce", "slash", "crush", "crush", "slam",
+	"snare", "pierce", "pop", "pop", "pop", "blast", "blast", "slam",
+	"snare", "pierce", "splat", "splat", "snare", "shock", "freeze", "shock",
+	"pop", "burn", "splat", "splat", "blast", "freeze", "blast", "blast",
+	"blast", "splat", "splat", "slam", "", "blast", "blast", "snare",
+	"", "", "shock", "crush", "slam", "snare", "slam", "shock",
+	"shock", "blast", "slam", "pierce",
 ]
 
 const LENGTHS := [
@@ -255,6 +272,10 @@ static func clip(id: int) -> String:
 
 static func shot(id: int) -> String:
 	return SHOTS[id] if id >= 0 and id < SHOTS.size() else ""
+
+
+static func impact(id: int) -> String:
+	return IMPACTS[id] if id >= 0 and id < IMPACTS.size() else ""
 
 
 static func length(id: int) -> float:
