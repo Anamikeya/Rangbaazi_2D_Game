@@ -16,8 +16,9 @@ const DEFAULT := "slam"
 const FREEZE_MOST := 14  # frames: past this a body still marked frozen (a match that ended on the hit) lets go
 const HOLD_LAST := 9     # the react clip's last frozen frame; the next one is the release
 const TAIL := 24         # frames the wobble lasts after the release
-const MOST := 1.7        # the body is never drawn wider or taller than this by a hit, nor
-const LEAST := 0.36      # flatter or thinner than this
+const MOST := 2.1        # the body is never drawn wider or taller than this by a hit, nor
+const LEAST := 0.2       # flatter or thinner than this
+const CRUSH_POWER := 0.85 # a crushing blow (a hammer) always flattens at least this hard
 const CHIP_POWER := 0.4  # a hit that doesn't freeze (a bullet of a burst)
 
 ## Per type: `crush` the body's (x, y) scale at the hardest hit; `out` how far it springs along its
@@ -25,7 +26,7 @@ const CHIP_POWER := 0.4  # a hit that doesn't freeze (a bullet of a burst)
 ## left each frame; `tip` how far it leans with the blow (radians); `push` how far it is shoved
 ## along it while held (art pixels). `up` springs straight up, whichever way it is sent.
 const TYPES := {
-	"crush": {"crush": Vector2(1.6, 0.42), "out": 0.5, "beat": 0.5, "keep": 0.87, "tip": 0.0, "push": 0.0, "up": true},
+	"crush": {"crush": Vector2(2.0, 0.28), "out": 0.8, "beat": 0.5, "keep": 0.87, "tip": 0.0, "push": 0.0, "up": true},
 	"slam": {"crush": Vector2(0.55, 1.36), "out": 0.5, "beat": 0.5, "keep": 0.85, "tip": 0.12, "push": 16.0},
 	"uppercut": {"crush": Vector2(1.35, 0.6), "out": 0.48, "beat": 0.48, "keep": 0.86, "tip": 0.06, "push": 4.0, "up": true},
 	"pop": {"crush": Vector2(0.8, 1.14), "out": 0.2, "beat": 0.7, "keep": 0.78, "tip": 0.05, "push": 6.0},
@@ -45,8 +46,10 @@ static func _look(type: String) -> Dictionary:
 
 
 ## How hard a blow lands (0 to 1), from the frames it freezes for (4 for a tap, 10 for the hardest).
-static func power(hit_stop: int) -> float:
-	return clampf(0.4 + (hit_stop - 4) / 6.0 * 0.6, CHIP_POWER, 1.0)
+## A crushing one (`type` "crush") is never less than CRUSH_POWER: every hammer makes a pancake.
+static func power(hit_stop: int, type := "") -> float:
+	var p := clampf(0.4 + (hit_stop - 4) / 6.0 * 0.6, CHIP_POWER, 1.0)
+	return maxf(p, CRUSH_POWER) if type == "crush" else p
 
 
 ## The body's (x, y) scale `since` frames into the freeze: most of the crush on contact, all of it a

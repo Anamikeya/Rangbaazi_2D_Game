@@ -56,7 +56,8 @@ const PROP_ITEM := 3
 const PROP_SHOT := 4
 
 
-# Prop Boxes: fast, because the game is fast.
+# Prop Boxes: fast, because the game is fast. The defaults of MatchRules.first_box_frames,
+# box_interval_min/max and item_life_frames.
 const FIRST_BOX_FRAMES := 90
 const BOX_INTERVAL_MIN := 150
 const BOX_INTERVAL_MAX := 270 # exclusive
@@ -95,6 +96,15 @@ const ROOT_PRESS_FRAMES := 12      # each fresh attack press cuts a root this mu
 const MARK_PERCENT := 125          # a marked fighter takes 25% more damage
 const DOT_DAMAGE := 1              # a poison or burn tick
 const AIR_DRIFT_PERCENT := 60      # a spray's drift on someone in the air is capped at this much of air speed
+
+# The bucket (the Balti, fun pass v1): over the head, blind, until shaken or kicked off.
+const BUCKET_PRESS_FRAMES := 20     # each fresh attack press shakes the bucket this much sooner off
+const BUCKET_KICK_KB_PERCENT := 200 # a fist on a bucketed fighter: twice the base knockback ...
+const BUCKET_SWING_KB_PERCENT := 150 # ... a weapon's swing 1.5x
+const BUCKET_KICK_STUN := 8         # and this much more hitstun
+static var BUCKET_FLY_VX := Fx.ratio(12, 100)  # a kicked-off bucket flies away this fast ...
+static var BUCKET_FLY_VY := Fx.ratio(25, 100)  # ... and up
+static var BUCKET_DROP_VX := Fx.ratio(4, 100)  # a bucket shaken off or run out slides off the way its wearer faces
 
 # Guards, traps, zones and walls (combat spec v0.4, sections 2.7 and 2.8).
 const GUARD_FROM := 2              # a guard covers the front from this frame of its move to the end of its startup
@@ -140,9 +150,10 @@ static var _moves: Array[MoveData] = []
 static var _throw: MoveData
 
 
-## At most this many boxes and loose weapons at once: 3 + 1 per 2 fighters, up to 8.
-static func cap(fighters: int) -> int:
-	return mini(8, 3 + fighters / 2)
+## At most this many boxes and loose weapons at once: 3 + 1 per 2 fighters, up to 8, and bonus more
+## (MatchRules.crate_cap_bonus: a battle royale's 15 get 12).
+static func cap(fighters: int, bonus := 0) -> int:
+	return mini(8 + bonus, 3 + fighters / 2 + bonus)
 
 
 ## The prop table of a match: 16 slots and 4 more per fighter, up to 64.

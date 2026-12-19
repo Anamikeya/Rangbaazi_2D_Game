@@ -77,6 +77,13 @@ const REACT_THEN_TUMBLE := 7   # frames a launched fighter keeps the pose of the
 ## How much of attack_pose()'s gather and snap a weapon's swing gets (0.5 for the rest).
 const SWING_WEIGHT := {"weapon_smash": 1.5, "weapon_swing": 1.1, "weapon_slash": 1.0, "weapon_sweep": 0.9, "weapon_throw": 0.8, "weapon_thrust": 0.9}
 const GUTS_POP_FRAMES := 12
+## Flattened by a hammer (a stun by a row whose effect is flatten): a pancake, eased in, trembling
+## at the end, then let up with an accordion pop.
+const PANCAKE := Vector2(1.9, 0.18)
+const PANCAKE_IN := 3
+const PANCAKE_TREMBLE := 10   # the last frames of the stun, which tremble
+const POP_FRAMES := 18
+const POP_KEYS := [[0, 0.18], [4, 1.45], [9, 0.8], [13, 1.12], [18, 1.0]] # frame, height
 const VICTORY_CLIPS := ["victory_a", "victory_b", "taunt"]
 
 var character_id := "shahn"
@@ -172,6 +179,8 @@ var _prev_running := false
 var _still_frames := 0
 var _fidget_b := false
 var _result_start := -1
+var _flat_from := -1   # the frame a hammer flattened it (-1: not flat)
+var _flat_end := -100  # the frame it was let up again
 # The rig's parts that have a spring (made on first use; "-" alone when it has none).
 var _spring_parts: Array[String] = []
 
@@ -226,6 +235,13 @@ func observe(f: Fighter, frame: int) -> void:
 	else:
 		_shot = ""
 		_settle()
+	# Flattened by a hammer: when it started, and when it ended (the accordion pop counts from there).
+	var flat := is_flat(f)
+	if flat and _flat_from < 0:
+		_flat_from = frame
+	elif not flat and _flat_from >= 0:
+		_flat_from = -1
+		_flat_end = frame if f.is_active() and f.action != Fighter.Action.HITSTUN else -100
 	_prev_action = f.action
 	_prev_grounded = f.grounded
 	_prev_hit_stop = f.hit_stop
@@ -253,6 +269,8 @@ func _forget(f: Fighter, frame: int) -> void:
 	_hit_free = -1
 	_prev_hits = -1
 	_armor_at = -100
+	_flat_from = -1
+	_flat_end = -100
 
 
 ## Motion lost (the frame jumped): every spring at rest.
@@ -345,7 +363,7 @@ func _step_life(f: Fighter, frame: int, steps: int, fall_speed: float, moved: fl
 	if held and (_prev_hit_stop == 0 or f.hit_stop > _prev_hit_stop or another):
 		_hit_from = frame
 		_hit_free = -1
-		_hit_power = HitReact.power(f.hit_stop)
+		_hit_power = HitReact.power(f.hit_stop, hit_type)
 		_hit_dir = hit_way
 		_hit_kind = hit_type
 	elif another and not held:
@@ -422,7 +440,41 @@ static func lean_for(vx: float) -> float:
 
 
 static func tumble_rate(speed: float) -> float:
-	return clampf(speed * 1.5, TUMBLE_MIN, TUMBLE_MAX)
+	# 25 degrees a frame at 0.3 m/f and over (the fun pass's hitstun spin).
+	return clampf(TUMBLE_MAX * minf(1.0, speed / 0.3), TUMBLE_MIN, TUMBLE_MAX)
+
+
+## Flattened by a hammer: stunned by a row whose effect is flatten (a room is sent stun_weapon too).
+static func is_flat(f: Fighter) -> bool:
+	return f.action == Fighter.Action.STUNNED and f.stun_weapon > 0 and f.stun_weapon < WeaponTable.COUNT \
+		and WeaponTable.ROWS[f.stun_weapon][WeaponTable.C_EFFECT] == WeaponTable.EFFECT_FLATTEN
+
+
+## The pancake's (x, y) scale `since` frames into the flattening.
+static func pancake(since: int) -> Vector2:
+	return Vector2.ONE.lerp(PANCAKE, clampf(float(since + 1) / PANCAKE_IN, 0.0, 1.0))
+
+
+## The accordion pop `since` frames after it is let up: (x, y) scale, Vector2.ONE once it is over.
+static func pop_scale(since: int) -> Vector2:
+	if since < 0 or since >= POP_FRAMES:
+		return Vector2.ONE
+	var y := 1.0
+	for k in range(1, POP_KEYS.size()):
+		var b: Array = POP_KEYS[k]
+		if since <= int(b[0]):
+			var a: Array = POP_KEYS[k - 1]
+			var t := float(since - int(a[0])) / float(int(b[0]) - int(a[0]))
+			y = lerpf(float(a[1]), float(b[1]), t * t * (3.0 - 2.0 * t))
+			break
+	# Wide as it is flat, thin as it is tall.
+	var x := 1.0 + (1.0 - y) * 1.1 if y < 1.0 else 1.0 / y
+	return Vector2(x, y)
+
+
+## True while a hammer holds it flat (for the X eyes).
+func flattened() -> bool:
+	return _flat_from >= 0
 
 
 ## A turn's width through its frames, signed: -1 is the old way at full width, +1 the new; it
@@ -621,6 +673,8 @@ func pick(f: Fighter, frame: int, result: int = Result.NONE, rules: MatchRules =
 				return ["launch_tumble", frame]
 			return ["hitstun", af]
 		Fighter.Action.STUNNED:
+			if _flat_from >= 0:
+				return [HitReact.react_name("crush", false), HitReact.HOLD_LAST] # splayed flat
 			return ["parried_stun", af]
 	# A one-shot keeps playing while the fighter stays as it was when it started (in the air or on
 	# the ground) and until its clip runs out.
@@ -777,9 +831,22 @@ func pose(f: Fighter, frame: int, rules: MatchRules, clip_name: String, clip_fra
 	elif clip_name == "idle":
 		s.y *= 1.0 + 0.012 * sin((frame + _phase) * 0.09) # breath
 	s = Vector2(clampf(s.x, 0.1, STRETCH_MOST), clampf(s.y, 0.5, STRETCH_MOST))
-	if hit != Vector2.ONE:
-		# A hit may pull the body further than anything else does.
-		s = Vector2(clampf(s.x * hit.x, 0.1, HitReact.MOST), clampf(s.y * hit.y, HitReact.LEAST, HitReact.MOST))
+	if _flat_from >= 0 and is_flat(f):
+		# Flattened by a hammer: a pancake on the floor, whatever the hit's wobble was doing, and a
+		# tremble in its last frames.
+		s = pancake(frame - _flat_from)
+		fx_along = 0.0
+		lean = 0.0
+		var held: int = WeaponTable.ROWS[f.stun_weapon][WeaponTable.C_EFFECT_N]
+		if held - f.action_frame <= PANCAKE_TREMBLE:
+			off.x += 2.0 if frame % 2 == 0 else -2.0
+	else:
+		if hit != Vector2.ONE:
+			# A hit may pull the body further than anything else does.
+			s = Vector2(clampf(s.x * hit.x, 0.1, HitReact.MOST), clampf(s.y * hit.y, HitReact.LEAST, HitReact.MOST))
+		var popped := frame - _flat_end
+		if popped >= 0 and popped < POP_FRAMES:
+			s *= pop_scale(popped) # let up: the accordion pop
 	fx_stretch = s
 	fx_lean = lean
 	fx_offset = off

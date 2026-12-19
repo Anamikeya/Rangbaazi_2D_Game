@@ -96,6 +96,7 @@ public static class Weapons
     public static int PlacedLimit(int fighters) => fighters > 8 ? 2 : 4;
 
     // Prop Boxes: fast, because the game is fast.
+    // The defaults of MatchRules.FirstBoxFrames, BoxIntervalMin/Max and ItemLifeFrames.
     public const int FirstBoxFrames = 90;        // 1.5 s into the match
     public const int BoxIntervalMin = 150;       // then one every 2.5 to 4.5 s
     public const int BoxIntervalMax = 270;       // exclusive
@@ -109,8 +110,11 @@ public static class Weapons
     public static readonly Fix BoxDropHeight = Fix.FromInt(6);           // boxes appear 6 m above a platform
     public static readonly Fix EdgeMargin = Fix.Half;
 
-    /// <summary>At most this many boxes and loose weapons at once: 3 + 1 per 2 fighters, up to 8.</summary>
-    public static int Cap(int fighters) => Math32.Min(8, 3 + fighters / 2);
+    /// <summary>
+    /// At most this many boxes and loose weapons at once: 3 + 1 per 2 fighters, up to 8, and
+    /// <paramref name="bonus"/> more (<see cref="MatchRules.CrateCapBonus"/>: a battle royale's 15 get 12).
+    /// </summary>
+    public static int Cap(int fighters, int bonus = 0) => Math32.Min(8 + bonus, 3 + fighters / 2 + bonus);
 
     // Shared by every projectile.
     public static readonly Fix ShotGravity = Fix.FromRatio(1, 100);      // props lying or rolling on the stage
@@ -137,6 +141,15 @@ public static class Weapons
     public const int MarkPercent = 125;         // a marked fighter takes 25% more damage
     public const int DotDamage = 1;             // a poison or burn tick
     public const int AirDriftPercent = 60;      // a spray's drift on someone in the air is capped at this much of air speed
+
+    // The bucket (the Balti, fun pass v1): over the head, blind, until shaken or kicked off.
+    public const int BucketPressFrames = 20;    // each fresh attack press shakes the bucket this much sooner off
+    public const int BucketKickKbPercent = 200; // a fist on a bucketed fighter: twice the base knockback ...
+    public const int BucketSwingKbPercent = 150; // ... a weapon's swing 1.5x
+    public const int BucketKickStun = 8;        // and this much more hitstun
+    public static readonly Fix BucketFlyVx = Fix.FromRatio(12, 100);     // a kicked-off bucket flies away this fast ...
+    public static readonly Fix BucketFlyVy = Fix.FromRatio(25, 100);     // ... and up
+    public static readonly Fix BucketDropVx = Fix.FromRatio(4, 100);     // a bucket shaken off or run out slides off the way its wearer faces
 
     // Guards, traps, zones and walls (combat spec v0.4, sections 2.7 and 2.8).
     public const int GuardFrom = 2;             // a guard covers the front from this frame of its move to the end of its startup

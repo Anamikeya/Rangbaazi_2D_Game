@@ -41,7 +41,8 @@ NAMES = {
     "use": ["none", "swing", "blast", "shoot", "spray", "blink", "detonate", "cycle"],
     "flight": ["none", "roll", "bullet", "bomb", "arrow", "thrown", "boomerang", "pad", "mine", "missile", "hole",
                "lob", "zone", "wall", "speaker", "gate", "drop", "decoy"],
-    "effect": ["none", "slow", "chill", "root", "stun", "slip", "poison", "burn", "mark", "disarm", "reel", "leech", "swap"],
+    "effect": ["none", "slow", "chill", "root", "stun", "slip", "poison", "burn", "mark", "disarm", "reel", "leech", "swap",
+               "bucket", "flatten"],
     "sweet": ["none", "midattack", "tip", "pointblank", "strike", "streak", "direct", "longshot", "return",
               "airborne", "bounced", "back"],
     "defence": ["none", "bat", "break", "guard", "hold", "sweep"],
@@ -201,6 +202,8 @@ COLUMNS = [
     ("cpuMin", "fix", 0, "CpuMin", "Fix"),
     ("cpuMax", "fix", 0, "CpuMax", "Fix"),
     ("cpuBurst", "int", 0, "CpuBurst", "int"),
+    # A swing that hits two or more fighters at once makes every one of those hits a sweet spot (the bat's home run).
+    ("crowd", "bool", False, "Crowd", "bool"),
 ]
 
 # What a row in weapons.json may hold: the plain columns, plus the ones written in another form.

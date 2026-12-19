@@ -25,6 +25,12 @@ public sealed class GameState
     public WeaponId LastBoxWeapon;
 
     /// <summary>
+    /// The crate deck (<see cref="MatchRules.CrateDeck"/>): bit k of word k / 32 is set once
+    /// <c>Weapons.CrateList[k]</c> has dropped in this round of the deck. Plain ints so a copy copies them.
+    /// </summary>
+    public int CrateSeen0, CrateSeen1, CrateSeen2, CrateSeen3;
+
+    /// <summary>
     /// Each fighter's match record, for the winner's nickname: <see cref="Weapons.RecordInts"/>
     /// ints a fighter, six slots of [weapon + 1 (0 is fists, so 1), damage dealt to others, KOs,
     /// sweet-spot hits] and then all the damage they have done. Read it with
@@ -60,6 +66,10 @@ public sealed class GameState
         Array.Copy(other.Props, Props, Props.Length);
         PropTimer = other.PropTimer;
         LastBoxWeapon = other.LastBoxWeapon;
+        CrateSeen0 = other.CrateSeen0;
+        CrateSeen1 = other.CrateSeen1;
+        CrateSeen2 = other.CrateSeen2;
+        CrateSeen3 = other.CrateSeen3;
         Array.Copy(other.WeaponStats, WeaponStats, WeaponStats.Length);
     }
 
@@ -74,6 +84,10 @@ public sealed class GameState
         for (int i = 0; i < Fighters.Length; i++) Fighters[i].AddTo(ref h);
         h.Add(PropTimer);
         h.Add((int)LastBoxWeapon);
+        h.Add(CrateSeen0);
+        h.Add(CrateSeen1);
+        h.Add(CrateSeen2);
+        h.Add(CrateSeen3);
         for (int i = 0; i < Props.Length; i++) Props[i].AddTo(ref h);
         for (int i = 0; i < WeaponStats.Length; i++) h.Add(WeaponStats[i]);
         return h.Value;

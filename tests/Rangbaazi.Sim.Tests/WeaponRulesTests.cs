@@ -116,7 +116,7 @@ public class WeaponRulesTests
 
         Arm(s, 0, WeaponId.Bow);
         Use(s, Rules);
-        Assert.Equal(6, s.Fighters[0].WeaponSupply);            // nothing spent
+        Assert.Equal(Weapons.Get(WeaponId.Bow).Supply, s.Fighters[0].WeaponSupply); // nothing spent
         Assert.Equal(WeaponId.Bow, s.Fighters[0].Weapon);
         Assert.Equal(0, Count(s, ShotKind.Arrow));
         Assert.Equal(mines, Count(s, ShotKind.Mine, owner: 1)); // and nobody else's prop was touched
@@ -181,7 +181,7 @@ public class WeaponRulesTests
         Assert.Equal(ShotKind.Arrow, s.Props[from + 5].Shot);
         Assert.Equal(ShotKind.Mine, s.Props[from + 2].Shot);
         Assert.Equal(others, Count(s, ShotKind.Mine, owner: 1));
-        Assert.Equal(5, s.Fighters[0].WeaponSupply);
+        Assert.Equal(Weapons.Get(WeaponId.Bow).Supply - 1, s.Fighters[0].WeaponSupply);
     }
 
     [Fact]

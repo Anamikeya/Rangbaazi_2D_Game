@@ -415,7 +415,7 @@ func test_a_shot_into_a_full_table_fizzles_or_replaces_a_bullet_or_its_firers_ow
 	_fill_shot_slots(s, 1)
 	_arm(s, 0, WeaponTable.BOW)
 	_fire(s, rules, WeaponTable.BOW)
-	check_eq(s.fighters[0].weapon_supply, 6, "fizzled: nothing spent")
+	check_eq(s.fighters[0].weapon_supply, WeaponTable.ROWS[WeaponTable.BOW][WeaponTable.C_SUPPLY], "fizzled: nothing spent")
 	check_eq(_count(s, Weapons.SHOT_ARROW), 0, "no arrow")
 	check_eq(_count(s, Weapons.SHOT_MINE, 1), s.props.size() - from, "nobody else's prop touched")
 
@@ -457,7 +457,7 @@ func test_a_shot_into_a_full_table_fizzles_or_replaces_a_bullet_or_its_firers_ow
 	_fire(u, rules, WeaponTable.BOW)
 	check_eq(u.props[from + 5].shot, Weapons.SHOT_ARROW, "its own oldest mine made room")
 	check_eq(u.props[from + 2].shot, Weapons.SHOT_MINE, "its younger mine stays")
-	check_eq(u.fighters[0].weapon_supply, 5, "spent one")
+	check_eq(u.fighters[0].weapon_supply, WeaponTable.ROWS[WeaponTable.BOW][WeaponTable.C_SUPPLY] - 1, "spent one")
 
 
 func test_in_a_match_of_more_than_eight_a_fighter_keeps_two_placed_props() -> void:

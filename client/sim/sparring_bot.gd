@@ -104,6 +104,21 @@ static func think(state: GameState, rules: MatchRules, self_index: int, level: i
 		if absi(me.pos_x) > half - mini(RING_MARGIN, half / 2):
 			return Buttons.LEFT if me.pos_x > 0 else Buttons.RIGHT
 
+	# A black hole pulling at it (fun pass v1): run straight away, or, inside the distance a run
+	# can't get out from, dodge away (its intangible frames ignore the pull). Not off the stage.
+	var hole := _pulling_hole(state, rules, self_index)
+	if hole >= 0:
+		var hp := state.props[hole]
+		var away := -1 if me.pos_x < hp.pos_x else 1
+		if (away < 0 and me.pos_x > stage.min_x + EDGE_MARGIN) or (away > 0 and me.pos_x < stage.max_x - EDGE_MARGIN):
+			var run := Buttons.LEFT if away < 0 else Buttons.RIGHT
+			var hole_row := WeaponTable.ROWS[Weapons.shot_row(hp)]
+			var reach: int = hole_row[WeaponTable.C_REACH]
+			var escape := reach - Fx.div(Fx.mul(reach, t.run_speed), hole_row[WeaponTable.C_PULL])
+			if me.grounded and can_dodge and absi(hp.pos_x - me.pos_x) <= escape:
+				return Buttons.DODGE | run
+			return run
+
 	var target := _nearest_opponent(state, self_index, rules)
 	if target < 0:
 		return Buttons.NONE
@@ -403,6 +418,30 @@ static func _standing_on(me: Fighter, stage: StageDefinition) -> int:
 		if me.pos_y == p.max_y and me.pos_x >= p.min_x and me.pos_x <= p.max_x:
 			return i
 	return -1
+
+
+## The nearest black hole pulling at the bot (one that isn't its own side's, in its pull and within
+## its reach), or -1.
+static func _pulling_hole(state: GameState, rules: MatchRules, self_index: int) -> int:
+	var me := state.fighters[self_index]
+	var best := -1
+	var best_dist := 0
+	for i in state.props.size():
+		var p := state.props[i]
+		if p.kind != Weapons.PROP_SHOT or p.shot != Weapons.SHOT_HOLE:
+			continue
+		if p.owner >= 0 and Simulation.allies(rules, p.owner, self_index):
+			continue
+		var row := WeaponTable.ROWS[Weapons.shot_row(p)]
+		if p.timer > row[WeaponTable.C_PULL_FRAMES]:
+			continue
+		var d := absi(p.pos_x - me.pos_x)
+		if d >= row[WeaponTable.C_REACH]:
+			continue
+		if best < 0 or d < best_dist:
+			best = i
+			best_dist = d
+	return best
 
 
 ## The nearest fighter who is still in and isn't on the bot's team, or -1. A fighter hidden in a cloud is

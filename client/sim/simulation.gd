@@ -18,7 +18,9 @@ const TICKS_PER_SECOND := 60
 ## 11: balance v1 (docs/design/balance-v1.md): the jab launches less and the heavies more, Guts
 ## under health pays out after 2 s, the big level's spawns start in the middle, and the CPU
 ## finishes with heavies.
-const SIM_VERSION := 11
+## 12: fun pass v1: the Balti's bucket, hammers that flatten, the bats' crowd hits and one supply a
+## swing, a black hole that pulls over the whole map but never its thrower's side.
+const SIM_VERSION := 12
 
 ## Most fighters in one match: online rooms hold up to 15 players (one spare slot).
 const MAX_FIGHTERS := 16
@@ -41,7 +43,7 @@ static func create_initial_state(rules: MatchRules, fighter_count: int, seed: in
 		var f := state.fighters[i]
 		f.stocks = rules.stocks
 		_spawn(f, i, rules)
-	state.prop_timer = Weapons.FIRST_BOX_FRAMES
+	state.prop_timer = rules.first_box_frames
 	return state
 
 
@@ -150,6 +152,11 @@ static func _update_fighter(state: GameState, f: Fighter, index: int, input: int
 		f.root_frames = maxi(0, f.root_frames - Weapons.ROOT_PRESS_FRAMES)
 		if f.root_frames == 0:
 			f.stun_weapon = 0
+	# And shakes a bucket 20 frames sooner off.
+	if f.bucket_frames > 0 and (pressed & (Buttons.LIGHT | Buttons.HEAVY)) != 0:
+		f.bucket_frames = maxi(0, f.bucket_frames - Weapons.BUCKET_PRESS_FRAMES)
+		if f.bucket_frames == 0:
+			_drop_bucket(state, index, f.facing, Weapons.BUCKET_DROP_VX, 0, rules)
 
 	var gravity := true
 	match f.action:
@@ -206,6 +213,10 @@ static func _tick_timers(state: GameState, f: Fighter, index: int, rules: MatchR
 		f.root_frames -= 1
 		if f.root_frames == 0:
 			f.stun_weapon = 0
+	if f.bucket_frames > 0:
+		f.bucket_frames -= 1
+		if f.bucket_frames == 0:
+			_drop_bucket(state, index, f.facing, Weapons.BUCKET_DROP_VX, 0, rules)
 	if f.dot_frames > 0:
 		if (state.frame + index) % WeaponTable.ROWS[f.dot_weapon][WeaponTable.C_DOT_EVERY] == 0:
 			_dot_tick(state, f, index, rules)
@@ -261,6 +272,8 @@ static func _end_hold(f: Fighter) -> void:
 static func _handle_control(state: GameState, f: Fighter, input: int, pressed: int, rules: MatchRules) -> bool:
 	var t := rules.tuning
 	var dir := _horizontal(input)
+	if f.bucket_frames > 0:
+		dir = -dir # a bucket over the head: blind, left and right swapped
 	if dir != 0:
 		f.facing = dir
 
@@ -282,7 +295,11 @@ static func _handle_control(state: GameState, f: Fighter, input: int, pressed: i
 	var move: int = MoveData.Id.NONE
 	f.flurry_next = MoveData.Id.NONE
 	var both := Buttons.LIGHT | Buttons.HEAVY
-	if f.weapon != Weapons.NONE:
+	if f.bucket_frames > 0:
+		# Blind: no attacks, throws or pickups. Only the recovery, to get back from off a ledge.
+		if (pressed & Buttons.HEAVY) != 0 and (input & Buttons.UP) != 0 and not f.grounded:
+			move = _heavy_for(f, input, dir)
+	elif f.weapon != Weapons.NONE:
 		move = _armed_move(f, input, pressed)
 	elif rules.flurry and (pressed & both) == both and (input & Buttons.UP) == 0:
 		# The fist flurry: the match's own random stream picks it, so every device agrees and
@@ -517,6 +534,7 @@ const CONTACT_HIT := 0
 const CONTACT_PARRIED := 1
 const CONTACT_BLOCKED := 2
 const CONTACT_PROP := 3
+const CONTACT_CROWD := 4 # a hit of a crowd row's swing that hit two or more fighters at once
 
 
 ## Finds every attacker whose active hitbox touches another fighter or a breakable prop, then
@@ -614,6 +632,18 @@ static func _resolve_hits(state: GameState, frozen: Array[bool], rules: MatchRul
 				contact_move.append(atk.move)
 				contact_kind.append(CONTACT_PROP)
 
+		# A crowd row (the bats) that hits two or more fighters with one swing makes every one of
+		# those hits a sweet spot: the home run.
+		if atk_row[WeaponTable.C_CROWD] != 0:
+			var struck := 0
+			for i in range(first_at, contact_attacker.size()):
+				if contact_kind[i] == CONTACT_HIT:
+					struck += 1
+			if struck >= 2:
+				for i in range(first_at, contact_attacker.size()):
+					if contact_kind[i] == CONTACT_HIT:
+						contact_kind[i] = CONTACT_CROWD
+
 	# Parries before blocks before hits: an attacker parried by one fighter and hit by another on the
 	# same frame ends up knocked back, not just stunned.
 	for i in contact_attacker.size():
@@ -625,9 +655,15 @@ static func _resolve_hits(state: GameState, frozen: Array[bool], rules: MatchRul
 	for i in contact_attacker.size():
 		if contact_kind[i] == CONTACT_PROP:
 			_swing_prop(state, contact_attacker[i], contact_target[i], contact_move[i])
+	# A swing spends its supply once, on the first fighter it hits (an attacker's contacts are
+	# together), however many it hits, and even when it also broke a prop or was blocked.
+	var spent_by := -1
 	for i in contact_attacker.size():
-		if contact_kind[i] == CONTACT_HIT:
-			_apply_hit(state, contact_attacker[i], contact_target[i], contact_move[i], rules)
+		if contact_kind[i] != CONTACT_HIT and contact_kind[i] != CONTACT_CROWD:
+			continue
+		var spend := contact_attacker[i] != spent_by
+		spent_by = contact_attacker[i]
+		_apply_hit(state, contact_attacker[i], contact_target[i], contact_move[i], contact_kind[i] == CONTACT_CROWD, spend, rules)
 
 
 ## A guard is up: the fighter's move is a guard (or the Parat's held guard) on one of its guarding
@@ -813,8 +849,11 @@ class Hit:
 		sweet = true
 
 
-## A fighter's move connects: fists, or a weapon's swing or blast.
-static func _apply_hit(state: GameState, attacker: int, target: int, move: int, rules: MatchRules) -> void:
+## A fighter's move connects: fists, or a weapon's swing or blast. A swing spends its supply once
+## (spend: its first fighter hit), however many it hits; a crowd hit (the home run) is a sweet spot. The next
+## melee hit on a fighter with a bucket over their head (but the Balti's own) kicks it off: a sweet
+## spot with more base knockback, the most from fists.
+static func _apply_hit(state: GameState, attacker: int, target: int, move: int, crowd: bool, spend: bool, rules: MatchRules) -> void:
 	var fighters := state.fighters
 	var atk := fighters[attacker]
 	var def := fighters[target]
@@ -834,23 +873,34 @@ static func _apply_hit(state: GameState, attacker: int, target: int, move: int, 
 	if row_id != 0:
 		weapon = atk.weapon
 		hit.flags(WeaponTable.ROWS[row_id])
-		_melee_weapon_hit(atk, def, WeaponTable.ROWS[row_id], hit, rules)
+		_melee_weapon_hit(atk, def, WeaponTable.ROWS[row_id], hit, spend, rules)
+		if crowd and not hit.sweet:
+			_sweet_hit(WeaponTable.ROWS[row_id], hit)
+	if def.bucket_frames > 0 and weapon != WeaponTable.BALTI:
+		if not hit.sweet:
+			hit.sweeten()
+		var pct := Weapons.BUCKET_KICK_KB_PERCENT if row_id == 0 else Weapons.BUCKET_SWING_KB_PERCENT
+		hit.base_knockback = hit.base_knockback * pct / 100
+		hit.hitstun_bonus += Weapons.BUCKET_KICK_STUN
+		hit.effect = WeaponTable.EFFECT_NONE # the kick never puts a bucket back on or holds
+		_drop_bucket(state, target, side, Weapons.BUCKET_FLY_VX, Weapons.BUCKET_FLY_VY, rules)
 	if weapon != Weapons.NONE and rules.signature_of(attacker) == weapon:
 		hit.percent = hit.percent * Weapons.SIGNATURE_PERCENT / 100
 	hit.weapon = weapon
 	_land_hit(state, attacker, target, hit, side, true, rules)
 
 
-## A swing's or a blast's row rules. A row that spends per hit loses one. Beyond its far distance a
+## A swing's or a blast's row rules. A row that spends per hit loses one, on the swing's first fighter
+## hit (spend) only. Beyond its far distance a
 ## blast does its far damage (the shotgun past 3 m). Otherwise its sweet spot: hitting someone in the
 ## middle of their own attack, the tip (at least so far away), point blank (at most so far), a target
 ## in the air, or a target facing away from the attacker (from behind). A sweet hit is 1.25x; the
 ## row may also give it its own launch angle (the bat's flat "six") and extra hitstun (the belan's
 ## dizzy).
-static func _melee_weapon_hit(atk: Fighter, def: Fighter, row: PackedInt64Array, hit: Hit, rules: MatchRules) -> void:
+static func _melee_weapon_hit(atk: Fighter, def: Fighter, row: PackedInt64Array, hit: Hit, spend: bool, rules: MatchRules) -> void:
 	var hurt := hurtbox(def, rules.tuning)
 	var near := hurt.min_x - atk.pos_x if atk.facing > 0 else atk.pos_x - hurt.max_x
-	if row[WeaponTable.C_SPEND] == WeaponTable.SPEND_HIT and atk.weapon_supply > 0:
+	if spend and row[WeaponTable.C_SPEND] == WeaponTable.SPEND_HIT and atk.weapon_supply > 0:
 		atk.weapon_supply -= 1
 
 	var sweet := false
@@ -869,9 +919,12 @@ static func _melee_weapon_hit(atk: Fighter, def: Fighter, row: PackedInt64Array,
 		sweet = def.facing == (1 if def.pos_x > atk.pos_x else (-1 if def.pos_x < atk.pos_x else atk.facing))
 	if row[WeaponTable.C_SWEET_ONLY] != 0 and not sweet:
 		hit.effect = WeaponTable.EFFECT_NONE # the Chimta disarms with its tip only
-	if not sweet:
-		return
+	if sweet:
+		_sweet_hit(row, hit)
 
+
+## A swing's sweet spot: 1.25x, the row's own sweet launch angle if it has one, and its sweet hitstun.
+static func _sweet_hit(row: PackedInt64Array, hit: Hit) -> void:
 	hit.sweeten()
 	if row[WeaponTable.C_SWEET_X] != 0 or row[WeaponTable.C_SWEET_Y] != 0:
 		hit.launch_x = row[WeaponTable.C_SWEET_X]
@@ -1002,7 +1055,59 @@ static func _apply_effect(state: GameState, attacker: int, target: int, hit: Hit
 		WeaponTable.EFFECT_SWAP:
 			_swap(state, attacker, target, rules)
 			return false
+		WeaponTable.EFFECT_BUCKET:
+			# Over the head: blind, no attacks or pickups until it is shaken or kicked off. The bucket
+			# leaves the swinger's hand. On the ground it stays put (no knockback), set up for the kick.
+			def.bucket_frames = n
+			def.bucket_by = attacker + 1
+			var swinger := state.fighters[attacker]
+			if attacker != target and swinger.weapon == hit.weapon:
+				swinger.weapon = Weapons.NONE
+				swinger.weapon_supply = 0
+				swinger.burst_shots = 0
+				swinger.streak = 0
+				swinger.streak_target = 0
+			if not def.grounded:
+				return false
+			if def.action == A_ATTACK:
+				def.action = A_IDLE # the bucket cuts their swing short
+				def.move = MoveData.Id.NONE
+				def.flurry_next = MoveData.Id.NONE
+				def.action_frame = 0
+			return true
+		WeaponTable.EFFECT_FLATTEN:
+			# A hammer on someone standing flattens them: a stun hold, no knockback. In the air, or
+			# still stun-immune from the last one, it is an ordinary launch.
+			if not can_hold:
+				return false
+			_stun(def, n, hit.weapon, rules)
+			def.stun_immune = n + Weapons.HOLD_IMMUNE_FRAMES
+			return true
 	return false
+
+
+## The bucket comes off: a loose Balti flying off at (vx * side, vy), which the wearer can't pick
+## straight back up. With no prop slot free it is just gone.
+static func _drop_bucket(state: GameState, target: int, side: int, vx: int, vy: int, rules: MatchRules) -> void:
+	var def := state.fighters[target]
+	def.bucket_frames = 0
+	def.bucket_by = 0
+	var slot := _free_slot(state, false)
+	if slot < 0:
+		return
+	var p := state.props[slot]
+	p.clear()
+	p.kind = Weapons.PROP_ITEM
+	p.weapon = WeaponTable.BALTI
+	p.supply = WeaponTable.ROWS[WeaponTable.BALTI][WeaponTable.C_SUPPLY]
+	p.owner = -1
+	p.pos_x = def.pos_x
+	p.pos_y = def.pos_y + rules.tuning.height
+	p.vel_x = vx * side
+	p.vel_y = vy
+	p.grounded = false
+	p.ignore_fighter = target + 1
+	p.ignore_timer = Weapons.NO_SWAP_BACK_FRAMES
 
 
 ## The swap (the Swap Ray): the attacker (the shot's owner) and the target change places, both
@@ -1907,8 +2012,10 @@ static func _update_props(state: GameState, frozen: Array[bool], rules: MatchRul
 					if p.ignore_timer == 0:
 						p.ignore_fighter = 0
 				_fall(p, rules.stage, Weapons.SHOT_GRAVITY, true)
+				if p.grounded:
+					p.vel_x = 0 # a knocked-off bucket stops where it lands
 				p.timer += 1
-				if p.timer >= Weapons.ITEM_LIFE_FRAMES or not rules.stage.blast_zone.contains(p.pos_x, p.pos_y):
+				if p.timer >= rules.item_life_frames or not rules.stage.blast_zone.contains(p.pos_x, p.pos_y):
 					p.clear()
 			Weapons.PROP_PENDING_BOX:
 				p.timer -= 1
@@ -2584,10 +2691,20 @@ static func _pull(state: GameState, p: Prop, row: PackedInt64Array, rules: Match
 		var f := fighters[d]
 		if not f.is_active() or is_intangible(f, rules.tuning):
 			continue
+		if p.owner >= 0 and allies(rules, p.owner, d):
+			continue # never its thrower or their team
 		var dx := p.pos_x - f.pos_x
-		if absi(dx) > reach or absi(f.pos_y + rules.tuning.height / 2 - cy) > reach:
+		var dy := cy - (f.pos_y + rules.tuning.height / 2)
+		var dist := maxi(absi(dx), absi(dy))
+		if dist >= reach:
 			continue
-		f.pos_x += clampi(dx, -pull, pull)
+		# Strongest at the centre, falling off evenly to nothing at its reach.
+		var s := Fx.div(Fx.mul(pull, reach - dist), reach)
+		f.pos_x += clampi(dx, -s, s)
+		# In the air, up or down too: feet to the hole's own foot, never past it, so a fighter pulled
+		# down lands on the floor the hole lies on instead of sinking through it.
+		if not f.grounded:
+			f.pos_y += clampi(p.pos_y - f.pos_y, -s, s)
 
 
 ## A projectile hits a fighter, its owner included, with its row's numbers (a thrown weapon: the
@@ -2652,6 +2769,7 @@ static func _explode(state: GameState, index: int, direct: int, rules: MatchRule
 	var px := p.pos_x
 	var py := p.pos_y
 	var owner := p.owner
+	var p_shot := p.shot
 	var left := Weapons.left_flight(row)
 	var saved: Prop = null
 	if left != Weapons.SHOT_NONE:
@@ -2671,6 +2789,8 @@ static func _explode(state: GameState, index: int, direct: int, rules: MatchRule
 				continue
 			if d != owner and owner >= 0 and allies(rules, owner, d):
 				continue # it hurts its thrower, never their team
+			if d == owner and p_shot == Weapons.SHOT_HOLE:
+				continue # a black hole never takes its own thrower
 			if not blast.overlaps(hurtbox(def, rules.tuning)):
 				continue
 			if guarding(def) and faces_toward(def, px):
@@ -2841,7 +2961,7 @@ static func _pickups(state: GameState, rules: MatchRules) -> void:
 		var best_dist := 0
 		for d in fighters.size():
 			var f := fighters[d]
-			if not f.is_active() or f.action == A_ATTACK or p.ignore_fighter == d + 1:
+			if not f.is_active() or f.action == A_ATTACK or p.ignore_fighter == d + 1 or f.bucket_frames > 0:
 				continue
 			if not box.overlaps(hurtbox(f, rules.tuning)):
 				continue
@@ -2873,13 +2993,26 @@ static func _pickups(state: GameState, rules: MatchRules) -> void:
 		taker.streak_target = 0
 
 
-## Drops a new Prop Box when one is due and there's room under the cap.
+## Drops a new Prop Box when one is due and there's room under the cap, and a battle royale's loot
+## wave (MatchRules.loot_wave boxes at once) on the frame the ring starts to close and the frame it
+## reaches its smallest.
 static func _drop_boxes(state: GameState, rules: MatchRules) -> void:
 	var on_stage := 0
 	for p in state.props:
 		if p.kind == Weapons.PROP_BOX or p.kind == Weapons.PROP_ITEM or p.kind == Weapons.PROP_PENDING_BOX:
 			on_stage += 1
-	if on_stage >= Weapons.cap(state.fighters.size()):
+	var cap := Weapons.cap(state.fighters.size(), rules.crate_cap_bonus)
+	if rules.loot_wave > 0 and rules.ring_close_frames > 0 \
+			and (state.frame == rules.ring_hold_frames or state.frame == rules.ring_hold_frames + rules.ring_close_frames):
+		var k := 0
+		while k < rules.loot_wave and on_stage < cap:
+			var wave_slot := _free_slot(state, false)
+			if wave_slot < 0:
+				break
+			_drop_box(state, rules, wave_slot)
+			on_stage += 1
+			k += 1
+	if on_stage >= cap:
 		return # the timer waits while the cap is full
 
 	if state.prop_timer > 0:
@@ -2890,16 +3023,47 @@ static func _drop_boxes(state: GameState, rules: MatchRules) -> void:
 	if slot < 0:
 		return
 
-	var weapon := _pick_crate(state)
+	_drop_box(state, rules, slot)
+	state.prop_timer = _rand_range(state, rules.box_interval_min, rules.box_interval_max)
+
+
+## A new box in this slot, with the next crate weapon.
+static func _drop_box(state: GameState, rules: MatchRules, slot: int) -> void:
+	var weapon := _pick_crate(state, rules)
 	_place_box(state, rules, slot, weapon, Weapons.supply_of(weapon))
 	state.last_box_weapon = weapon
-	state.prop_timer = _rand_range(state, Weapons.BOX_INTERVAL_MIN, Weapons.BOX_INTERVAL_MAX)
 
 
 ## Any weapon a crate can hold but the last box's, by weight: a row's share of crates is its weight
-## (2, or 1 for the utility rows, which so come half as often). One draw a box.
-static func _pick_crate(state: GameState) -> int:
+## (2, or 1 for the utility rows, which so come half as often). One draw a box. With
+## MatchRules.crate_deck, only the weapons not yet dropped in this round of the deck; when every one
+## has, the deck starts again (still never the last box's).
+static func _pick_crate(state: GameState, rules: MatchRules) -> int:
 	var list := Weapons.crate_list()
+	if not rules.crate_deck:
+		return _pick_from(state, list)
+	var total := _deck_weight(state, list)
+	if total <= 0:
+		state.crate_seen0 = 0
+		state.crate_seen1 = 0
+		state.crate_seen2 = 0
+		state.crate_seen3 = 0
+		total = _deck_weight(state, list)
+		if total <= 0:
+			return _pick_from(state, list) # a deck of one
+	var r := _rand_range(state, 0, total)
+	for k in list.size():
+		if crate_seen(state, k) or list[k] == state.last_box_weapon:
+			continue
+		r -= WeaponTable.ROWS[list[k]][WeaponTable.C_WEIGHT]
+		if r < 0:
+			_mark_crate_seen(state, k)
+			return list[k]
+	return list[list.size() - 1]
+
+
+## The plain pick over the list in id order, the last box's left out.
+static func _pick_from(state: GameState, list: PackedInt32Array) -> int:
 	var total := 0
 	for w in list:
 		if w != state.last_box_weapon:
@@ -2916,30 +3080,73 @@ static func _pick_crate(state: GameState) -> int:
 	return list[list.size() - 1]
 
 
+## The weight of the crate weapons the deck can still give, the last box's left out.
+static func _deck_weight(state: GameState, list: PackedInt32Array) -> int:
+	var total := 0
+	for k in list.size():
+		if not crate_seen(state, k) and list[k] != state.last_box_weapon:
+			total += WeaponTable.ROWS[list[k]][WeaponTable.C_WEIGHT]
+	return total
+
+
+## Whether Weapons.crate_list()[k] has dropped in this round of the crate deck.
+static func crate_seen(state: GameState, k: int) -> bool:
+	var word: int
+	match k >> 5:
+		0: word = state.crate_seen0
+		1: word = state.crate_seen1
+		2: word = state.crate_seen2
+		_: word = state.crate_seen3
+	return ((word >> (k & 31)) & 1) != 0
+
+
+static func _mark_crate_seen(state: GameState, k: int) -> void:
+	var bit := 1 << (k & 31)
+	match k >> 5:
+		0: state.crate_seen0 |= bit
+		1: state.crate_seen1 |= bit
+		2: state.crate_seen2 |= bit
+		_: state.crate_seen3 |= bit
+
+
 ## A box above a random point on a platform (chosen by width, at least 0.5 m from its ends), 6 m
-## up, so it lands quickly.
+## up, so it lands quickly. With MatchRules.crate_in_ring and a ring, only on the parts of platforms
+## inside the ring now (chosen by that part's width); if no platform reaches into it, anywhere as
+## before.
 static func _place_box(state: GameState, rules: MatchRules, slot: int, weapon: int, supply: int) -> void:
 	var platforms := rules.stage.platforms
 	var min_width := Weapons.EDGE_MARGIN * 2 + Fx.ONE
+	var in_ring := rules.crate_in_ring and rules.ring_close_frames > 0
+	var half := ring_half(rules, state.frame) if in_ring else 0
 	var total := 0
-	for r in platforms:
-		var w := r.max_x - r.min_x
-		if w >= min_width:
-			total += w >> 12
+	if in_ring:
+		for r in platforms:
+			total += _box_weight(r, min_width, true, half)
+		if total <= 0:
+			in_ring = false
+	if not in_ring:
+		for r in platforms:
+			total += _box_weight(r, min_width, false, half)
 	var chosen := 0
 	if total > 0:
 		var roll := _rand_range(state, 0, total)
 		for i in platforms.size():
-			var w := platforms[i].max_x - platforms[i].min_x
-			if w < min_width:
+			var w := _box_weight(platforms[i], min_width, in_ring, half)
+			if w <= 0:
 				continue
-			roll -= w >> 12
+			roll -= w
 			if roll < 0:
 				chosen = i
 				break
 	var plat := platforms[chosen]
-	var span := plat.max_x - plat.min_x - Weapons.EDGE_MARGIN * 2
-	var x := plat.min_x + Weapons.EDGE_MARGIN + _rand_range(state, 0, span) if span > 0 else (plat.min_x + plat.max_x) / 2
+	var x: int
+	if in_ring:
+		var lo := maxi(plat.min_x + Weapons.EDGE_MARGIN, -half)
+		var hi := mini(plat.max_x - Weapons.EDGE_MARGIN, half)
+		x = lo + _rand_range(state, 0, hi - lo)
+	else:
+		var span := plat.max_x - plat.min_x - Weapons.EDGE_MARGIN * 2
+		x = plat.min_x + Weapons.EDGE_MARGIN + _rand_range(state, 0, span) if span > 0 else (plat.min_x + plat.max_x) / 2
 	var y := mini(plat.max_y + Weapons.BOX_DROP_HEIGHT, rules.stage.blast_zone.max_y - Fx.from_int(2))
 	var p := state.props[slot]
 	p.clear()
@@ -2949,6 +3156,19 @@ static func _place_box(state: GameState, rules: MatchRules, slot: int, weapon: i
 	p.owner = -1
 	p.pos_x = x
 	p.pos_y = y
+
+
+## A platform's share of the boxes: its width in 1/16 m if a box fits on it, else 0; in the ring, the
+## width of its part inside [-half, half], 0.5 m in from its ends.
+static func _box_weight(r: FxRect, min_width: int, in_ring: bool, half: int) -> int:
+	var w := r.max_x - r.min_x
+	if w < min_width:
+		return 0
+	if not in_ring:
+		return w >> 12
+	var lo := maxi(r.min_x + Weapons.EDGE_MARGIN, -half)
+	var hi := mini(r.max_x - Weapons.EDGE_MARGIN, half)
+	return (hi - lo) >> 12 if hi > lo else 0
 
 
 ## A fighter leaving the blast zone with a weapon: it comes back in a box 1 s later, with the ammo

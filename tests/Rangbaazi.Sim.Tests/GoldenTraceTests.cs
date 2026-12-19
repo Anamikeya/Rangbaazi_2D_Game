@@ -48,8 +48,8 @@ public class GoldenTraceTests
     /// </summary>
     private static readonly WeaponId[][] BigRoomLists =
     {
-        new[] { WeaponId.BlackHoleBomb, WeaponId.TiffinStack, WeaponId.Bow, WeaponId.RubberChickenLauncher, WeaponId.SteelTumbler, WeaponId.Uzi,
-            WeaponId.Chakram, WeaponId.BlackHoleBomb },
+        new[] { WeaponId.Mines, WeaponId.TiffinStack, WeaponId.Bow, WeaponId.RubberChickenLauncher, WeaponId.SteelTumbler, WeaponId.Uzi,
+            WeaponId.Chakram, WeaponId.Mines },
         new[] { WeaponId.Trampoline, WeaponId.TiffinStack, WeaponId.PortalDisc, WeaponId.Bow, WeaponId.Trampoline, WeaponId.RubberChickenLauncher,
             WeaponId.DecoyCrate, WeaponId.SteelTumbler },
     };
@@ -76,7 +76,7 @@ public class GoldenTraceTests
         new("newer_weapons_bots_4p", 4, 17, 3600, true, new[] { CpuLevel.Hard, CpuLevel.Normal, CpuLevel.Hard, CpuLevel.Easy }, 0,
             Weapons: true, Signatures: SomeSignatures, ArmNewer: true),
         // 99 stocks: nobody is out before the end, so every weapon is played (Coverage checks it).
-        new("all_weapons_random_4p", 4, 41, AllWeaponsFrames, true, null, 37, Weapons: true, Signatures: SomeSignatures, ArmEvery: 90, HoldLight: 3,
+        new("all_weapons_random_4p", 4, 41, AllWeaponsFrames, true, null, 50, Weapons: true, Signatures: SomeSignatures, ArmEvery: 90, HoldLight: 3,
             Stocks: 99),
         new("all_weapons_bots_4p", 4, 43, AllWeaponsFrames, true, new[] { CpuLevel.Hard, CpuLevel.Normal, CpuLevel.Hard, CpuLevel.Easy }, 0,
             Weapons: true, Signatures: SomeSignatures, ArmEvery: 90, Stocks: 99),
@@ -120,6 +120,10 @@ public class GoldenTraceTests
                 Weapons = true, Flurry = true, Hazards = true, Signatures = s.Signatures, Teams = s.Teams,
                 RingHoldFrames = s.RingHold, RingCloseFrames = s.RingClose, RingMinHalf = royale.RingMinHalf, RingTickFrames = royale.RingTickFrames,
                 RingEndHoldFrames = s.RingEndHold, RingEndCloseFrames = s.RingEndClose,
+                // Royale loot (fun pass v1): the deck, faster crates, the bigger cap, crates in the ring, the loot waves.
+                CrateDeck = royale.CrateDeck, FirstBoxFrames = royale.FirstBoxFrames, BoxIntervalMin = royale.BoxIntervalMin,
+                BoxIntervalMax = royale.BoxIntervalMax, CrateCapBonus = royale.CrateCapBonus, CrateInRing = royale.CrateInRing,
+                ItemLifeFrames = royale.ItemLifeFrames, LootWave = royale.LootWave,
             };
         }
         if (s.TimeLimit <= 0)

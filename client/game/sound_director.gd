@@ -91,6 +91,8 @@ var _streak_frame := -100000
 var _others_loud := 0
 var _hit_near := false
 var _picked := false # a fighter took a weapon on this frame
+var _crowd := 0 # fighters a crowd swing (a bat) sweet-spotted on this frame
+var _holes := 0 # black holes pulling last frame
 
 ## Nothing plays while this is set (the app is in the background, the tab is hidden).
 var suspended := false
@@ -125,6 +127,8 @@ class Seen:
 	var jump_at := -100000
 	var launch := false
 	var odd_shot := false
+	var bucket := 0
+	var flat := false
 
 	func take(f: Fighter) -> void:
 		action = f.action
@@ -142,6 +146,8 @@ class Seen:
 		slow = f.slow_frames
 		root = f.root_frames
 		dot = f.dot_frames
+		bucket = f.bucket_frames
+		flat = FighterPainter.is_flat(f)
 
 
 func _ready() -> void:
@@ -707,6 +713,7 @@ func observe(state: GameState, characters: PackedStringArray, you: int, frames_l
 	_others_loud = 0
 	_hit_near = false
 	_picked = false
+	_crowd = 0
 	var fell := false
 	# You first, so that a crowd never uses up the voices your own sounds need.
 	if you >= 0:
@@ -725,7 +732,10 @@ func observe(state: GameState, characters: PackedStringArray, you: int, frames_l
 		# The most seen: in an online duel a guessed KO can be taken back, then happen.
 		_your_kos = maxi(_your_kos, kos)
 
+	if _crowd >= 2:
+		_emit("roar", Pool.STING, -2.0, 1.0) # HOME RUN!
 	_watch_bursts(state, gap)
+	_watch_holes(state)
 	_watch_crates(state)
 	_watch_clock(state, frames_left)
 	_watch_ring(state, before, rules)
@@ -837,6 +847,10 @@ func _watch(state: GameState, i: int, characters: PackedStringArray, is_you: boo
 				_hit(f, s, is_you, near, pan)
 				loud = true
 			s.launch = true
+			if f.last_hit_sweet and ArenaView._crowd_row(f.last_hit_weapon):
+				_crowd += 1
+			if s.bucket > 0 and f.bucket_frames == 0:
+				_emit("clang", Pool.MAIN, near + 1.0, randf_range(0.95, 1.05), pan) # kicked off the head
 		elif rose == 0 and f.josh > s.josh and same_life and state.frame - s.tick_at >= 20 and (is_you or absf(dx) < 8.0):
 			# Josh rising with no hit: poison, burn or the ring.
 			s.tick_at = state.frame
@@ -855,11 +869,18 @@ func _watch(state: GameState, i: int, characters: PackedStringArray, is_you: boo
 			if f.stun_weapon == 0:
 				_emit("parry", Pool.MAIN, near + 2.0, 1.0, pan)
 				_emit("ting", Pool.MAIN, near - 3.0, 1.2, pan)
+			elif FighterPainter.is_flat(f):
+				_emit("sub_drop", Pool.MAIN, near - 2.0, 1.2, pan) # flattened by a hammer
 			else:
 				_emit("zap", Pool.MAIN, near - 2.0, 0.7, pan) # held by a weapon
 			loud = true
 		if f.armor_frames > 0 and s.armor == 0:
 			_emit("guts", Pool.MAIN, near, 1.0, pan)
+		# A bucket going on over the head (a hollow bonk), and a pancake let up (a boing).
+		if f.bucket_frames > 0 and s.bucket == 0:
+			_emit("clang", Pool.MAIN, near - 3.0, 0.7, pan)
+		if s.flat and not FighterPainter.is_flat(f) and f.action != Fighter.Action.HITSTUN:
+			_emit("boing", Pool.MAIN, near - 2.0, randf_range(0.95, 1.08), pan)
 		if f.action == Fighter.Action.DODGE and s.action != Fighter.Action.DODGE:
 			_emit("whoosh", Pool.MAIN if is_you else Pool.LOW, near - 3.0, randf_range(0.95, 1.1), pan)
 		# Statuses taking hold.
@@ -986,6 +1007,20 @@ func _watch_bursts(state: GameState, gap: int) -> void:
 			_hit_near = true
 	else:
 		_emit("boom", Pool.MAIN, -8.0 + away, 1.6, dx / PAN_METRES)
+
+
+## A black hole starting to pull: a rising whoosh.
+func _watch_holes(state: GameState) -> void:
+	var pulling := 0
+	var at := 0.0
+	for p in state.props:
+		if p.kind == Weapons.PROP_SHOT and p.shot == Weapons.SHOT_HOLE and p.timer <= WeaponTable.ROWS[Weapons.shot_row(p)][WeaponTable.C_PULL_FRAMES]:
+			pulling += 1
+			at = Fx.to_float(p.pos_x)
+	if pulling > _holes:
+		var dx := at - _listener_x
+		_emit("suck", Pool.MAIN, -1.0 + falloff(dx) * 0.4, 1.0, dx / PAN_METRES)
+	_holes = pulling
 
 
 func _count_props(state: GameState) -> void:

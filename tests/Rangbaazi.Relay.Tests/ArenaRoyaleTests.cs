@@ -14,7 +14,7 @@ namespace Rangbaazi.Relay.Tests;
 /// </summary>
 public sealed class ArenaRoyaleTests : IDisposable
 {
-    private const int OldGame = 7; // 0.2.4: timed rooms only
+    private const int OldGame = ArenaLimits.MinProtocolVersion - 1; // 8: before fun pass v1, turned away from every room
 
     private readonly ArenaServer _server = new(RelayHost.TestOptions, NullLogger<ArenaServer>.Instance);
 
@@ -121,7 +121,7 @@ public sealed class ArenaRoyaleTests : IDisposable
         JsonElement lobby = Json(ArenaMessages.Lobby(room, me));
         Assert.Equal("timed", Mode(lobby));
         Assert.Equal(3, Lives(lobby));
-        Assert.Equal((7, 8, 8), (ArenaLimits.MinProtocolVersion, ArenaLimits.ProtocolVersion, ArenaLimits.RoyaleProtocolVersion));
+        Assert.Equal((9, 9, 9), (ArenaLimits.MinProtocolVersion, ArenaLimits.ProtocolVersion, ArenaLimits.RoyaleProtocolVersion));
     }
 
     [Fact]
@@ -388,7 +388,7 @@ public sealed class ArenaRoyaleTests : IDisposable
     {
         long grace = (long)RelayHost.TestOptions.EmptyRoomGrace.TotalMilliseconds;
         long t0 = Environment.TickCount64;
-        Assert.Equal(ArenaJoinOutcome.Joined, Join("KEPT", true, 8, out ArenaConnection host));
+        Assert.Equal(ArenaJoinOutcome.Joined, Join("KEPT", true, ArenaLimits.ProtocolVersion, out ArenaConnection host));
         ArenaRoom room = host.Room!;
         Assert.True(_server.Request(host, new ArenaRequest("bots", 4)));
         Assert.True(_server.Request(host, new ArenaRequest("mode", 0, "royale")));
@@ -405,7 +405,7 @@ public sealed class ArenaRoyaleTests : IDisposable
         Assert.True(room.IsEmpty);
         Assert.Equal(t0, room.EmptySinceMs);
 
-        Assert.Equal(ArenaJoinOutcome.Joined, Join("KEPT", true, 8, out ArenaConnection back));
+        Assert.Equal(ArenaJoinOutcome.Joined, Join("KEPT", true, ArenaLimits.ProtocolVersion, out ArenaConnection back));
         Assert.Same(room, back.Room);
         Assert.Same(back.Player, room.Host);
         Assert.Equal((ArenaMode.Royale, 5, 4), (room.Mode, room.Lives, room.BotCount));
@@ -417,8 +417,8 @@ public sealed class ArenaRoyaleTests : IDisposable
     [Fact]
     public void The_next_host_inherits_the_mode_and_can_change_it()
     {
-        Join("PASSON", true, 8, out ArenaConnection host);
-        Join("PASSON", false, 8, out ArenaConnection guest);
+        Join("PASSON", true, ArenaLimits.ProtocolVersion, out ArenaConnection host);
+        Join("PASSON", false, ArenaLimits.ProtocolVersion, out ArenaConnection guest);
         ArenaRoom room = host.Room!;
         _server.Request(host, new ArenaRequest("mode", 0, "royale"));
         _server.Request(host, new ArenaRequest("lives", 4));
@@ -502,48 +502,31 @@ public sealed class ArenaRoyaleTests : IDisposable
         Assert.Equal("big", (await NextJson(owner, "start")).GetProperty("size").GetString());
     }
 
+    // Fun pass v1 changed the sim under every mode, so the oldest game let in (MinProtocolVersion) is
+    // also the oldest that can play a royale: an older one is turned away at the door, timed room or not.
+
     [Fact]
-    public async Task A_protocol_7_game_plays_timed_rooms_and_holds_the_mode_at_timed()
+    public async Task A_game_from_before_the_fun_pass_is_turned_away_from_a_timed_room()
     {
         await using RelayHost host = await RelayHost.StartAsync();
         using RelayClient owner = await Connect(host, "MIXED", true, "Ravi");
-        await NextJson(owner, "lobby");
+        Assert.Equal("timed", Mode(await NextJson(owner, "lobby")));
         using RelayClient old = await Connect(host, "MIXED", false, "Old", OldGame);
-        JsonElement lobby = await NextJson(old, "lobby");
-        Assert.True(lobby.GetProperty("protocol").GetInt32() >= OldGame); // it stops at a server with a lower one
-        await LobbyWhere(owner, l => l.GetProperty("players").GetArrayLength() == 2);
-
-        await owner.SendTextAsync("{\"type\":\"mode\",\"id\":\"royale\"}");
-        await ExpectError(owner, "update_needed", "Someone in the room needs to update the game first.");
-        await owner.SendTextAsync("{\"type\":\"settings\",\"minutes\":12}");
-        Assert.Equal("timed", Mode(await LobbyWhere(old, l => l.GetProperty("minutes").GetInt32() == 12)));
-
-        await owner.SendTextAsync("{\"type\":\"start\"}");
-        JsonElement start = await NextJson(old, "start");
-        Assert.Equal(1, start.GetProperty("you").GetInt32());
-        Assert.Equal(12 * 60 * 60, start.GetProperty("time_limit_frames").GetInt32());
-        for (int i = 0; i < 30; i++)
-        {
-            Received r = await old.ReceiveAsync();
-            if (r.Type != WebSocketMessageType.Binary) continue;
-            Assert.Equal((ArenaBinary.State, (byte)2), (r.Data[0], r.Data[11]));
-            return;
-        }
-        Assert.Fail("no STATE for the protocol 7 game");
+        await ExpectOldClient(old);
     }
 
     [Fact]
-    public async Task A_protocol_7_game_can_host_and_6_is_turned_away_at_the_door()
+    public async Task A_game_from_before_the_fun_pass_cannot_host()
     {
         await using RelayHost host = await RelayHost.StartAsync();
         using RelayClient old = await Connect(host, "OLDHOST", true, "Old", OldGame);
-        await NextJson(old, "lobby");
-        using RelayClient older = await Connect(host, "OLDHOST", false, "Older", OldGame - 1);
-        await ExpectOldClient(older);
+        await ExpectOldClient(old);
+        using RelayClient current = await Connect(host, "OLDHOST", true, "New");
+        await NextJson(current, "lobby");
     }
 
     [Fact]
-    public async Task A_protocol_7_game_is_refused_by_a_royale_room_with_old_client()
+    public async Task A_game_from_before_the_fun_pass_is_refused_by_a_royale_room_with_old_client()
     {
         await using RelayHost host = await RelayHost.StartAsync();
         using RelayClient owner = await Connect(host, "NOOLD", true, "Ravi");
@@ -551,11 +534,7 @@ public sealed class ArenaRoyaleTests : IDisposable
         await LobbyWhere(owner, l => Mode(l) == "royale");
         using RelayClient old = await Connect(host, "NOOLD", false, "Old", OldGame);
         await ExpectOldClient(old);
-
-        // Back to the timed match, the same game gets in.
-        await owner.SendTextAsync("{\"type\":\"mode\",\"id\":\"timed\"}");
-        await LobbyWhere(owner, l => Mode(l) == "timed");
-        using RelayClient again = await Connect(host, "NOOLD", false, "Old", OldGame);
+        using RelayClient again = await Connect(host, "NOOLD", false, "New");
         Assert.Equal(2, (await NextJson(again, "lobby")).GetProperty("players").GetArrayLength());
     }
 

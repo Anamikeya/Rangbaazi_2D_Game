@@ -136,15 +136,17 @@ public class PlainWeaponTests
     [Theory]
     [InlineData(WeaponId.Gada, 150, 20)]
     [InlineData(WeaponId.SilBatta, 100, 23)]
-    public void ASwingThatHitsBothSidesHitsBehindAndCostsOnePerFighterHit(WeaponId w, int xCm, int damage)
+    public void ASwingThatHitsBothSidesHitsBehindAndCostsOnePerSwing(WeaponId w, int xCm, int damage)
     {
         GameState s = Standing(0, xCm, -xCm);
         Arm(s, 0, w);
         Fire(s, w);
         Assert.Equal(damage, s.Fighters[1].Josh);
         Assert.Equal(damage, s.Fighters[2].Josh);
-        Assert.True(s.Fighters[1].Velocity.X > Fix.Zero && s.Fighters[2].Velocity.X < Fix.Zero, "each is launched away from the wielder");
-        Assert.Equal(Weapons.Get(w).Supply - 2, s.Fighters[0].WeaponSupply);
+        // Both hammers flatten whoever stands in front of or behind them (fun pass v1).
+        Assert.Equal(FighterAction.Stunned, s.Fighters[1].Action);
+        Assert.Equal(FighterAction.Stunned, s.Fighters[2].Action);
+        Assert.Equal(Weapons.Get(w).Supply - 1, s.Fighters[0].WeaponSupply); // one supply a swing, however many it hits
     }
 
     [Fact]
@@ -647,7 +649,7 @@ public class PlainWeaponTests
         Assert.Equal(1, Count(s, ShotKind.Bomb));
         Prop grenade = s.Props.First(p => p.Kind == PropKind.Shot);
         Assert.True(grenade.Position.X > Cm(500), $"it is lobbed about 6 m: {grenade.Position.X}");
-        Assert.False(grenade.Grounded); // it bursts at the end of its arc, at about hand height, before it lands
+        Assert.True(grenade.Grounded); // the longer fuse (fun pass v1): it lands and sits a moment, time to run, before it bursts
         Step(s);
         Assert.Equal(0, Count(s, ShotKind.Bomb)); // its fuse after it left the hand
     }

@@ -191,7 +191,8 @@ public class GuardTrapWeaponTests
         Step(s, Buttons.Light, Buttons.Light);
         for (int i = 0; i < Weapons.Get(breaker).Startup; i++) Step(s, Buttons.Light);
         Assert.Equal(damage, s.Fighters[0].Josh);
-        Assert.Equal(FighterAction.Hitstun, s.Fighters[0].Action);
+        // Hit through the guard: the Wrench launches, the Sledgehammer flattens (fun pass v1).
+        Assert.Equal(breaker == WeaponId.Sledgehammer ? FighterAction.Stunned : FighterAction.Hitstun, s.Fighters[0].Action);
         Assert.Equal(8, s.Fighters[0].WeaponSupply); // not a block
     }
 

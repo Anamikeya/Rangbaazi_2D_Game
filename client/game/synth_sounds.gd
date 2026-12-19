@@ -19,7 +19,7 @@ const NAMES: Array[String] = [
 	"ready", "beep", "go", "thud", "sub_drop", "tick", "ting", "zap", "slice", "launch",
 	"spawn", "empty", "ko_reward", "out", "last_life", "heartbeat", "siren", "freeze", "sizzle",
 	"drop_whistle", "crate_pop", "join", "leave", "start", "final_ko", "victory", "defeat", "result",
-	"last_few", "final_duel",
+	"last_few", "final_duel", "clang", "boing", "roar", "suck",
 ]
 
 static var _streams: Dictionary = {} # name -> AudioStreamWAV (main thread only)
@@ -259,6 +259,27 @@ static func samples(name: String) -> PackedFloat32Array:
 			_noise(b, rng, 0.0, 0.12, 0.35, 34.0, true)
 			_tone(b, 0.16, 0.16, 587.0, 587.0, 0.5, 9.0, SOFT_SQUARE, 0.004)
 			_tone(b, 0.34, 0.6, 880.0, 880.0, 0.5, 5.0, SOFT_SQUARE, 0.004)
+		"clang": # a tin bucket rung like a bell: clashing partials and a rattle
+			b = _buffer(0.42)
+			for hz: float in [523.0, 1287.0, 2093.0, 3311.0]:
+				_tone(b, 0.0, 0.42, hz, hz * 0.985, 0.3, 9.0 + hz / 600.0, TRIANGLE, 0.001)
+			_noise(b, rng, 0.0, 0.03, 0.8, 90.0, true)
+			_tremolo(b, 23.0, 0.25)
+		"boing": # an accordion spring: a wobbling sweep up
+			b = _buffer(0.36)
+			_tone(b, 0.0, 0.36, 150.0, 620.0, 1.0, 5.0, SINE, 0.004)
+			_tremolo(b, 16.0, 0.45)
+		"roar": # a crowd going up: many voices of noise swelling, with a rising horn
+			b = _buffer(0.85)
+			_wind(b, rng, 0.08, 0.35, 0.12)
+			_tone(b, 0.1, 0.6, 330.0, 392.0, 0.25, 2.5, SOFT_SQUARE, 0.08)
+			_tone(b, 0.1, 0.6, 494.0, 587.0, 0.18, 2.5, SOFT_SQUARE, 0.08)
+			_tremolo(b, 7.0, 0.2)
+		"suck": # a black hole drawing in: a rising whoosh
+			b = _buffer(0.9)
+			_wind(b, rng, 0.02, 0.1, 0.45)
+			_tone(b, 0.0, 0.9, 60.0, 240.0, 0.5, 0.0, SINE, 0.3)
+			_fade_out(b, 0.82, 0.08)
 		_:
 			return b
 	_finish(b)

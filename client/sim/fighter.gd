@@ -53,6 +53,8 @@ var dot_weapon := 0      # the weapon id it is recorded under
 var mark_frames := 0     # frames marked
 var stun_immune := 0     # frames in which a stun, slip, root or freeze can't take hold
 var stun_weapon := 0     # the weapon whose hold (root, stun, slip, freeze) the fighter is in now, or 0
+var bucket_frames := 0   # frames left with a bucket over the head (the Balti)
+var bucket_by := 0       # 1 + who put it on, or 0
 
 
 func is_active() -> bool:
@@ -105,6 +107,8 @@ func copy_from(o: Fighter) -> void:
 	mark_frames = o.mark_frames
 	stun_immune = o.stun_immune
 	stun_weapon = o.stun_weapon
+	bucket_frames = o.bucket_frames
+	bucket_by = o.bucket_by
 
 
 ## Clears every status: on a spawn, and when the fighter is knocked out.
@@ -117,6 +121,8 @@ func clear_statuses() -> void:
 	mark_frames = 0
 	stun_immune = 0
 	stun_weapon = 0
+	bucket_frames = 0
+	bucket_by = 0
 
 
 func add_to(h: StateHasher) -> void:
@@ -165,3 +171,5 @@ func add_to(h: StateHasher) -> void:
 	h.add_int(mark_frames)
 	h.add_int(stun_immune)
 	h.add_int(stun_weapon)
+	h.add_int(bucket_frames)
+	h.add_int(bucket_by)

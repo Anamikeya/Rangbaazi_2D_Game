@@ -131,6 +131,10 @@ public struct Fighter
     /// <summary>The weapon whose hold (root, stun, slip, freeze) the fighter is in now, or 0.</summary>
     public int StunWeapon;
 
+    /// <summary>Frames left with a bucket over the head (the Balti), and 1 + who put it on (or 0).</summary>
+    public int BucketFrames;
+    public int BucketBy;
+
     public readonly bool IsActive => Action != FighterAction.Respawning && Action != FighterAction.Eliminated;
 
     internal readonly void AddTo(ref StateHasher h)
@@ -180,6 +184,8 @@ public struct Fighter
         h.Add(MarkFrames);
         h.Add(StunImmune);
         h.Add(StunWeapon);
+        h.Add(BucketFrames);
+        h.Add(BucketBy);
     }
 
     /// <summary>Clears every status: on a spawn, and when the fighter is knocked out.</summary>
@@ -193,5 +199,7 @@ public struct Fighter
         MarkFrames = 0;
         StunImmune = 0;
         StunWeapon = 0;
+        BucketFrames = 0;
+        BucketBy = 0;
     }
 }

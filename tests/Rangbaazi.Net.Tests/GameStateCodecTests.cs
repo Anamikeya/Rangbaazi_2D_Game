@@ -143,11 +143,18 @@ public class GameStateCodecTests
             f.MarkFrames = 300 - i;
             f.StunImmune = 150;
             f.StunWeapon = 78 + i;
+            f.BucketFrames = 150 - i; // the bucket (fun pass v1)
+            f.BucketBy = 1 + (i + 2) % fighters;
             f.BurstShots = i;
             f.Streak = 2 * i;
             f.StreakTarget = 1 + i;
         }
         for (int i = 0; i < state.WeaponStats.Length; i++) state.WeaponStats[i] = i * 3 + 1;
+        // A half-used crate deck (royale loot), the top bit of a word included.
+        state.CrateSeen0 = -1;
+        state.CrateSeen1 = 0x5A5A5A5A;
+        state.CrateSeen2 = 7;
+        state.CrateSeen3 = 1 << 3;
 
         byte[] bytes = Save(state);
         Assert.Equal(GameStateCodec.SizeFor(fighters), bytes.Length);
@@ -155,6 +162,8 @@ public class GameStateCodecTests
         AssertSame(state, loaded);
         Assert.Equal(state.Props, loaded.Props);
         Assert.Equal(state.WeaponStats, loaded.WeaponStats);
+        Assert.Equal((state.CrateSeen0, state.CrateSeen1, state.CrateSeen2, state.CrateSeen3),
+            (loaded.CrateSeen0, loaded.CrateSeen1, loaded.CrateSeen2, loaded.CrateSeen3));
     }
 
     [Fact]

@@ -529,6 +529,68 @@ public class DeterminismTests
     /// frames, loaded into a state that has moved on and advanced again: the checksums match frame
     /// by frame. The same start played twice gives the same checksums too.
     /// </summary>
+    /// <summary>
+    /// Fun pass v1: a bucket, a flatten and a pulling hole, all running: a save, 60 frames, a restore
+    /// and a rerun give the same checksums (client/tests/test_fun_pass.gd has the same test).
+    /// </summary>
+    [Fact]
+    public void RollbackThroughTheFunPassStatusesMatchesTheOriginalTimeline()
+    {
+        var rules = new MatchRules { Stage = TestStages.Wide, Weapons = true, Guts = false };
+        var s = Simulation.CreateInitialState(rules, 4, 1);
+        int[] xs = { 0, 150, 900, -900 };
+        for (int i = 0; i < 4; i++)
+        {
+            ref Fighter f = ref s.Fighters[i];
+            f.Position = new FixVec2(Fix.FromRatio(xs[i], 100), Fix.Zero);
+            f.Velocity = FixVec2.Zero;
+            f.Grounded = true;
+            f.Facing = i == 0 ? 1 : -1;
+        }
+        s.PropTimer = 1_000_000;
+        s.Fighters[0].Weapon = WeaponId.Sledgehammer;
+        s.Fighters[0].WeaponSupply = Weapons.Get(WeaponId.Sledgehammer).Supply;
+        Buttons[] none = new Buttons[4];
+        Simulation.Advance(s, rules, new[] { Buttons.Light, Buttons.None, Buttons.None, Buttons.None });
+        for (int i = 0; i < Weapons.Get(WeaponId.Sledgehammer).Startup; i++) Simulation.Advance(s, rules, none);
+        Assert.Equal(FighterAction.Stunned, s.Fighters[1].Action); // flattened
+        s.Fighters[2].BucketFrames = 120;
+        s.Fighters[2].BucketBy = 4;
+        s.Fighters[3].Weapon = WeaponId.Balti;
+        s.Fighters[3].WeaponSupply = Weapons.Get(WeaponId.Balti).Supply;
+        s.Props[1] = new Prop
+        {
+            Kind = PropKind.Shot, Shot = ShotKind.Hole, Weapon = WeaponId.BlackHoleBomb, Owner = 3, OwnerClear = true,
+            Position = new FixVec2(Fix.FromInt(4), Fix.Zero), Grounded = true, Timer = 90,
+        };
+        static Buttons[] Inputs(GameState g)
+        {
+            int f = g.Frame;
+            return new[]
+            {
+                f % 9 == 0 ? Buttons.Light : Buttons.Right, f % 7 == 0 ? Buttons.Heavy : Buttons.None,
+                f % 5 == 0 ? Buttons.Light : Buttons.Left, f % 11 == 0 ? Buttons.Light : Buttons.Right,
+            };
+        }
+        GameState saved = s.Clone();
+        var sums = new ulong[60];
+        int buckets = 0;
+        for (int i = 0; i < sums.Length; i++)
+        {
+            Simulation.Advance(s, rules, Inputs(s));
+            sums[i] = s.Checksum();
+            if (s.Fighters[2].BucketFrames > 0) buckets++;
+        }
+        Assert.True(buckets > 0, "the bucket was on");
+        GameState replay = s.Clone();
+        replay.CopyFrom(saved);
+        for (int i = 0; i < sums.Length; i++)
+        {
+            Simulation.Advance(replay, rules, Inputs(replay));
+            Assert.True(sums[i] == replay.Checksum(), $"the replay differs {i + 1} frames after the save");
+        }
+    }
+
     [Fact]
     public void RollbackWithEveryStatusAndOneOfEachPropMatchesTheOriginalTimeline()
     {
@@ -555,6 +617,8 @@ public class DeterminismTests
             s.Fighters[1].RootFrames = 60;
             s.Fighters[1].StunWeapon = (int)WeaponId.Net;
             s.Fighters[1].StunImmune = 150;
+            s.Fighters[1].BucketFrames = 40;
+            s.Fighters[1].BucketBy = 4;
             s.Fighters[2].DotFrames = 240;
             s.Fighters[2].DotBy = 2;
             s.Fighters[2].DotWeapon = (int)WeaponId.VenomDartLauncher;
@@ -578,7 +642,7 @@ public class DeterminismTests
                 (ShotKind.Pad, WeaponId.Trampoline, 850, 0, 0, 600, 1, 0),
                 (ShotKind.Mine, WeaponId.Mines, -500, 0, 0, 0, 3, 0),
                 (ShotKind.Missile, WeaponId.HomingMissile, 0, 600, 20, 0, 1, 0),
-                (ShotKind.Hole, WeaponId.BlackHoleBomb, 400, 0, 0, 100, 0, 0),
+                (ShotKind.Hole, WeaponId.BlackHoleBomb, 400, 0, 0, 260, 0, 0),
                 (ShotKind.Lob, WeaponId.Snowballs, -200, 200, 28, 0, 2, 0),
                 (ShotKind.Zone, WeaponId.StinkCloudCapsule, -100, 0, 0, 300, 2, 0),
                 (ShotKind.Wall, WeaponId.Matka, 200, 0, 0, 240, 3, 0),
@@ -628,7 +692,7 @@ public class DeterminismTests
         var buttons = new Buttons[Players];
         var flights = new HashSet<ShotKind>();
         bool wall = false, puddle = false, rested = false, flung = false, blinked = false;
-        int[] seen = new int[6];
+        int[] seen = new int[7];
         for (int from = 0; from <= 160; from += 10)
         {
             while (live.Frame < from)
@@ -661,6 +725,7 @@ public class DeterminismTests
                     if (f.MarkFrames > 0) seen[3]++;
                     if (f.StunImmune > 0) seen[4]++;
                     if (f.StunWeapon != 0) seen[5]++;
+                    if (f.BucketFrames > 0) seen[6]++;
                 }
             }
             GameState replay = ahead.Clone();

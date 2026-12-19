@@ -51,7 +51,7 @@ Every column has a default (0, false or none), so a row is short. A row is "a we
 | Hit flags | `chip`, `soft`, `first`, `gbreak`, `armorbreak`, `noSelf` | `chip`: no hit-stop (Uzi bullets). `soft`: damage and effect only, no knockback, hitstun or hit-stop. `first`: only the nearest fighter in the box. `gbreak`: goes through a guard and breaks a breakable prop in one swing. `armorbreak`: ignores Guts armor. `noSelf`: its shot never hits its owner |
 | Hitbox | `box` (near, far, bottom, top), `both` | As `MoveData`. `both` is `HitsBothSides` |
 | Motion | `lungeAt`, `lunge`, `carry`, `walk` | The impulse frame and speed (negative is a kick back). `carry`: run and air speed while holding it, in percent. `walk`: half-speed walking while the attack repeats |
-| Supply | `supply`, `spend`, `throw` | `spend`: per fighter hit (`hit`), per use (`use`), or `never`. `throw`: damage when thrown (6, 9 or 12) |
+| Supply | `supply`, `spend`, `throw` | `spend`: per swing that hits (`hit`; one per swing however many it hits, since fun pass v1), per use (`use`), or `never`. `throw`: damage when thrown (6, 9 or 12) |
 | Repeating | `interval`, `burst`, `burstMax`, `pellets`, `spread`, `spreadBy` | `interval`: frames between shots while held. `burst`: shots fired whether held or not. `burstMax`: most shots in one hold. `pellets`: shots per use. `spread`: a list of upward speeds; `spreadBy` picks the entry: `burst` (by shots in this burst, cycling), `hold` (the same, staying on the last entry), `widen` (the same, then alternating between the last two), `pellet`, or `supply` (by supply left) |
 | Shot | `flight`, `vx`, `vy`, `grav`, `life`, `fuse`, `size`, `blast` | The projectile: its flight model (section 1.3), launch speed, gravity, frames of life, its timer's start, the width of its box, the width of its burst. The generator stores half of the last two, as `ShotHalf` and `BlastHalf` are today |
 | Shot flags | `pierce`, `maxHits`, `bounces`, `keep`, `edge`, `touch`, `land`, `feet`, `leave`, `rest`, `rehit`, `brk` | Goes through fighters, and fades after `maxHits` of them if set; floor bounces and the percent of speed kept; screen-edge bounces; bursts (or springs) on touch; bursts on landing; starts at the feet; leaves the hand; rests as a loose weapon at the end; hits the same fighter again every N frames; swings it takes before it breaks |
@@ -64,6 +64,7 @@ Every column has a default (0, false or none), so a row is short. A row is "a we
 | Props | `scoop` | `fling` or `pull`: what a swing does to crates and loose weapons (hockey stick, rake) |
 | Links | `fires`, `thrownAs`, `cycleFirst`, `cycleCount` | Another row whose shot this attack also fires; the row a thrown one becomes; the rows a cycling weapon takes turns through |
 | CPU | `cpuMin`, `cpuMax`, `cpuBurst` | The range the CPU fires from (0: used at fist range; -1: thrown), and how many shots or ticks it holds for |
+| Crowd | `crowd` | Fun pass v1: a swing that hits two or more fighters at once makes every one of those hits a sweet spot (the bats' home run) |
 
 `WeaponRow` in C# is an immutable class with these as `init` properties plus a ready-made `MoveData`. In GDScript a row is one `PackedInt64Array` (lists and names as ints: section 1.1), with named index constants generated beside it (`WeaponTable.C_DMG`, ...), and `MoveData` objects built once at first use, as `Weapons.move_for` does today.
 
@@ -131,17 +132,17 @@ These rows reproduce today's constants. Step A of batch 1 changes nothing about 
 | id | Weapon (key) | S/A/R | Hit | Supply | Delivery | Extras | CPU |
 |---|---|---|---|---|---|---|---|
 | 1 | Belan (w011) | 7/3/14 | 8, 0.12 + 0.0025, 50°, +10 | 12 | box 0.2–1.3 × 0.6–2 | thrown 6, sweet: mid-attack, +6 stun | fist range |
-| 2 | Baseball Bat (w031) | 12/4/20 | 16, 0.17 + 0.0026, 35°, +4 | 8 | box 0–1.8 × 0.4–1.6 | bats shots back, sweet: tip ≥ 1.3 m → 20° | fist range |
+| 2 | Baseball Bat (w031) | 12/4/20 | 16, 0.19 + 0.0028, 35°, +4 | 8 | box 0–2.3 × 0.2–1.9 | bats shots back, sweet: tip ≥ 1.1 m → 20°, crowd (fun pass v1, section 13) | fist range |
 | 3 | Bowling Ball (w006) | 14/0/20 | 14, 0.18 + 0.0024, 30°, +4 | 1 | roll 0.22, life 180, size 0.6 | never runs out, thrown 12, carry 80%, leaves the hand, rests as an item, sweet: 2nd fighter on | 0–12 m |
 | 4 | Shotgun (w061) | 12/2/30 | 18, 0.2 + 0.0028, 25°, +4 | 4 | box 0.4–4.5 × 0.5–1.5 | kick 0.15 at frame 12, beyond 3 m: 10, sweet: within 1.2 m | 0–4 m |
 | 5 | Uzi (w005) | 3/0/8 | 2, 0.05 + 0.0005, 10°, -6 | 30 | bullet 0.7, life 20, size 0.3 | thrown 6, chip, every 5 f while held, walks, spread 0 0.0366 -0.0366 0.0732 -0.0732 (cycles), sweet: 6 in a row | 0–9 m, holds 8 |
-| 6 | Cherry Bombs (w008) | 8/0/14 | 12, 0.18 + 0.0025, 60°, +4 | 3 | bomb 0.14 / 0.18 up, gravity 0.01, fuse 50, size 0.4, blast 2.4 | bursts on touch, sweet: direct | 2.5–6 m |
-| 7 | Bow (w054) | 10/0/14 | 10, 0.15 + 0.0024, 20°, +2 | 6 | arrow 0.55, gravity 0.004, life 50, size 0.5 | thrown 6, pierces, sweet: flew 20+ f | 0–15 m |
+| 6 | Cherry Bombs (w008) | 8/0/14 | 12, 0.18 + 0.0025, 60°, +4 | 3 | bomb 0.14 / 0.18 up, gravity 0.01, fuse 50, size 0.4, blast 2.8 (fun pass v1) | bursts on touch, sweet: direct | 2.5–6 m |
+| 7 | Bow (w054) | 10/0/14 | 10, 0.15 + 0.0024, 20°, +2 | 4 (fun pass v1) | arrow 0.55, gravity 0.004, life 50, size 0.5 | thrown 6, pierces, sweet: flew 20+ f | 0–15 m |
 | 8 | Boomerang (w055) | 8/0/12 | 8, 0.14 + 0.0022, 35°, +2 | 4 | boomerang 0.5, drag 0.0125, life 150, size 0.6 | thrown 6, leaves the hand, sweet: way back | 0–8 m |
 | 9 | Trampoline (w007) | 6/0/10 | none | 3 | pad, lasts 600, size 0.9 | launch 0.42 | fist range |
 | 10 | Mines (w070) | 6/0/8 | 16, 0.2 + 0.0026, 60°, +4 | 3 | mine, arms in 45, life 900, size 0.5, blast 2.4 | thrown 6, sweet: direct | fist range |
 | 11 | Homing Missile (w068) | 14/0/22 | 15, 0.19 + 0.0027, 60°, +4 | 2 | missile 0.2, turn 0.008, life 240, size 0.5, blast 2.4 | thrown 12, bursts on touch, sweet: direct | 3–14 m |
-| 12 | Black-Hole Bomb (w098) | 10/0/16 | 20, 0.25 + 0.003, 70°, +4 | 2 | hole 0.14 / 0.18 up, gravity 0.01, fuse 110, size 0.5, blast 4.2 | pulls 0.11 within 4.5 for 80 f | 2.5–6 m |
+| 12 | Black-Hole Bomb (w098) | 10/0/16 | 24, 0.30 + 0.003, 70°, +4 | 2 | hole 0.22 / 0.18 up, gravity 0.01, fuse 140, size 0.5, blast 5.0 | pulls 0.26 at its centre, falling to nothing at 24 m, for the last 100 f; never its thrower or their team (fun pass v1, section 13) | 2.5–6 m |
 
 Each special case in today's engine becomes a column:
 
@@ -252,20 +253,20 @@ No new engine parts beyond the table: frame data, hitbox, lunge, both sides, car
 | id | Weapon (key) | What it does | S/A/R | Hit | Supply | Delivery | Extras | CPU |
 |---|---|---|---|---|---|---|---|---|
 | 13 | Boxing Gloves (w001) | Faster than a fist jab, with little launch power: a combo tool, not a finisher. Punching someone mid-attack is the sweet spot. | 3/3/7 | 7, 0.13 + 0.0014, 45° | 12 | box 0.2–1.2 × 0.6–1.5 | thrown 6, sweet: mid-attack | fist range |
-| 15 | Plank (w003) | A plain swing that breaks after four hits. | 10/4/16 | 12, 0.15 + 0.0024, 40°, +4 | 4 | box 0–1.7 × 0.4–1.6 | - | fist range |
+| 15 | Plank (w003) | A plain swing that breaks after four hits. Fun pass v1: a crowd hit is a sweet spot for all ("TIMBER!"), and so is the tip. | 10/4/16 | 16, 0.15 + 0.0024, 40°, +4 | 4 | box 0–1.7 × 0.4–1.6 | sweet: tip ≥ 1.1 m, crowd | fist range |
 | 24 | Jhaadu (w017) | A wide, low sweep on both sides that sends people sliding off flat, and sweeps away every trap, peel, puddle and patch in its reach. | 9/5/15 | 6, 0.15 + 0.002, 15°, +2 | 10 | box ±2 × 0–0.9 | thrown 6, sweeps ground props away, built in batch 4 | 0–1.7 m |
-| 35 | Sil-Batta (w028) | The slowest overhead smash, and nearly the hardest. It comes down close in on both sides at once: the answer to a crowd. | 24/3/28 | 23, 0.22 + 0.003, 65°, +8 | 3 | box ±1.2 × 0–2.2 | thrown 12, carry 85% | fist range |
-| 38 | Cricket Bat (w032) | Lofts people up at 60 degrees and bats projectiles back; the tip skies them at 75. | 10/4/18 | 13, 0.17 + 0.0025, 60°, +4 | 8 | box 0–1.6 × 0.3–1.7 | bats shots back, sweet: tip ≥ 1.1 m → 75° | fist range |
+| 35 | Sil-Batta (w028) | The slowest overhead smash, and nearly the hardest. It comes down close in on both sides at once: the answer to a crowd. Fun pass v1: it flattens whoever stands in it. | 18/3/28 | 23, 0.22 + 0.003, 65°, +8 | 3 | box ±1.2 × 0–2.2 | thrown 12, carry 85%, flatten 50 | fist range |
+| 38 | Cricket Bat (w032) | Lofts people up at 60 degrees and bats projectiles back; the tip skies them at 75. Fun pass v1: a crowd hit is a sweet spot for all. | 10/4/18 | 13, 0.17 + 0.0025, 60°, +4 | 8 | box 0–2.0 × 0.3–1.7 | bats shots back, sweet: tip ≥ 1.1 m → 75°, crowd | fist range |
 | 41 | Badminton Racket (w035) | Very fast, very light hits. Its swing returns light projectiles only (8 damage or less, nothing that bursts), and each return costs one of its 20. | 3/3/6 | 3, 0.08 + 0.0014, 40° | 20 | box 0.2–1.5 × 0.7–1.9 | thrown 6, bats light shots back (costs 1) | fist range |
 | 42 | Pitchfork (w036) | A long poke that lifts people straight up. | 9/3/16 | 9, 0.16 + 0.0023, 85°, +4 | 7 | box 0.4–2.2 × 0.7–1.3 | - | 0–1.9 m |
 | 45 | Trout (w039) | A floppy slap that leaves people dazed (+8 hitstun). | 6/3/12 | 7, 0.12 + 0.002, 40°, +8 | 9 | box 0.2–1.4 × 0.6–1.6 | - | fist range |
-| 48 | Gada (w042) | A slow ground slam that hits both sides. | 22/4/26 | 20, 0.21 + 0.0028, 45°, +6 | 4 | box ±1.8 × 0–1.4 | thrown 12, carry 85% | fist range |
+| 48 | Gada (w042) | A slow ground slam that hits both sides. Fun pass v1: it flattens whoever stands in it. | 18/4/26 | 20, 0.21 + 0.0028, 45°, +6 | 4 | box ±1.8 × 0–1.4 | thrown 12, carry 85%, flatten 40 | fist range |
 | 49 | Talwar (w043) | A quick slash that steps forward as it cuts. | 7/4/13 | 9, 0.14 + 0.0024, 30°, +2 | 9 | box 0.2–1.8 × 0.5–1.7 | lunge 0.14 at frame 5 | fist range |
 | 51 | Katar (w045) | The fastest weapon: a short lunge. A hit from behind is the sweet spot. | 3/2/8 | 5, 0.09 + 0.0018, 35° | 14 | box 0.2–1.1 × 0.7–1.4 | thrown 6, lunge 0.18 at frame 1, sweet: from behind | fist range |
 | 52 | Katana (w046) | A draw that dashes about 2 m; the tip is the sweet spot. Long recovery. | 8/3/20 | 11, 0.15 + 0.0023, 25°, +4 | 6 | box 0.3–2 × 0.6–1.5 | lunge 0.26 at frame 5, sweet: tip ≥ 1.4 m | fist range |
 | 53 | Broadsword (w047) | A broad, heavy sweep with the longest reach of the swords. | 18/5/24 | 19, 0.2 + 0.0027, 35°, +6 | 5 | box 0–2.2 × 0.3–1.9 | thrown 12, carry 90% | fist range |
 | 55 | Trident (w049) | A tall three-pronged thrust, from the knees to above the head, that pushes people away at 40 degrees. The tip skewers them upwards at 70. | 12/4/18 | 12, 0.17 + 0.0025, 40°, +4 | 6 | box 0.5–2.2 × 0.2–2.2 | sweet: tip ≥ 1.6 m → 70° | 0–1.9 m |
-| 61 | Sledgehammer (w057) | The hardest hit in the game, flat at 20 degrees for ring-outs, after the longest wind-up. It goes through guards and breaks any wall, speaker, trap or decoy in one swing. | 26/4/30 | 24, 0.23 + 0.0031, 20°, +8 | 3 | box 0.2–1.9 × 0–1.8 | thrown 12, carry 80%, guard break | fist range |
+| 61 | Sledgehammer (w057) | The hardest hit in the game after the longest wind-up. It goes through guards and breaks any wall, speaker, trap or decoy in one swing. Fun pass v1: on someone standing it flattens them for 45 frames instead of launching; the next hit, inside the stun immunity, launches flat at 20 degrees. | 16/4/24 | 28, 0.23 + 0.0031, 20°, +8 | 3 | box 0.2–1.9 × 0–1.8 | thrown 12, carry 80%, guard break, flatten 45 | fist range |
 
 ### 2.2 Plain blasts (batch 2)
 
@@ -296,8 +297,8 @@ The automatic guns are sized against the Uzi (30 × 2): none carries much more t
 | id | Weapon (key) | What it does | S/A/R | Hit | Supply | Delivery | Extras | CPU |
 |---|---|---|---|---|---|---|---|---|
 | 14 | Slingshot (w002) | Quick pebbles on a high arc; a long arc (18 frames or more, about 8 m) is the sweet spot. | 8/0/8 | 5, 0.09 + 0.0014, 30° | 10 | arrow 0.45 / 0.08 up, gravity 0.008, life 60, size 0.4 | thrown 6, sweet: flew 18+ f | 2–11 m |
-| 16 | Ninja Stars (w004) | Each throw is a fan of three stars. | 4/0/8 | 3, 0.07 + 0.001, 20° | 5 | bullet 0.55, life 18, size 0.3 | thrown 6, 3 at once, spread 0 0.06 -0.06 (one each) | 0–8 m |
-| 17 | Stick Grenades (w009) | A high lob on a short fuse. It does not burst on touch: it goes off at the end of its arc, about 6 m out at hand height, in a 3.5 m blast (as built: section 12; designed as a longer throw that lay counting down 75 frames). | 10/0/16 | 26, 0.2 + 0.0027, 60°, +4 | 4 | bomb 0.14 / 0.2 up, gravity 0.01, fuse 40, size 0.4, blast 3.5 | - | 3.5–9 m |
+| 16 | Ninja Stars (w004) | Each throw is a fan of three stars. | 4/0/8 | 2 (fun pass v1), 0.07 + 0.001, 20° | 5 | bullet 0.55, life 18, size 0.3 | thrown 6, 3 at once, spread 0 0.06 -0.06 (one each) | 0–8 m |
+| 17 | Stick Grenades (w009) | A high lob on a fuse. It does not burst on touch. Fun pass v1: the fuse is 55, so it lands about 6 m out and sits a moment before it bursts in a 4.2 m blast, time to run (it burst in the air at 40, and killed its thrower too often). | 10/0/16 | 26, 0.2 + 0.0027, 60°, +4 | 4 | bomb 0.14 / 0.2 up, gravity 0.01, fuse 55, size 0.4, blast 4.2 (up from 3.5, to keep it at 20 a crate with the longer fuse) | - | 3.5–9 m |
 | 19 | Thali (w012) | The plate is held up while it winds up (frames 2 to 6) and blocks from the front. Then it flies flat and stops in the first fighter it hits. | 6/0/10 | 7, 0.11 + 0.0018, 25° | 6 | arrow 0.5, gravity 0.001, life 30, size 0.5 | thrown 6, guards while winding up, built in batch 4 | 0–10 m |
 | 22 | Chakla (w015) | A heavy board, lobbed slow and hard. It bursts on whoever it hits or where it comes down, with a 1.6 m shockwave. | 12/0/18 | 10, 0.16 + 0.0024, 60°, +4 | 3 | bomb 0.3 / 0.1 up, gravity 0.01, fuse 120, size 0.6, blast 1.6 | bursts on touch, bursts on landing, sweet: direct, built in batch 3 | 2–8 m |
 | 23 | Chappal (w016) | A quick slipper that flies 5 m and comes back to the hand like the boomerang, stinging both ways. | 4/0/8 | 5, 0.09 + 0.0015, 40°, +6 | 6 | boomerang 0.4, drag 0.016, life 100, size 0.5 | thrown 6, leaves the hand, sweet: way back | 0–4.5 m |
@@ -345,8 +346,8 @@ Eight `Fighter` fields carry every status (section 3). The effects:
 
 | id | Weapon (key) | What it does | S/A/R | Hit | Supply | Delivery | Extras | CPU |
 |---|---|---|---|---|---|---|---|---|
-| 25 | Balti (w018) | An overhead bonk that leaves its target soaked: slowed for 1 s. | 13/3/18 | 11, 0.15 + 0.0025, 55°, +4 | 6 | box 0.1–1.3 × 0.6–2.1 | slow 60 | fist range |
-| 46 | Net (w040) | Whoever it lands on, standing on the ground, is rooted for 1.5 s: no walking, jumping or dodging. Each attack press cuts 12 frames off. Someone in the air is only slowed. | 12/0/18 | 1, soft | 2 | lob 0.22 / 0.12 up, gravity 0.01, size 0.8 | thrown 6, root 90 | 1.5–6 m |
+| 25 | Balti (w018) | Fun pass v1: an overhead bonk that leaves the bucket on its target's head and leaves the hand. For 2.5 s they are blind: no attacks, throws or pickups, left and right swapped; each attack press shakes it 20 frames sooner off. The next melee hit from anyone but a Balti kicks it off (CLANG!): a sweet spot with 2x base knockback from fists, 1.5x from a weapon, +8 hitstun, and the bucket flies off as a loose Balti. | 11/3/18 | 10, 0.15 + 0.0025, 55°, +4 | 1 | box 0.1–1.3 × 0.6–2.1 | bucket 150 | fist range |
+| 46 | Net (w040) | Whoever it lands on, standing on the ground, is rooted for 1.5 s: no walking, jumping or dodging. Each attack press cuts 12 frames off. Someone in the air is only slowed. | 12/0/18 | 4 (fun pass v1), soft | 7 | lob 0.22 / 0.12 up, gravity 0.01, size 1.0 | thrown 6, root 90 | 1.5–6 m |
 | 58 | Blow Darts (w052) | Quiet light darts; each adds 1 s of slow. | 5/0/8 | 2, 0.04 + 0.0006, 15°, -4 | 12 | bullet 0.5, life 24, size 0.24 | thrown 6, slow 60, chip | 0–9 m |
 | 73 | Venom Dart Launcher (w072) | A dart that poisons: 1 damage every half second for 4 s. | 6/0/12 | 3, 0.06 + 0.0008, 15° | 8 | bullet 0.6, life 26, size 0.3 | thrown 6, poison 240 | 0–12 m |
 | 79 | Taser (w078) | A very short arc that stuns for 24 frames instead of knocking back, if the target is on the ground. | 3/2/14 | 5, 0.08 + 0.001, 30° | 5 | box 0.2–1 × 0.8–1.3 | thrown 6, stun 24 | fist range |
@@ -443,7 +444,7 @@ With `pull`, each box and loose weapon is moved to 1.2 m in front of the swinger
 | 56 | Cutlass (w050) | A fast cut whose short wind-up (frames 2 to 4) guards the front: swing into an attack to block it and hit back. | 5/3/10 | 6, 0.11 + 0.0022, 40° | 12 | box 0.2–1.6 × 0.5–1.6 | thrown 6, guards while winding up | fist range |
 | 63 | Wrench (w059) | A reliable swing that goes straight through a guard and through Guts armor, and breaks any breakable prop in one swing. | 8/3/14 | 11, 0.14 + 0.0024, 40°, +4 | 9 | box 0.2–1.4 × 0.5–1.6 | guard break, armor break | fist range |
 | 97 | Jugaad Gauntlet (w096) | Each press does the next of three things, in turn: a pull, a punch, then an energy bolt. Nine presses. | by turn | none | 9 | - | rows 101–103 in turn | 0–1.2 m |
-| 99 | Thunder Hammer (w099) | A slow smash that also sends a shockwave 8 m along the ground, through everyone. | 22/4/30 | 18, 0.2 + 0.0028, 60°, +6 | 3 | box 0.2–1.8 × 0–1.8 | spent per use, thrown 12, carry 85%, also fires 104 | 0–6 m |
+| 99 | Thunder Hammer (w099) | A slow smash that also sends a shockwave 8 m along the ground, through everyone. Fun pass v1: the smash flattens whoever stands in it. | 18/4/30 | 18, 0.2 + 0.0028, 60°, +6 | 3 | box 0.2–1.8 × 0–1.8 | spent per use, thrown 12, carry 85%, also fires 104, flatten 40 | 0–6 m |
 
 ### 2.8 Traps, zones and walls (batch 4)
 
@@ -511,7 +512,7 @@ With `pull`, each box and loose weapon is moved to 1.2 m in front of the swinger
 | id | Weapon (key) | What it does | S/A/R | Hit | Supply | Delivery | Extras | CPU |
 |---|---|---|---|---|---|---|---|---|
 | 44 | Chicken (w038) | A wind-up chicken runs along the ground for 2.5 s, pecking everyone it touches, each of them again every half second. A swing breaks it. | 12/0/14 | 5, 0.09 + 0.0012, 70°, +2 | 2 | roll 0.16, life 150, size 0.6 | hits again every 30 f, breaks in 1 | 2–10 m |
-| 62 | Anvil (w058) | Marks the nearest opponent in front, where they are heading (2 to 6 m ahead; 4 m with nobody there); an anvil hangs 9 m above the mark for 0.75 s with its shadow on the ground, then falls through everyone under it and pops them upwards. | 14/0/20 | 24, 0.23 + 0.003, 80°, +8 | 2 | drop, gravity 0.02, hangs 45, size 0.8 | thrown 12, carry 80%, pierces | 3–5 m |
+| 62 | Anvil (w058) | Marks the nearest opponent in front, where they are heading (2 to 6 m ahead; 4 m with nobody there); an anvil hangs 9 m above the mark for 0.75 s with its shadow on the ground, then falls through everyone under it. Fun pass v1: it flattens whoever it lands on standing (a stun of 50 frames); someone in the air is popped upwards. | 14/0/20 | 26, 0.23 + 0.003, 80°, +8 | 3 | drop, gravity 0.02, hangs 45, size 1.0 | thrown 12, carry 80%, pierces, flatten 50 | 3–8 m |
 | 87 | Decoy Crate (w086) | Looks exactly like a Prop Box to everyone but its owner. The first other fighter to touch it is punched skywards. Two swings pop it. | 10/0/14 | 14, 0.22 + 0.0026, 75°, +6 | 2 | decoy, life 1200, size 0.8 | springs on touch, breaks in 2 (section 12) | fist range |
 | 88 | Crate Detonator (w087) | With none of your rigged crates on the stage, a press puts one down (it looks like a Prop Box and does nothing when touched; two swings pop it). With any out, a press bursts them all, and your Decoy Crates too. | 4/0/10 | 16, 0.2 + 0.0027, 60°, +4 | 6 | decoy, life 1200, size 0.8, blast 3 | thrown 6, breaks in 2 (section 12) | fist range |
 | 92 | Teleporter (w091) | Blinks the wielder 5 m the way they face onto a platform (Up + Light: onto a platform above). Never into thin air. | 6/0/10 | none | 3 | blink 5 m | thrown 6 | throws it |
@@ -768,7 +769,7 @@ Nothing per weapon is hand-written in `client/game` any more. `WeaponInfo` (gene
 | id | Key | HUD name | Verb | Shout | Clip | Length | Nickname words |
 |---|---|---|---|---|---|---|---|
 | 1 | w011 | Belan | Bonk | BONK! | neutral_heavy | 0.95 | Belan, Rolling-Pin, Bonk, Chapati |
-| 2 | w031 | Baseball Bat | Swing | SIX! | side_heavy | 1.3 | Bat, Home-Run, Sixer, Slugger |
+| 2 | w031 | Baseball Bat | Swing | HOME RUN! | side_heavy | 1.3 | Bat, Home-Run, Sixer, Slugger |
 | 3 | w006 | Bowling Ball | Roll | STRIKE! | down_heavy | 0.6 | Bowling, Strike, Gutter, Ten-Pin |
 | 4 | w061 | Shotgun | Blast | POINT BLANK! | jab | 1.15 | Shotgun, Boomstick, Pump, Buckshot |
 | 5 | w005 | Uzi | Fire | ON TARGET! | jab | 0.75 | Uzi, Trigger, Bullet, Rat-a-tat |
@@ -778,10 +779,10 @@ Nothing per weapon is hand-written in `client/game` any more. `WeaponInfo` (gene
 | 9 | w007 | Trampoline | Place | - | down_heavy | 1 | Trampoline, Bounce, Spring, Jumper |
 | 10 | w070 | Mines | Plant | STEPPED ON IT! | down_heavy | 0.6 | Mine, Booby-Trap, Tripwire, Surprise |
 | 11 | w068 | Homing Missile | Launch | DIRECT HIT! | jab | 1.25 | Missile, Rocket, Lock-On, Seeker |
-| 12 | w098 | Black-Hole Bomb | Lob | - | neutral_heavy | 0.65 | Black-Hole, Gravity, Vortex, Void |
+| 12 | w098 | Black-Hole Bomb | Lob | SPAGHETTIFIED! | neutral_heavy | 0.65 | Black-Hole, Gravity, Vortex, Void |
 | 13 | w001 | Boxing Gloves | Punch | COUNTER! | jab | 0.575 | Glove, Jab, Uppercut, Knockout |
 | 14 | w002 | Slingshot | Sling | BULLSEYE! | jab | 0.875 | Gulel, Pebble, Sling, Catapult |
-| 15 | w003 | Plank | Swing | - | side_heavy | 1.3 | Plank, Timber, Two-by-Four, Splinter |
+| 15 | w003 | Plank | Swing | TIMBER! | side_heavy | 1.3 | Plank, Timber, Two-by-Four, Splinter |
 | 16 | w004 | Ninja Stars | Throw | - | jab | 0.575 | Star, Shuriken, Ninja, Flick |
 | 17 | w009 | Stick Grenades | Lob | - | neutral_heavy | 0.575 | Grenade, Countdown, Stick-Bomb, Kaboom |
 | 18 | w010 | Mouse Trap | Set | - | down_heavy | 0.575 | Mousetrap, Snap, Cheese, Chuha |
@@ -791,7 +792,7 @@ Nothing per weapon is hand-written in `client/game` any more. `WeaponInfo` (gene
 | 22 | w015 | Chakla | Hurl | DIRECT HIT! | neutral_heavy | 0.875 | Chakla, Board, Roti, Disc |
 | 23 | w016 | Chappal | Fling | COMEBACK! | jab | 0.7 | Chappal, Slipper, Flip-Flop, Mummy's |
 | 24 | w017 | Jhaadu | Sweep | - | down_heavy | 1.3 | Jhaadu, Broom, Sweep, Dust |
-| 25 | w018 | Balti | Bonk | - | neutral_heavy | 0.875 | Balti, Bucket, Drench, Soak |
+| 25 | w018 | Balti | Bonk | CLANG! | neutral_heavy | 0.875 | Balti, Bucket, Drench, Soak |
 | 26 | w019 | Bathroom Mug | Chuck | TRICK SHOT! | jab | 0.575 | Mug, Tumble, Bounce, Trick-Shot |
 | 27 | w020 | Lota | Spill | - | neutral_heavy | 0.575 | Lota, Puddle, Slip, Spill |
 | 28 | w021 | Tiffin Stack | Toss | TRICK SHOT! | neutral_heavy | 0.575 | Tiffin, Dabba, Lunchbox, Stack |
@@ -1658,3 +1659,19 @@ Disarms are counted in the traces but not required: random play lands a Chimta t
 - **Differs from the design:** the Stick Grenades burst in the air at the end of their arc (2.3); the Anvil aims (2.9); a guard judges a shot by its motion and is down at 0 supply (2.7); thrown weapons read none of their row's shot columns (2.7); peels and decoys break (2.8, 2.9); the Spring Glove's startup is 16 (2.2); and the per-batch differences in section 11.
 - **Measured balance** (`tools/measure_weapons.gd -- 6 rooftops`, all 100 rows, after this pass): every damage row of the 88 but the Anvil does 17.4 (Stick Grenades) to 68.3 (Chakram) a crate; the Anvil 6.5; the twelve 19.8 to 75.5, the Trampoline none; utility rows 0.8 (Teleporter, whose effect is on its wielder) to 6.2 effect events a crate on others. Against section 11's final table, the rows that moved: Stick Grenades 17.4, Spring Glove 31.0, Parat 29.1 (29.4), Tawa 67.7 (69.9), Chicken 25.1 (25.3), Crate Detonator 24.6 (34.7), Anvil 6.5 (6.3); the rest are unchanged to the decimal.
 - **Not done:** the live relay still runs arena protocol 4, so relay and client must be deployed together; nothing was deployed, committed or pushed. The room lobby side of teams (choosing teams, team scores, the team win rule) is the rooms work. "Slower dust" for a slowed fighter is not drawn. None of the 88 has an owner (signature fighter) yet.
+
+## 13. Fun pass v1 (2026-12-19)
+
+Sim version 12, arena protocol 9 (the oldest let in is 9 too, timed rooms included: the sim changed under every mode), duel `NetProtocol` 2. Both sims, line for line; the goldens rewritten. Rows changed are marked in sections 1.4 and 2.
+
+- **The bucket** (`effect: bucket`, the Balti). New `Fighter` fields `BucketFrames` and `BucketBy` (1 + who put it on), after `StunWeapon`, in the checksum, the copy, and cleared with the statuses. A hit sets them to the row's `effectN` (150) and takes the Balti out of the swinger's hand (supply 1, so it is a one-shot gag). On someone standing it is a hold: no knockback, and an attack in progress is cut short. While it is on: no attacks, throws or pickups (only the up heavy, in the air, to recover), left and right swapped, jump and dodge as usual; each fresh attack press takes 20 frames off. It counts down with the other timers and falls off as a loose Balti when it runs out or is shaken off (sliding 0.04 the way the wearer faces). The next melee hit from anyone but a Balti is the kick: a sweet spot, its base knockback x2 from fists and x1.5 from a weapon, +8 hitstun, no effect, and the bucket flies off (0.12 away, 0.25 up) as a loose Balti its wearer can't take back for 1 s. Shots and bursts don't knock it off. A loose weapon on the ground now loses its sideways speed (only the flying bucket ever has any). STATE carries it as status bit 128.
+- **Flatten** (`effect: flatten`: Sledgehammer 45, Gada 40, Sil-Batta 50, Thunder Hammer 40, Anvil 50). On someone standing, not stun-immune and not in Guts armor it is a stun hold of that many frames (`STUNNED`, `StunWeapon` the hammer: the client draws the pancake from its `crush` impact), then the usual hold immunity, so the next hit launches. In the air it is an ordinary launch. The three slow hammers' startup is 18 (was 22 and 24).
+- **Crowd** (new bool column `crowd`: Baseball Bat, Cricket Bat, Plank). When one swing of a crowd row hits two or more fighters on its contact frame, every one of those hits is a sweet spot (1.25x, the row's sweet angle and sweet hitstun). The bat's box is 0–2.3 × 0.2–1.9 (it was 0–1.8 × 0.4–1.6), its tip 1.1 m, its knockback 0.19 + 0.0028; the shout is HOME RUN!.
+- **One supply a swing.** A `spend: hit` swing now spends once, on the first fighter it hits, however many it hits (it was one per fighter), and still once when the same swing also breaks a prop or is blocked by someone else (`ResolveHits` marks each attacker's first hit contact). This changes the multi-target rows (both-sides hammers, sweeps).
+- **The black hole.** It pulls for the last 100 frames of a 140-frame fuse, on both axes for anyone in the air (up or down, their feet towards the hole's own foot and never past it, so nobody is dragged through the floor it lies on), with a strength of 0.26 × (24 − d) / 24 m a frame at Chebyshev distance d (no square root). A run (0.13) gets away only from beyond 12 m; a dodge's intangible frames ignore it. It never pulls, nor bursts on, its thrower or their team. Burst 24 damage, 0.30 base knockback, 5 m wide.
+- **The CPU and the hole.** A bot pulled by a hole (not its side's) runs straight away from it, or dodges away when it is inside the 12 m a run can't get out from; never off the stage.
+- **Other rows:** Cherry Bombs blast 2.8; Stick Grenades fuse 55, blast 4.2; Bow supply 4; Ninja Stars 2 damage; Net 4 damage; Anvil CPU range to 8 m.
+
+Measured (`tools/measure_weapons.gd -- 3 rooftops`, a crate, before → after): Baseball Bat 44.1 → 31.6, Cricket Bat 37.4 → 36.9, Plank 37.8 → 47.5, Balti 38.1 → 8.2 (one use now; the kick that follows is credited to the kicker), Sledgehammer 42.3 → 55.0, Gada 28.0 → 32.6, Sil-Batta 23.0 → 32.8, Thunder Hammer 37.5 → 63.3, Anvil 7.4 → 9.3, Black-Hole Bomb 34.1 → 62.2 (its thrower's self-hits 5.3 → 0), Bow 86.0 → 47.3, Ninja Stars 46.6 → 31.6, Net 6.1 → 16.1, Stick Grenades 20.8 → 20.1 (13.6 with the longer fuse alone, hence the bigger blast), Cherry Bombs and Grenade Launcher 39.5 and 41.4 (unchanged).
+
+Tests: `StatusWeaponTests` (the bucket, flatten), `WeaponTests` (crowd, the hole, the CPU and the hole), `DeterminismTests.RollbackThroughTheFunPassStatusesMatchesTheOriginalTimeline`, and their twins in `client/tests/test_fun_pass.gd`; the relay's bucket bit (`ArenaTests`) and the decode (`test_protocol.gd`). The input seed of `all_weapons_random_4p` is 50 (it was 37), the first that still plays every row, a blink ahead and upward, and a Charpai pad under these rules.

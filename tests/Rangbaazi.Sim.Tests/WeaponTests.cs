@@ -334,7 +334,7 @@ public class WeaponTests
         Assert.Equal(10, s.Fighters[1].Josh);
         Assert.Equal(10, s.Fighters[2].Josh);                               // it went straight through
         Assert.Equal(10 * Weapons.SweetPercent / 100, s.Fighters[3].Josh);  // from far away
-        Assert.Equal(5, s.Fighters[0].WeaponSupply);
+        Assert.Equal(Weapons.Get(WeaponId.Bow).Supply - 1, s.Fighters[0].WeaponSupply);
     }
 
     [Fact]
@@ -627,10 +627,137 @@ public class WeaponTests
         Assert.True(Fix.Abs(s.Fighters[2].Position.X) < Cm(100), "pulled in from the left");
         Assert.Equal(0, s.Fighters[1].Josh);
         Wait(s, Weapons.Get(WeaponId.BlackHoleBomb).PullFrames);
-        Assert.Equal(20, s.Fighters[1].Josh);
-        Assert.Equal(20, s.Fighters[2].Josh);
-        Assert.Equal(0, s.Fighters[0].Josh); // 30 m away
+        Assert.Equal(24, s.Fighters[1].Josh);
+        Assert.Equal(24, s.Fighters[2].Josh);
+        Assert.Equal(0, s.Fighters[0].Josh); // 30 m away, and its thrower
+        Assert.Equal(Fix.FromInt(30), s.Fighters[0].Position.X);
         Assert.Equal(0, Count(s, PropKind.Shot));
+    }
+
+    private static void PutHole(GameState s, int owner, int timer) => s.Props[0] = new Prop
+    {
+        Kind = PropKind.Shot, Shot = ShotKind.Hole, Weapon = WeaponId.BlackHoleBomb, Owner = owner, OwnerClear = true,
+        Position = FixVec2.Zero, Grounded = true, Timer = timer,
+    };
+
+    [Fact]
+    public void TheBlackHoleCatchesARunnerAt6MetresAndLetsOneAt16Escape()
+    {
+        WeaponRow hole = Weapons.Get(WeaponId.BlackHoleBomb);
+        GameState s = Standing(-3000, 600, -1600);
+        PutHole(s, 0, hole.PullFrames);
+        for (int i = 0; i < hole.PullFrames + 2; i++) Step(s, Buttons.None, Buttons.Right, Buttons.Left);
+        Assert.Equal(0, Count(s, PropKind.Shot));
+        Assert.Equal(hole.Damage, s.Fighters[1].Josh);          // running away from 6 m still loses ground
+        Assert.Equal(0, s.Fighters[2].Josh);                    // from 16 m a run gets away
+        Assert.True(s.Fighters[2].Position.X < Fix.FromInt(-16), $"escaped to {s.Fighters[2].Position.X}");
+    }
+
+    [Fact]
+    public void TheBlackHoleNeverTakesItsThrowerOrTheirTeam()
+    {
+        var rules = new MatchRules { Stage = TestStages.Wide, Weapons = true, Teams = new[] { 1, 1, 2 } };
+        WeaponRow hole = Weapons.Get(WeaponId.BlackHoleBomb);
+        GameState s = Standing(rules, 300, -300, 500);
+        PutHole(s, 0, hole.Fuse);
+        for (int i = 0; i < hole.Fuse + 2; i++) Step(s, rules);
+        Assert.Equal(0, Count(s, PropKind.Shot));
+        Assert.Equal((Cm(300), Cm(-300)), (s.Fighters[0].Position.X, s.Fighters[1].Position.X)); // never pulled
+        Assert.Equal((0, 0), (s.Fighters[0].Josh, s.Fighters[1].Josh));                          // nor burst on
+        Assert.Equal(hole.Damage, s.Fighters[2].Josh);
+    }
+
+    [Fact]
+    public void TheBlackHolePullsSomeoneInTheAirDownTooButNotADodger()
+    {
+        WeaponRow hole = Weapons.Get(WeaponId.BlackHoleBomb);
+        GameState pulling = Standing(-3000, 200), waiting = Standing(-3000, 200);
+        PutHole(pulling, 0, hole.PullFrames);
+        PutHole(waiting, 0, hole.PullFrames + 50);
+        foreach (GameState g in new[] { pulling, waiting })
+        {
+            g.Fighters[1].Position = new FixVec2(Fix.FromInt(2), Fix.FromInt(6));
+            g.Fighters[1].Grounded = false;
+            Step(g);
+        }
+        Assert.True(pulling.Fighters[1].Position.Y < waiting.Fighters[1].Position.Y, "pulled down");
+        Assert.True(pulling.Fighters[1].Position.X < waiting.Fighters[1].Position.X, "and in");
+
+        GameState dodging = Standing(-3000, 300), still = Standing(-3000, 300);
+        PutHole(dodging, 0, hole.PullFrames);
+        PutHole(still, 0, hole.PullFrames + 50);
+        for (int i = 0; i < 10; i++)
+        {
+            Step(dodging, Buttons.None, i == 0 ? Buttons.Dodge : Buttons.None);
+            Step(still, Buttons.None, i == 0 ? Buttons.Dodge : Buttons.None);
+            Assert.Equal(still.Fighters[1].Position, dodging.Fighters[1].Position); // intangible: nothing pulls
+        }
+    }
+
+    /// <summary>Someone in the air next to a pulling hole is pulled down onto its floor, never through it.</summary>
+    [Fact]
+    public void TheBlackHoleNeverPullsAnyoneThroughTheFloor()
+    {
+        WeaponRow hole = Weapons.Get(WeaponId.BlackHoleBomb);
+        GameState s = Standing(-3000, 200);
+        PutHole(s, 0, hole.PullFrames);
+        s.Fighters[1].Position = new FixVec2(Fix.FromInt(2), Fix.FromRatio(1, 2));
+        s.Fighters[1].Grounded = false;
+        for (int i = 0; i < 30; i++)
+        {
+            Step(s);
+            Assert.True(s.Fighters[1].Position.Y >= Fix.Zero, $"frame {i}: above the floor");
+        }
+        Assert.True(s.Fighters[1].Grounded, "landed on the floor");
+    }
+
+    [Fact]
+    public void TheCpuRunsFromAPullingHoleAndDodgesOutFromClose()
+    {
+        WeaponRow hole = Weapons.Get(WeaponId.BlackHoleBomb);
+        GameState far = Standing(-3000, 1500, 500);
+        PutHole(far, 0, hole.PullFrames);
+        Assert.Equal(Buttons.Right, SparringBot.Think(far, Rules, 1, CpuLevel.Hard));               // from 15 m it runs away
+        GameState near = Standing(-3000, 600, 500);
+        PutHole(near, 0, hole.PullFrames);
+        Assert.Equal(Buttons.Dodge | Buttons.Right, SparringBot.Think(near, Rules, 1, CpuLevel.Hard)); // from 6 m it dodges away
+        GameState calm = Standing(-3000, 1500, 500);
+        PutHole(calm, 0, hole.PullFrames + 1);
+        Assert.NotEqual(Buttons.Right, SparringBot.Think(calm, Rules, 1, CpuLevel.Hard));          // not pulling yet
+    }
+
+    [Fact]
+    public void ABatSwingThroughACrowdIsAHomeRunForEveryoneInIt()
+    {
+        GameState s = Standing(0, 80, 140, 200);
+        Arm(s, 0, WeaponId.BaseballBat);
+        Step(s, Buttons.Light);
+        Wait(s, Weapons.Get(WeaponId.BaseballBat).MoveData.Startup);
+        for (int d = 1; d <= 3; d++)
+        {
+            Assert.Equal(16 * Weapons.SweetPercent / 100, s.Fighters[d].Josh); // even the one at the handle
+            Assert.True(s.Fighters[d].LastHitSweet);
+        }
+        Assert.Equal(Weapons.Get(WeaponId.BaseballBat).Supply - 1, s.Fighters[0].WeaponSupply); // one supply for the swing
+    }
+
+    /// <summary>A swing that breaks a prop and hits a fighter on the same frame still spends its one supply.</summary>
+    [Fact]
+    public void ASwingThroughAPropAndAFighterStillSpendsOne()
+    {
+        GameState s = Standing(0, 150);
+        Arm(s, 0, WeaponId.BaseballBat);
+        int slot = s.Props.Length - 1;
+        s.Props[slot] = new Prop
+        {
+            Kind = PropKind.Shot, Shot = ShotKind.Decoy, Weapon = WeaponId.DecoyCrate, Owner = 1, OwnerClear = true,
+            Position = new FixVec2(Cm(100), Fix.Zero), Grounded = true, Timer = 600,
+        };
+        Step(s, Buttons.Light);
+        Wait(s, Weapons.Get(WeaponId.BaseballBat).MoveData.Startup);
+        Assert.Equal(1, s.Fighters[1].HitCount);
+        Assert.NotEqual(s.Props[slot].IgnoreFighter, 0); // the decoy took the swing too
+        Assert.Equal(Weapons.Get(WeaponId.BaseballBat).Supply - 1, s.Fighters[0].WeaponSupply);
     }
 
     [Fact]

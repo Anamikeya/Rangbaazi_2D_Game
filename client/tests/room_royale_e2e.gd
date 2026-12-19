@@ -6,9 +6,8 @@ extends SceneTree
 ## (Against a relay with normal matches it works too, but takes up to 5 minutes.)
 ##
 ## 1. A host alone picks battle royale and can't start it: "players_needed".
-## 2. Back on timed, a friend whose game is protocol 7 joins; with them in the room the host can't
-##    pick royale ("update_needed"). They leave; in a royale room the same game is refused
-##    ("old_client").
+## 2. Back on timed, a friend whose game is one protocol behind (before fun pass v1) is refused
+##    ("old_client"), and so they are in a royale room.
 ## 3. A guest joins: both see royale and 1 life, and only the host can change them. 10 CPUs, start:
 ##    both play the big level with the royale rules and one life each.
 ## 4. Someone is knocked out: both have the same order. A third person joins to watch and gets it.
@@ -67,36 +66,28 @@ func _run() -> String:
 	if host.phase != RoomSession.Phase.LOBBY or not host.notice.begins_with("Add a CPU"):
 		return "starting alone: phase %d, '%s'" % [host.phase, host.notice]
 
-	# 2. A game one protocol behind.
+	# 2. A game from before the fun pass (one protocol behind) is turned away, timed room or royale:
+	# the sim changed under every mode (ArenaLimits.MinProtocolVersion is the current protocol).
 	host.set_mode("timed")
 	if not _until(func() -> bool: return not host.is_royale()):
 		return "the host couldn't go back to timed"
-	var old := _join(room, false, "Old", 7)
-	if not _until(func() -> bool: return old.phase == RoomSession.Phase.LOBBY and host.players.size() == 2):
-		return "a protocol 7 game was kept out of a timed room: " + old.end_message
-	host.notice = ""
-	host.set_mode("royale")
-	if not _until(func() -> bool: return host.notice != ""):
-		return "no notice for picking royale with an old game in the room (mode %s)" % host.mode
-	if host.is_royale() or not host.notice.contains("update"):
-		return "with an old game in the room: mode %s, '%s'" % [host.mode, host.notice]
-	old.close()
+	var old := _join(room, false, "Old", RoomSession.PROTOCOL_VERSION - 1)
+	if not _until(func() -> bool: return old.phase == RoomSession.Phase.ENDED, [old]):
+		return "a game one protocol behind got into a timed room"
+	if old.end_code != "old_client":
+		return "a game one protocol behind was refused with '%s' (%s)" % [old.end_code, old.end_message]
 	_all.erase(old)
-	if not _until(func() -> bool:
-			old.tick(0)
-			return host.players.size() == 1):
-		return "the old game didn't leave"
 	host.set_mode("royale")
 	host.set_lives(1)
 	if not _until(func() -> bool: return host.is_royale() and host.lives == 1):
 		return "royale and 1 life: the host sees %s, %d" % [host.mode, host.lives]
-	var refused := _join(room, false, "Old", 7)
+	var refused := _join(room, false, "Old", RoomSession.PROTOCOL_VERSION - 1)
 	if not _until(func() -> bool: return refused.phase == RoomSession.Phase.ENDED, [refused]):
-		return "a protocol 7 game got into a royale room"
+		return "a game one protocol behind got into a royale room"
 	if refused.end_code != "old_client":
-		return "a protocol 7 game was refused with '%s' (%s)" % [refused.end_code, refused.end_message]
+		return "a game one protocol behind was refused with '%s' (%s)" % [refused.end_code, refused.end_message]
 	_all.erase(refused)
-	print("room royale e2e: players_needed, update_needed and old_client as they should be")
+	print("room royale e2e: players_needed and old_client as they should be")
 
 	# 3. The guest, and the start.
 	var guest := _join(room, false, "Guest")

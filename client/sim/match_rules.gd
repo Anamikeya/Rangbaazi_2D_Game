@@ -74,6 +74,21 @@ var ring_tick_frames := 6
 var ring_end_hold_frames := 0
 var ring_end_close_frames := 0
 
+## Crates (royale loot, docs/design/battle-royale-v1.md section 5b). crate_deck: every crate weapon
+## comes once before any comes again (GameState.crate_seen0..3). The first box after
+## first_box_frames, then one every box_interval_min to box_interval_max (exclusive) frames;
+## crate_cap_bonus more on the stage at once (Weapons.cap); crate_in_ring: boxes land only inside the
+## ring; an untouched box or loose weapon vanishes after item_life_frames; and loot_wave boxes at
+## once when the ring starts to close and when it reaches its smallest (0: none).
+var crate_deck := false
+var first_box_frames := Weapons.FIRST_BOX_FRAMES
+var box_interval_min := Weapons.BOX_INTERVAL_MIN
+var box_interval_max := Weapons.BOX_INTERVAL_MAX
+var crate_cap_bonus := 0
+var crate_in_ring := false
+var item_life_frames := Weapons.ITEM_LIFE_FRAMES
+var loot_wave := 0
+
 
 func signature_of(fighter: int) -> int:
 	return signatures[fighter] if fighter >= 0 and fighter < signatures.size() else Weapons.NONE
@@ -135,6 +150,14 @@ static func battle_royale(stage_def: StageDefinition, lives: int, signature_list
 	r.ring_close_frames = 135 * Simulation.TICKS_PER_SECOND
 	r.ring_end_hold_frames = 20 * Simulation.TICKS_PER_SECOND
 	r.ring_end_close_frames = 20 * Simulation.TICKS_PER_SECOND
+	r.crate_deck = true
+	r.first_box_frames = 45
+	r.box_interval_min = 75
+	r.box_interval_max = 135
+	r.crate_cap_bonus = 4
+	r.crate_in_ring = true
+	r.item_life_frames = 480
+	r.loot_wave = 3
 	r.with_health()
 	r.rage_percent = 50
 	r.respawn_shield = 20
@@ -155,7 +178,9 @@ func fingerprint() -> int:
 			guts_armor_frames, min_hit_stop, max_hit_stop, time_limit_frames, ko_credit_frames,
 			rage_percent, rage_josh, respawn_shield, weapons, flurry, hazards,
 			ring_hold_frames, ring_close_frames, ring_min_half, ring_tick_frames,
-			ring_end_hold_frames, ring_end_close_frames]:
+			ring_end_hold_frames, ring_end_close_frames, crate_deck, first_box_frames,
+			box_interval_min, box_interval_max, crate_cap_bonus, crate_in_ring, item_life_frames,
+			loot_wave]:
 		h.add_u64(int(v))
 	h.add_int(signatures.size())
 	for w in signatures:

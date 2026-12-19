@@ -27,14 +27,17 @@ internal static class ArenaLimits
     /// an older client's own sim (lobby backdrop, practice) and big-level spawn points don't match.
     /// 8: battle royale (battle royale v1, section 2): <c>mode</c> and <c>lives</c> in lobby and
     /// start, the <c>out</c> message; STATE and the sim are the same.
+    /// 9: fun pass v1: the bucket status bit (<see cref="ArenaBinary.StatusBucket"/>) in STATE, and
+    /// the server's sim has the bucket, flattening hammers, crowd hits and the new black hole (sim
+    /// version 12), which an older client's own sim and drawing don't match.
     /// </summary>
-    public const int ProtocolVersion = 8;
+    public const int ProtocolVersion = 9;
 
-    /// <summary>The oldest game let in: 7 plays timed rooms, which 8 did not change. Anything older is told to update.</summary>
-    public const int MinProtocolVersion = 7;
+    /// <summary>The oldest game let in: 9, since the sim changed under every mode (fun pass v1). Anything older is told to update.</summary>
+    public const int MinProtocolVersion = 9;
 
     /// <summary>The oldest game that can draw a battle royale (the ring, the lives): older ones are kept out of those rooms.</summary>
-    public const int RoyaleProtocolVersion = 8;
+    public const int RoyaleProtocolVersion = 9;
 
     /// <summary>Lives each in a battle royale: the host's slider.</summary>
     public const int MinLives = 1;
@@ -325,6 +328,7 @@ internal static class ArenaBinary
     public const int StatusStunImmune = 16;
     public const int StatusHidden = 32;    // in a cloud (Simulation.IsHidden)
     public const int StatusGuarding = 64;  // holding a guard up (Simulation.Guarding)
+    public const int StatusBucket = 128;   // a bucket over the head (Fighter.BucketFrames)
 
     /// <summary>Every defined button (Left to Taunt); anything else is masked off.</summary>
     public const ushort KnownButtons = (1 << 11) - 1;
@@ -405,7 +409,8 @@ internal static class ArenaBinary
             s[o + 30] = (byte)((main < 0 ? AllRounder : main) | (master ? MasterBit : 0));
             s[o + 31] = (byte)((f.SlowFrames > 0 ? StatusSlowed : 0) | (f.RootFrames > 0 ? StatusRooted : 0) | (f.DotFrames > 0 ? StatusDot : 0)
                 | (f.MarkFrames > 0 ? StatusMarked : 0) | (f.StunImmune > 0 ? StatusStunImmune : 0)
-                | (Simulation.IsHidden(state, rules, i) ? StatusHidden : 0) | (Simulation.Guarding(in f) ? StatusGuarding : 0));
+                | (Simulation.IsHidden(state, rules, i) ? StatusHidden : 0) | (Simulation.Guarding(in f) ? StatusGuarding : 0)
+                | (f.BucketFrames > 0 ? StatusBucket : 0));
             s[o + 32] = U8(f.DotWeapon);
             s[o + 33] = U8(f.StunWeapon);
         }

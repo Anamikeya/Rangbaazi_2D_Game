@@ -118,23 +118,194 @@ public class StatusWeaponTests
 
         // Slow adds up, to at most 2.5 s.
         s.Fighters[0].SlowFrames = 140;
-        Arm(s, 1, WeaponId.Balti);
-        s.Fighters[1].Position = new FixVec2(s.Fighters[0].Position.X + Fix.One, Fix.Zero);
+        Arm(s, 1, WeaponId.BlowDarts);
+        s.Fighters[1].Position = new FixVec2(s.Fighters[0].Position.X + Fix.FromInt(2), Fix.Zero);
         s.Fighters[1].Facing = -1;
         Step(s, Buttons.None, Buttons.Light);
-        Wait(s, Weapons.Get(WeaponId.Balti).Startup);
+        for (int i = 0; i < 30 && s.Fighters[0].Josh == 0; i++) Step(s);
+        Assert.NotEqual(0, s.Fighters[0].Josh);
         Assert.Equal(Weapons.SlowCapFrames, s.Fighters[0].SlowFrames);
     }
 
+    // ---- The bucket (the Balti, fun pass v1) ----
+
+    private static int BaltiItems(GameState s) => s.Props.Count(p => p.Kind == PropKind.Item && p.Weapon == WeaponId.Balti);
+
     [Fact]
-    public void TheBaltiSoaksItsTarget()
+    public void TheBaltiPutsTheBucketOnAndLeavesTheHand()
     {
         GameState s = Standing(0, 100);
         Arm(s, 0, WeaponId.Balti);
         Fire(s, WeaponId.Balti);
-        Assert.Equal(Weapons.Get(WeaponId.Balti).Damage, s.Fighters[1].Josh);
-        Assert.Equal(60, s.Fighters[1].SlowFrames);
-        Assert.Equal(FighterAction.Hitstun, s.Fighters[1].Action); // an ordinary hit as well
+        ref Fighter t = ref s.Fighters[1];
+        Assert.Equal(Weapons.Get(WeaponId.Balti).Damage, t.Josh);
+        Assert.Equal(150, t.BucketFrames);
+        Assert.Equal(1, t.BucketBy);
+        Assert.Equal(FighterAction.Idle, t.Action); // standing: no knockback, set up for the kick
+        Assert.Equal(FixVec2.Zero, t.Velocity);
+        Assert.True(t.Grounded);
+        Assert.Equal(WeaponId.None, s.Fighters[0].Weapon); // it is on their head now
+        Assert.Equal(0, s.Fighters[0].WeaponSupply);
+    }
+
+    [Fact]
+    public void ABucketedFighterCantAttackItsControlsAreSwappedAndPressesShakeItOff()
+    {
+        GameState s = Standing(0, 300);
+        ref Fighter t = ref s.Fighters[1];
+        t.BucketFrames = 150;
+        t.BucketBy = 1;
+        Arm(s, 1, WeaponId.Belan);
+
+        Step(s, Buttons.None, Buttons.Light);
+        Assert.NotEqual(FighterAction.Attack, s.Fighters[1].Action); // blind: no attack ...
+        Assert.Equal(150 - 1 - Weapons.BucketPressFrames, s.Fighters[1].BucketFrames); // ... but the press shakes it
+        Step(s, Buttons.None, Buttons.DropWeapon);
+        Assert.Equal(WeaponId.Belan, s.Fighters[1].Weapon); // no throw either
+
+        for (int i = 0; i < 10; i++) Step(s, Buttons.None, Buttons.Right);
+        Assert.Equal(-1, s.Fighters[1].Facing);                       // right is left ...
+        Assert.True(s.Fighters[1].Velocity.X < Fix.Zero, "it walks left");
+
+        int left = s.Fighters[1].BucketFrames;
+        int presses = 0;
+        while (s.Fighters[1].BucketFrames > 0 && presses < 20)
+        {
+            Step(s, Buttons.None, Buttons.Heavy);
+            Step(s, Buttons.None, Buttons.None);
+            presses++;
+        }
+        Assert.Equal(0, s.Fighters[1].BucketFrames);
+        Assert.True(presses <= (left + Weapons.BucketPressFrames - 1) / Weapons.BucketPressFrames, $"shaken off in {presses} presses");
+        Assert.Equal(1, BaltiItems(s)); // it falls off as a loose Balti
+        Assert.Equal(0, s.Fighters[1].BucketBy);
+    }
+
+    [Fact]
+    public void ABucketedFighterCantPickAnythingUp()
+    {
+        GameState s = Standing(0, 300);
+        s.Fighters[1].BucketFrames = 100;
+        s.Props[0] = new Prop { Kind = PropKind.Box, Weapon = WeaponId.Belan, Supply = 12, Owner = -1, Position = new FixVec2(Cm(300), Fix.Zero), Grounded = true };
+        Wait(s, 5);
+        Assert.Equal(WeaponId.None, s.Fighters[1].Weapon);
+        Assert.Equal(PropKind.Box, s.Props[0].Kind);
+    }
+
+    [Fact]
+    public void AFistOnABucketedFighterKicksTheBucketOffHard()
+    {
+        GameState plain = Standing(0, 100), bucket = Standing(0, 100);
+        bucket.Fighters[1].BucketFrames = 100;
+        bucket.Fighters[1].BucketBy = 1;
+        foreach (GameState g in new[] { plain, bucket })
+        {
+            Step(g, Buttons.Light);
+            for (int i = 0; i < 20 && g.Fighters[1].HitCount == 0; i++) Step(g);
+            Assert.Equal(1, g.Fighters[1].HitCount);
+        }
+        Fighter p = plain.Fighters[1], b = bucket.Fighters[1];
+        Assert.False(p.LastHitSweet);
+        Assert.True(b.LastHitSweet);                          // CLANG: a sweet spot
+        Assert.Equal(0, b.BucketFrames);
+        Assert.True(b.Velocity.X > p.Velocity.X * 2, $"kicked {b.Velocity.X} against {p.Velocity.X}");
+        Assert.True(b.HitstunFrames > p.HitstunFrames);
+        Assert.Equal(1, BaltiItems(bucket));                  // the bucket flies off ...
+        Prop item = bucket.Props.First(q => q.Kind == PropKind.Item);
+        Assert.True(item.Velocity.X > Fix.Zero && item.Velocity.Y > Fix.Zero && !item.Grounded, "... away from the kicker, and up");
+        Assert.Equal(2, item.IgnoreFighter);
+        Assert.Equal(Weapons.Get(WeaponId.Balti).Supply, item.Supply);
+
+        // It lands, and stops where it lands.
+        bool landed = false;
+        for (int i = 0; i < 120 && !landed; i++)
+        {
+            Step(bucket);
+            foreach (Prop q in bucket.Props)
+            {
+                if (q.Kind != PropKind.Item || !q.Grounded) continue;
+                landed = true;
+                Assert.Equal(Fix.Zero, q.Velocity.X);
+            }
+        }
+        Assert.True(landed);
+    }
+
+    [Fact]
+    public void ABaltiOnABucketedFighterIsNoKickButAFreshBucket()
+    {
+        GameState s = Standing(0, 100);
+        s.Fighters[1].BucketFrames = 30;
+        Arm(s, 0, WeaponId.Balti);
+        Fire(s, WeaponId.Balti);
+        Assert.Equal(150, s.Fighters[1].BucketFrames);
+        Assert.False(s.Fighters[1].LastHitSweet);
+        Assert.Equal(0, BaltiItems(s));
+    }
+
+    [Fact]
+    public void TheBucketFallsOffWhenItRunsOutAndAKnockOutClearsIt()
+    {
+        GameState s = Standing(0, 300);
+        s.Fighters[1].BucketFrames = 5;
+        s.Fighters[1].BucketBy = 1;
+        Wait(s, 4);
+        Assert.Equal(1, s.Fighters[1].BucketFrames);
+        Step(s);
+        Assert.Equal(0, s.Fighters[1].BucketFrames);
+        Assert.Equal(1, BaltiItems(s));
+
+        GameState k = Standing(0, 300);
+        k.Fighters[1].BucketFrames = 100;
+        k.Fighters[1].Position = new FixVec2(Fix.FromInt(2000), Fix.Zero); // past the blast line
+        Step(k);
+        Assert.Equal(0, k.Fighters[1].BucketFrames);
+        Assert.Equal(0, BaltiItems(k)); // a knocked-out fighter's bucket is just gone
+    }
+
+    // ---- Hammers flatten (fun pass v1) ----
+
+    [Fact]
+    public void AHammerFlattensAStandingFighterAndTheNextHitLaunches()
+    {
+        GameState s = Standing(0, 150);
+        Arm(s, 0, WeaponId.Sledgehammer);
+        Fire(s, WeaponId.Sledgehammer);
+        ref Fighter t = ref s.Fighters[1];
+        WeaponRow hammer = Weapons.Get(WeaponId.Sledgehammer);
+        Assert.Equal(hammer.Damage, t.Josh);
+        Assert.Equal(FighterAction.Stunned, t.Action);
+        Assert.Equal((int)WeaponId.Sledgehammer, t.StunWeapon);
+        Assert.Equal(hammer.EffectN, t.HitstunFrames);
+        Assert.Equal(hammer.EffectN + Weapons.HoldImmuneFrames, t.StunImmune);
+        Assert.Equal(FixVec2.Zero, t.Velocity);
+        Assert.True(t.Grounded);
+
+        // Still stun-immune after the pancake wears off: the next hammer launches.
+        Wait(s, 70);
+        Assert.Equal(FighterAction.Idle, s.Fighters[1].Action);
+        Assert.True(s.Fighters[1].StunImmune > 0);
+        Fire(s, WeaponId.Sledgehammer);
+        Assert.Equal(2 * hammer.Damage, s.Fighters[1].Josh);
+        Assert.Equal(FighterAction.Hitstun, s.Fighters[1].Action);
+        Assert.True(s.Fighters[1].Velocity.Y > Fix.Zero);
+    }
+
+    [Fact]
+    public void AHammerLaunchesSomeoneInTheAir()
+    {
+        GameState s = Standing(0, 150);
+        Arm(s, 0, WeaponId.Sledgehammer);
+        Step(s, Buttons.Light);
+        Wait(s, Weapons.Get(WeaponId.Sledgehammer).Startup - 1);
+        ref Fighter t = ref s.Fighters[1];
+        t.Position = new FixVec2(Cm(150), Cm(30));
+        t.Velocity = new FixVec2(Fix.Zero, Fix.FromRatio(1, 10));
+        t.Grounded = false;
+        Step(s);
+        Assert.Equal(Weapons.Get(WeaponId.Sledgehammer).Damage, s.Fighters[1].Josh);
+        Assert.Equal(FighterAction.Hitstun, s.Fighters[1].Action);
+        Assert.Equal(0, s.Fighters[1].StunWeapon);
     }
 
     [Fact]
@@ -175,7 +346,7 @@ public class StatusWeaponTests
         Arm(s, 0, WeaponId.Net);
         for (int i = 0; i < 60 && s.Fighters[1].Josh == 0; i++) Step(s, i == 0 ? Buttons.Light : Buttons.None);
         ref Fighter t = ref s.Fighters[1];
-        Assert.Equal(1, t.Josh);
+        Assert.Equal(Weapons.Get(WeaponId.Net).Damage, t.Josh);
         Assert.Equal(90, t.RootFrames);
         Assert.Equal((int)WeaponId.Net, t.StunWeapon);
         Assert.Equal(90 + Weapons.HoldImmuneFrames, t.StunImmune);

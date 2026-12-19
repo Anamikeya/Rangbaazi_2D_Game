@@ -10,7 +10,7 @@ class_name NetProtocol
 ## BYE       leaving, and why
 ## PING/PONG round-trip time, for the HUD
 
-const VERSION := 1
+const VERSION := 2 # 2: fun pass v1, two more fighter fields (the bucket) in the state
 
 enum Kind { HELLO = 1, INPUT = 2, CHECKSUM = 3, BYE = 4, PING = 5, PONG = 6 }
 enum Bye { LEFT = 1, REMATCH = 2, DESYNC = 3, REJECTED = 4, ERROR = 5, GAVE_UP = 6 }

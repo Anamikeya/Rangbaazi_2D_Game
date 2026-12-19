@@ -192,7 +192,9 @@ public class MachineWeaponTests
                 hit[d] = true;
                 Assert.Equal(Weapons.Get(WeaponId.Anvil).Damage, s.Fighters[d].Josh);
                 Fighter f = s.Fighters[d];
-                Assert.True(f.Velocity.Y > Fix.Abs(f.Velocity.X) * 5, "popped upwards, at 80 degrees");
+                Assert.Equal(FighterAction.Stunned, f.Action); // flattened where they stand (fun pass v1)
+                Assert.Equal((int)WeaponId.Anvil, f.StunWeapon);
+                Assert.Equal(Fix.Zero, f.Velocity.X);
             }
         }
         Assert.True(hit[1] && hit[2], "both under the mark were hit");

@@ -498,6 +498,9 @@ internal sealed class ArenaRoom
             RagePercent = rules.RagePercent, RespawnShield = rules.RespawnShield,
             Weapons = rules.Weapons, Hazards = rules.Hazards, Flurry = rules.Flurry, Signatures = rules.Signatures, Teams = rules.Teams,
             Health = rules.Health, GutsJosh = rules.GutsJosh, GutsDelayFrames = rules.GutsDelayFrames, RageJosh = rules.RageJosh,
+            CrateDeck = rules.CrateDeck, FirstBoxFrames = rules.FirstBoxFrames, BoxIntervalMin = rules.BoxIntervalMin,
+            BoxIntervalMax = rules.BoxIntervalMax, CrateCapBonus = rules.CrateCapBonus, CrateInRing = rules.CrateInRing,
+            ItemLifeFrames = rules.ItemLifeFrames, LootWave = rules.LootWave,
         };
     }
 

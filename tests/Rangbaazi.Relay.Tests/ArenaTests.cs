@@ -352,9 +352,23 @@ public sealed class ArenaTests
     private const string SharedFrame = "02D2040000CE87000000FF020080010000000000010000010000000000000000000000000000000000008700000000C0FCFF00000200FF04000000005700000000000000000014003407CE037F0D494E050120000000020000000000002C01FF0300041B0C0000FCFF00000000002C010100000407040000030000000100FF0000000000045E0E000006000000000000580201FF0104200D0000F8FF0000000000F000000002";
 
     [Fact]
+    public void A_bucket_over_the_head_is_status_bit_128()
+    {
+        MatchRules rules = MatchRules.Room(Stages.Rooftops, 10);
+        GameState state = SharedState(rules);
+        state.Fighters[0].BucketFrames = 90;
+        state.Fighters[0].BucketBy = 2;
+        byte[] bytes = ArenaBinary.EncodeState(state, rules);
+        int o = ArenaBinary.HeaderBytes;
+        Assert.Equal(128, ArenaBinary.StatusBucket);
+        Assert.Equal(ArenaBinary.StatusBucket, bytes[o + 31]);
+        Assert.Equal(ArenaBinary.StatusSlowed | ArenaBinary.StatusDot | ArenaBinary.StatusMarked, bytes[o + ArenaBinary.FighterBytes + 31]);
+    }
+
+    [Fact]
     public void State_frames_have_the_protocol_5_layout()
     {
-        Assert.Equal(8, ArenaLimits.ProtocolVersion); // 8 added battle royale's messages and left STATE as it was
+        Assert.Equal(9, ArenaLimits.ProtocolVersion); // 9 (fun pass v1) added the bucket's status bit; the layout is as it was
         Assert.Equal((34, 17), (ArenaBinary.FighterBytes, ArenaBinary.PropBytes));
         MatchRules rules = MatchRules.Room(Stages.Rooftops, 10);
         byte[] bytes = ArenaBinary.EncodeState(SharedState(rules), rules);

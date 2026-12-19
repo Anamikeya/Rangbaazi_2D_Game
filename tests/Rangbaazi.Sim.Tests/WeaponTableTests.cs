@@ -48,9 +48,9 @@ public class WeaponTableTests
     [Fact]
     public void TheTwelveBuiltRowsEqualTheConstantsOfCombatSpecV03()
     {
-        // Frame data, as the MoveData statics of Weapons.cs had it.
+        // Frame data, as the MoveData statics of Weapons.cs had it; the bat and the black hole as fun pass v1 changed them.
         AssertMove(WeaponId.Belan, MoveId.BelanBonk, 7, 3, 14, 8, R(12, 100), R(25, 10000), 6428, 7660, 10, R(1, 5), R(13, 10), R(3, 5), Fix.FromInt(2));
-        AssertMove(WeaponId.BaseballBat, MoveId.BatSwing, 12, 4, 20, 16, R(17, 100), R(26, 10000), 8192, 5736, 4, Fix.Zero, R(9, 5), R(2, 5), R(8, 5));
+        AssertMove(WeaponId.BaseballBat, MoveId.BatSwing, 12, 4, 20, 16, R(19, 100), R(28, 10000), 8192, 5736, 4, Fix.Zero, R(23, 10), R(1, 5), R(19, 10));
         AssertMove(WeaponId.Shotgun, MoveId.ShotgunBlast, 12, 2, 30, 18, R(20, 100), R(28, 10000), 9063, 4226, 4, R(2, 5), R(9, 2), Fix.Half, R(3, 2), 12, R(-15, 100));
         AssertMove(WeaponId.BowlingBall, MoveId.BallRoll, 14, 0, 20, 14, R(18, 100), R(24, 10000), 8660, 5000, 4);
         AssertMove(WeaponId.Uzi, MoveId.UziFire, 3, 0, 8, 2, R(5, 100), R(5, 10000), 9848, 1736, -6);
@@ -60,14 +60,14 @@ public class WeaponTableTests
         AssertMove(WeaponId.Trampoline, MoveId.PadPlace, 6, 0, 10, 0, Fix.Zero, Fix.Zero, 8192, 5736, 0);
         AssertMove(WeaponId.Mines, MoveId.MinePlant, 6, 0, 8, 16, R(20, 100), R(26, 10000), 5000, 8660, 4);
         AssertMove(WeaponId.HomingMissile, MoveId.MissileFire, 14, 0, 22, 15, R(19, 100), R(27, 10000), 5000, 8660, 4);
-        AssertMove(WeaponId.BlackHoleBomb, MoveId.HoleLob, 10, 0, 16, 20, R(25, 100), R(30, 10000), 3420, 9397, 4);
+        AssertMove(WeaponId.BlackHoleBomb, MoveId.HoleLob, 10, 0, 16, 24, R(30, 100), R(30, 10000), 3420, 9397, 4);
 
         // The catalogue: supply, what it fires, throw damage.
         (WeaponId Id, int Supply, ShotKind Fires, int Throw)[] catalogue =
         {
             (WeaponId.Belan, 12, ShotKind.None, 6), (WeaponId.BaseballBat, 8, ShotKind.None, 9), (WeaponId.BowlingBall, 1, ShotKind.Roll, 12),
             (WeaponId.Shotgun, 4, ShotKind.None, 9), (WeaponId.Uzi, 30, ShotKind.Bullet, 6), (WeaponId.CherryBombs, 3, ShotKind.Bomb, 9),
-            (WeaponId.Bow, 6, ShotKind.Arrow, 6), (WeaponId.Boomerang, 4, ShotKind.Boomerang, 6), (WeaponId.Trampoline, 3, ShotKind.Pad, 9),
+            (WeaponId.Bow, 4, ShotKind.Arrow, 6), (WeaponId.Boomerang, 4, ShotKind.Boomerang, 6), (WeaponId.Trampoline, 3, ShotKind.Pad, 9),
             (WeaponId.Mines, 3, ShotKind.Mine, 6), (WeaponId.HomingMissile, 2, ShotKind.Missile, 12), (WeaponId.BlackHoleBomb, 2, ShotKind.Hole, 9),
         };
         Assert.Equal(12, catalogue.Length);
@@ -95,7 +95,8 @@ public class WeaponTableTests
         WeaponRow belan = Weapons.Get(WeaponId.Belan), bat = Weapons.Get(WeaponId.BaseballBat), shotgun = Weapons.Get(WeaponId.Shotgun);
         Assert.Equal((WeaponSpend.Hit, WeaponSweet.Midattack, 6), (belan.Spend, belan.Sweet, belan.SweetStun));
         Assert.Equal((WeaponSpend.Hit, WeaponSweet.Tip, WeaponDefence.Bat), (bat.Spend, bat.Sweet, bat.Defence));
-        Assert.Equal(R(13, 10), Fix.FromRaw(bat.SweetArg));                                  // BatTip
+        Assert.Equal(R(11, 10), Fix.FromRaw(bat.SweetArg));                                  // BatTip
+        Assert.True(bat.Crowd);                                                              // the home run
         Assert.Equal((R(9397, 10000), R(3420, 10000)), (bat.SweetLaunchX, bat.SweetLaunchY)); // the "six": 20 degrees
         Assert.Equal((Fix.Zero, Fix.Zero, 0), (belan.SweetLaunchX, belan.SweetLaunchY, bat.SweetStun));
         Assert.Equal((WeaponSpend.Use, WeaponSweet.Pointblank, 10), (shotgun.Spend, shotgun.Sweet, shotgun.FarDamage));
@@ -116,7 +117,7 @@ public class WeaponTableTests
 
         // Cherry bombs, the bow, the boomerang.
         WeaponRow bombs = Weapons.Get(WeaponId.CherryBombs), bow = Weapons.Get(WeaponId.Bow), boomerang = Weapons.Get(WeaponId.Boomerang);
-        Assert.Equal((R(14, 100), R(18, 100), R(1, 100), 50, R(1, 5), R(6, 5)), (bombs.Vx, bombs.Vy, bombs.Gravity, bombs.Fuse, bombs.ShotHalf, bombs.BlastHalf));
+        Assert.Equal((R(14, 100), R(18, 100), R(1, 100), 50, R(1, 5), R(7, 5)), (bombs.Vx, bombs.Vy, bombs.Gravity, bombs.Fuse, bombs.ShotHalf, bombs.BlastHalf));
         Assert.Equal((true, WeaponSweet.Direct), (bombs.Touch, bombs.Sweet));
         Assert.Equal((R(55, 100), R(4, 1000), 50, R(1, 4), true), (bow.Vx, bow.Gravity, bow.Life, bow.ShotHalf, bow.Pierce));
         Assert.Equal((WeaponSweet.Longshot, 20L), (bow.Sweet, bow.SweetArg)); // LongShotFrames
@@ -129,8 +130,8 @@ public class WeaponTableTests
         Assert.Equal((45, 900, R(1, 4), R(6, 5), true, WeaponSweet.Direct), (mine.Fuse, mine.Life, mine.ShotHalf, mine.BlastHalf, mine.Feet, mine.Sweet));
         Assert.Equal((R(20, 100), R(8, 1000), 240, R(1, 4), R(6, 5), true), (missile.Vx, missile.Turn, missile.Life, missile.ShotHalf, missile.BlastHalf, missile.Touch));
         Assert.Equal((WeaponSweet.Direct, R(1, 5)), (missile.Sweet, Weapons.MissileLevel));
-        Assert.Equal((R(14, 100), R(18, 100), R(1, 100), 110, 80), (hole.Vx, hole.Vy, hole.Gravity, hole.Fuse, hole.PullFrames));
-        Assert.Equal((R(9, 2), R(11, 100), R(21, 10), R(1, 4), false), (hole.Reach, hole.Pull, hole.BlastHalf, hole.ShotHalf, hole.Touch));
+        Assert.Equal((R(22, 100), R(18, 100), R(1, 100), 140, 100), (hole.Vx, hole.Vy, hole.Gravity, hole.Fuse, hole.PullFrames));
+        Assert.Equal((Fix.FromInt(24), R(26, 100), R(5, 2), R(1, 4), false), (hole.Reach, hole.Pull, hole.BlastHalf, hole.ShotHalf, hole.Touch));
 
         // The CPU's ranges: RangedReach, RangedMin and UziBurst of SparringBot.
         (WeaponId Id, Fix Min, Fix Max)[] ranges =

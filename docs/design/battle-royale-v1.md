@@ -142,7 +142,53 @@ on even frames), holding their last buttons in between, to halve the cost on a p
 
 ## 5. Not in v1
 
-Loot waves, crates kept inside the ring, a kill feed, ring speed as a setting.
+A kill feed, ring speed as a setting. (Loot waves and crates kept inside the ring came with the fun
+pass: section 5b.)
+
+## 5b. Royale loot (fun pass v1, `SIM_VERSION` 12)
+
+A royale used the timed room's crates: a box every 2.5 to 4.5 s, at most 8 on the stage, anywhere on
+the level, any weapon but the last one again. With 100 weapons most never showed up in a match,
+boxes fell where the ring had already closed, and the long middle of a match had little to pick up.
+`MatchRules.battle_royale()` now sets, in both sims (C# `MatchRules`, GDScript `match_rules.gd`):
+
+| Rule | Default (other matches) | Battle royale |
+|---|---|---|
+| `crate_deck` / `CrateDeck` | off | on |
+| `first_box_frames` | 90 (1.5 s) | 45 (0.75 s) |
+| `box_interval_min` / `_max` (exclusive) | 150 / 270 | 75 / 135 |
+| `crate_cap_bonus` (cap `min(8 + bonus, 3 + n/2 + bonus)`) | 0 | 4 (15 fighters: 12) |
+| `crate_in_ring` | off | on |
+| `item_life_frames` (an untouched box or loose weapon) | 720 (12 s) | 480 (8 s) |
+| `loot_wave` | 0 | 3 |
+
+- **The deck.** Each of the crate weapons (`Weapons.crate_list()`, 100 today) comes once before any
+  comes again. `GameState.crate_seen0..3` (four 32-bit ints; bit k of word k / 32 is
+  `crate_list()[k]`) are in `copy_from`, the checksum (after `last_box_weapon`) and the C#
+  `GameStateCodec`. A pick is one weighted draw over the weapons whose bit is clear and that aren't
+  the last box's, walking in id order, and sets the winner's bit. When nothing is left the four words
+  are cleared and the draw is done again, still never the last box's, so a new round never starts
+  with the weapon that ended the last. Weights (2, utility rows 1) only change the order now.
+- **In the ring.** With a ring, a box (a returning one too) goes only on the parts of platforms
+  inside `[-ring_half, ring_half]` at that frame, 0.5 m in from the platform's ends, a platform
+  chosen by the width of that part. If no platform reaches into the ring (it has closed to almost
+  nothing) it falls anywhere, as before.
+- **Loot waves.** On the frame the ring starts to close (`ring_hold_frames`) and the frame it reaches
+  its smallest (`ring_hold_frames + ring_close_frames`), up to `loot_wave` boxes drop at once from
+  the deck, up to the cap. The box timer is left alone.
+- **Cap and slots.** The cap grows with the bonus, but the slots kept for boxes
+  (`Weapons.box_slots`, the plain cap + 2) don't: boxes past those take any free slot, as returning
+  weapons always could, so in a crowded match with many shots out the cap may not quite fill.
+- Rooms get all of it: the relay builds royale rules with `MatchRules.BattleRoyale`, and
+  `ArenaRoom.Shortened` (`ARENA_MATCH_SECONDS`) copies the new rules. The rules are not on the wire;
+  a room's client only draws. They are in the duel fingerprint (`fingerprint()`; the C# one reads
+  every field).
+- Tests: `RoyaleLootTests.cs` and `client/tests/test_royale_loot.gd` (twins; the first six picks of
+  seed 1 are pinned in both): 100 picks give every weapon once and the 101st starts a new round and
+  isn't the 100th; with the deck off the pick is the plain one; royale boxes land inside the ring
+  and plain ones can land outside it; the waves and the cap; the item life; rollback from a
+  half-used deck through a loot wave. `GameStateCodecTests` round-trips the deck. The royale goldens
+  (`royale_bots_teams_8p`, `royale_random_6p`) now play with the royale loot rules.
 
 ## 6. The warm-up (smoother play)
 

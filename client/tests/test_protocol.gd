@@ -51,7 +51,7 @@ func test_relay_url() -> void:
 
 
 func test_a_state_frame_of_protocol_5_is_read() -> void:
-	check_eq(RoomSession.PROTOCOL_VERSION, 8, "the arena protocol version")
+	check_eq(RoomSession.PROTOCOL_VERSION, 9, "the arena protocol version (9, fun pass v1: the bucket bit; the layout is as it was)")
 	check_eq([RoomSession.FIGHTER_BYTES, RoomSession.PROP_BYTES], [34, 17], "a fighter's and a prop's bytes")
 	var frame := SHARED_FRAME.hex_decode()
 	check_eq(frame.size(), RoomSession.HEADER_BYTES + 2 * RoomSession.FIGHTER_BYTES + 1 + 5 * RoomSession.PROP_BYTES, "the frame's size")
@@ -99,7 +99,7 @@ func test_every_status_bit_and_a_short_frame() -> void:
 	var fields := ["slow_frames", "root_frames", "dot_frames", "mark_frames", "stun_immune"]
 	var flags := [RoomSession.STATUS_SLOWED, RoomSession.STATUS_ROOTED, RoomSession.STATUS_DOT, RoomSession.STATUS_MARKED, RoomSession.STATUS_STUN_IMMUNE]
 	check_eq(flags, [1, 2, 4, 8, 16], "the status bits")
-	check_eq([RoomSession.STATUS_HIDDEN, RoomSession.STATUS_GUARDING], [32, 64], "hidden and guarding")
+	check_eq([RoomSession.STATUS_HIDDEN, RoomSession.STATUS_GUARDING, RoomSession.STATUS_BUCKET], [32, 64, 128], "hidden, guarding and the bucket")
 	for k in fields.size():
 		frame[bits] = flags[k]
 		var state := GameState.new(2, 0)
@@ -114,6 +114,12 @@ func test_every_status_bit_and_a_short_frame() -> void:
 	var all_statuses := PackedInt32Array([0, 0])
 	check(RoomSession.decode_state(frame, all, PackedInt32Array([0, 0]), all_statuses), "read")
 	check_eq(all_statuses[0], 127, "hidden and guarding are kept for the drawing code")
+	check_eq(all.fighters[0].bucket_frames, 0, "no bucket under 128")
+	frame[bits] = RoomSession.STATUS_BUCKET
+	var bucketed := GameState.new(2, 0)
+	check(RoomSession.decode_state(frame, bucketed, PackedInt32Array([0, 0]), PackedInt32Array([0, 0])), "read")
+	check_eq([bucketed.fighters[0].bucket_frames, bucketed.fighters[0].slow_frames, bucketed.fighters[0].stun_immune], [1, 0, 0],
+		"bit 128 sets only the bucket (fun pass v1)")
 
 	# Too short, or for another number of fighters: refused, and nothing is half-written.
 	var state := GameState.new(2, 0)

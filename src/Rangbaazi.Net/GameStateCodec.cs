@@ -12,7 +12,7 @@ namespace Rangbaazi.Net;
 ///
 /// Layout: our FNV-1a <see cref="GameState.Checksum"/> (8 bytes), Frame, Random.State, MatchOver,
 /// WinnerIndex, the fighter count, the <see cref="Fighter"/> array as raw memory, then PropTimer,
-/// LastBoxWeapon, the <see cref="Prop"/> array as raw memory, and the WeaponStats ints.
+/// LastBoxWeapon, the four CrateSeen words, the <see cref="Prop"/> array as raw memory, and the WeaponStats ints.
 /// The bytes never leave this machine (only the folded checksum is compared with the other
 /// peer), so the raw struct copy is safe, and a new <see cref="Fighter"/> field is saved without
 /// touching this file. A new <see cref="GameState"/> field must be added here, as well as to
@@ -24,8 +24,8 @@ public static class GameStateCodec
     /// <summary>Bytes before the fighter array.</summary>
     private const int HeaderSize = 8 + 4 + 8 + 1 + 4 + 4;
 
-    /// <summary>Bytes after the fighter array: the prop timer, the last box's weapon and the props (a table sized by the fighter count).</summary>
-    private static int PropsSize(int fighters) => 4 + 4 + Weapons.PropSlots(fighters) * Unsafe.SizeOf<Prop>();
+    /// <summary>Bytes after the fighter array: the prop timer, the last box's weapon, the crate deck's four words and the props (a table sized by the fighter count).</summary>
+    private static int PropsSize(int fighters) => 4 + 4 + 4 * 4 + Weapons.PropSlots(fighters) * Unsafe.SizeOf<Prop>();
 
     /// <summary>Bytes of the match record after the props.</summary>
     private static int StatsSize(int fighters) => fighters * Weapons.RecordInts * sizeof(int);
@@ -45,6 +45,10 @@ public static class GameStateCodec
         writer.WriteStruct<Fighter>(state.Fighters);
         writer.Write(state.PropTimer);
         writer.Write((int)state.LastBoxWeapon);
+        writer.Write(state.CrateSeen0);
+        writer.Write(state.CrateSeen1);
+        writer.Write(state.CrateSeen2);
+        writer.Write(state.CrateSeen3);
         writer.WriteStruct<Prop>(state.Props);
         writer.WriteStruct<int>(state.WeaponStats);
         return checksum;
@@ -71,6 +75,10 @@ public static class GameStateCodec
         reader.ReadStruct<Fighter>(state.Fighters);
         state.PropTimer = reader.ReadInt32();
         state.LastBoxWeapon = (WeaponId)reader.ReadInt32();
+        state.CrateSeen0 = reader.ReadInt32();
+        state.CrateSeen1 = reader.ReadInt32();
+        state.CrateSeen2 = reader.ReadInt32();
+        state.CrateSeen3 = reader.ReadInt32();
         reader.ReadStruct<Prop>(state.Props);
         reader.ReadStruct<int>(state.WeaponStats);
 

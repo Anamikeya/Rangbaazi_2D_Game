@@ -7,7 +7,8 @@ extends TestCase
 ## back and forth (combat spec v0.4, section 6).
 
 const LEVELS := [SparringBot.Level.HARD, SparringBot.Level.NORMAL, SparringBot.Level.HARD, SparringBot.Level.EASY]
-const STATUSES := ["slow_frames", "root_frames", "dot_frames", "dot_by", "dot_weapon", "mark_frames", "stun_immune", "stun_weapon"]
+const STATUSES := ["slow_frames", "root_frames", "dot_frames", "dot_by", "dot_weapon", "mark_frames", "stun_immune", "stun_weapon",
+	"bucket_frames", "bucket_by"]
 
 
 ## The names of an object's script variables, in the order they are declared.
@@ -152,7 +153,7 @@ func test_checksum_and_copy_cover_every_game_state_field() -> void:
 		check_eq(big.weapon_stats.size(), n * Weapons.RECORD_INTS, "the record for %d fighters" % n)
 
 
-func test_the_eight_statuses_are_the_ones_cleared() -> void:
+func test_the_ten_statuses_are_the_ones_cleared() -> void:
 	var names := _script_vars(Fighter.new())
 	var f := Fighter.new()
 	var before := {}
@@ -165,9 +166,9 @@ func test_the_eight_statuses_are_the_ones_cleared() -> void:
 			check_eq(f.get(name), 0, "clear_statuses leaves Fighter.%s" % name)
 		else:
 			check_eq(f.get(name), before[name], "clear_statuses touches Fighter.%s" % name)
-	# They are the last eight fields, after hit_count, in this order (the checksum's order).
-	check_eq(Array(names.slice(names.size() - 8)), STATUSES, "the statuses' place and order")
-	check_eq(names[names.size() - 9], "hit_count", "the field before them")
+	# They are the last ten fields, after hit_count, in this order (the checksum's order).
+	check_eq(Array(names.slice(names.size() - STATUSES.size())), STATUSES, "the statuses' place and order")
+	check_eq(names[names.size() - STATUSES.size() - 1], "hit_count", "the field before them")
 
 
 func test_a_ko_and_a_respawn_clear_every_status() -> void:

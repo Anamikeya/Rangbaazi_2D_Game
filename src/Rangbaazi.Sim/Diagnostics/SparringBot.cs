@@ -169,6 +169,23 @@ public static class SparringBot
             }
         }
 
+        // A black hole pulling at it (fun pass v1): run straight away, or, inside the distance a run
+        // can't get out from, dodge away (its intangible frames ignore the pull). Not off the stage.
+        int hole = PullingHole(state, rules, self);
+        if (hole >= 0)
+        {
+            ref readonly Prop hp = ref state.Props[hole];
+            int away = me.Position.X < hp.Position.X ? -1 : 1;
+            if ((away < 0 && me.Position.X > stage.MinX + EdgeMargin) || (away > 0 && me.Position.X < stage.MaxX - EdgeMargin))
+            {
+                Buttons run = away < 0 ? Buttons.Left : Buttons.Right;
+                WeaponRow holeRow = Weapons.ShotRow(in hp);
+                Fix escape = holeRow.Reach - holeRow.Reach * t.RunSpeed / holeRow.Pull;
+                if (me.Grounded && canDodge && Fix.Abs(hp.Position.X - me.Position.X) <= escape) return Buttons.Dodge | run;
+                return run;
+            }
+        }
+
         int target = NearestOpponent(state, self, rules);
         if (target < 0) return Buttons.None;
         ref readonly Fighter op = ref fighters[target];
@@ -585,6 +602,33 @@ public static class SparringBot
 
     /// <summary>The bot attacks on about 1 eligible frame in this many.</summary>
     internal static int JabOdds(CpuLevel level) => SkillFor(level).AttackOdds;
+
+    /// <summary>
+    /// The nearest black hole pulling at the bot (one that isn't its own side's, in its pull and
+    /// within its reach), or -1.
+    /// </summary>
+    private static int PullingHole(GameState state, MatchRules rules, int self)
+    {
+        ref readonly Fighter me = ref state.Fighters[self];
+        int best = -1;
+        Fix bestDist = Fix.Zero;
+        for (int i = 0; i < state.Props.Length; i++)
+        {
+            ref readonly Prop p = ref state.Props[i];
+            if (p.Kind != PropKind.Shot || p.Shot != ShotKind.Hole) continue;
+            if (p.Owner >= 0 && Simulation.Allies(rules, p.Owner, self)) continue;
+            WeaponRow row = Weapons.ShotRow(in p);
+            if (p.Timer > row.PullFrames) continue;
+            Fix d = Fix.Abs(p.Position.X - me.Position.X);
+            if (d >= row.Reach) continue;
+            if (best < 0 || d < bestDist)
+            {
+                best = i;
+                bestDist = d;
+            }
+        }
+        return best;
+    }
 
     /// <summary>
     /// The nearest fighter who is still in and isn't on the bot's team, or -1. A fighter hidden in a

@@ -14,6 +14,12 @@ var winner_index := -1
 var props: Array[Prop] = []
 var prop_timer := 0      # frames until the next Prop Box drops
 var last_box_weapon := 0 # the weapon the last one held
+## The crate deck (MatchRules.crate_deck): bit k of word k / 32 is set once Weapons.crate_list()[k]
+## has dropped in this round of the deck. 32-bit words, hashed like the C# ints.
+var crate_seen0 := 0
+var crate_seen1 := 0
+var crate_seen2 := 0
+var crate_seen3 := 0
 ## Each fighter's match record, for the winner's nickname: Weapons.RECORD_INTS ints a fighter, six
 ## slots of [weapon + 1 (0 is fists, so 1), damage dealt to others, KOs, sweet-spot hits] and then
 ## all the damage they have done. Read it with Simulation.weapon_stat and Simulation.main_weapon.
@@ -47,6 +53,10 @@ func copy_from(o: GameState) -> void:
 		props[i].copy_from(o.props[i])
 	prop_timer = o.prop_timer
 	last_box_weapon = o.last_box_weapon
+	crate_seen0 = o.crate_seen0
+	crate_seen1 = o.crate_seen1
+	crate_seen2 = o.crate_seen2
+	crate_seen3 = o.crate_seen3
 	weapon_stats = o.weapon_stats.duplicate()
 
 
@@ -61,6 +71,10 @@ func checksum() -> int:
 		f.add_to(h)
 	h.add_int(prop_timer)
 	h.add_int(last_box_weapon)
+	h.add_int(crate_seen0)
+	h.add_int(crate_seen1)
+	h.add_int(crate_seen2)
+	h.add_int(crate_seen3)
 	for p in props:
 		p.add_to(h)
 	for v in weapon_stats:

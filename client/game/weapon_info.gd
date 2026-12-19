@@ -59,10 +59,10 @@ const VERBS := [
 ]
 
 const SHOUTS := [
-	"", "BONK!", "SIX!", "STRIKE!", "POINT BLANK!", "ON TARGET!", "DIRECT HIT!", "LONG SHOT!",
-	"COMEBACK!", "", "STEPPED ON IT!", "DIRECT HIT!", "", "COUNTER!", "BULLSEYE!", "",
+	"", "BONK!", "HOME RUN!", "STRIKE!", "POINT BLANK!", "ON TARGET!", "DIRECT HIT!", "LONG SHOT!",
+	"COMEBACK!", "", "STEPPED ON IT!", "DIRECT HIT!", "SPAGHETTIFIED!", "COUNTER!", "BULLSEYE!", "TIMBER!",
 	"", "", "", "", "CLANG!", "DISARMED!", "DIRECT HIT!", "COMEBACK!",
-	"", "", "TRICK SHOT!", "", "TRICK SHOT!", "", "RICOCHET!", "",
+	"", "CLANG!", "TRICK SHOT!", "", "TRICK SHOT!", "", "RICOCHET!", "",
 	"DIRECT HIT!", "", "", "", "", "", "LOFTED!", "",
 	"HOWZAT!", "", "", "", "", "", "", "",
 	"", "", "OFF THE WALL!", "BACKSTAB!", "CLEAN CUT!", "", "SKEWERED!", "PRONGED!",

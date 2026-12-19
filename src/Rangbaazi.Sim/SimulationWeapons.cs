@@ -556,7 +556,8 @@ public static partial class Simulation
                 case PropKind.Item:
                     if (p.IgnoreTimer > 0 && --p.IgnoreTimer == 0) p.IgnoreFighter = 0;
                     Fall(ref p, rules.Stage, Weapons.ShotGravity, platforms: true);
-                    if (++p.Timer >= Weapons.ItemLifeFrames || !rules.Stage.BlastZone.Contains(p.Position)) p = default;
+                    if (p.Grounded) p.Velocity.X = Fix.Zero; // a knocked-off bucket stops where it lands
+                    if (++p.Timer >= rules.ItemLifeFrames || !rules.Stage.BlastZone.Contains(p.Position)) p = default;
                     break;
                 case PropKind.PendingBox:
                     if (--p.Timer <= 0) PlaceBox(state, rules, i, p.Weapon, p.Supply);
@@ -1303,18 +1304,30 @@ public static partial class Simulation
         }
     }
 
-    /// <summary>The black hole drags everyone within reach sideways towards it.</summary>
+    /// <summary>
+    /// The black hole drags everyone within reach towards it (fun pass v1): sideways, and up or down
+    /// too for anyone in the air. Strongest at its centre, falling off evenly to nothing at its reach,
+    /// measured as the larger of the two distances. Never its thrower or their team.
+    /// </summary>
     private static void Pull(GameState state, in Prop p, WeaponRow row, MatchRules rules)
     {
         Fighter[] fighters = state.Fighters;
         Fix cy = p.Position.Y + row.ShotHalf;
+        Fix reach = row.Reach;
         for (int d = 0; d < fighters.Length; d++)
         {
             ref Fighter f = ref fighters[d];
             if (!f.IsActive || IsIntangible(in f, rules.Tuning)) continue;
+            if (p.Owner >= 0 && Allies(rules, p.Owner, d)) continue; // never its thrower or their team
             Fix dx = p.Position.X - f.Position.X;
-            if (Fix.Abs(dx) > row.Reach || Fix.Abs(f.Position.Y + rules.Tuning.Height / 2 - cy) > row.Reach) continue;
-            f.Position.X += Fix.Clamp(dx, -row.Pull, row.Pull);
+            Fix dy = cy - (f.Position.Y + rules.Tuning.Height / 2);
+            Fix dist = Fix.Max(Fix.Abs(dx), Fix.Abs(dy));
+            if (dist >= reach) continue;
+            Fix s = row.Pull * (reach - dist) / reach;
+            f.Position.X += Fix.Clamp(dx, -s, s);
+            // In the air, up or down too: feet to the hole's own foot, never past it, so a fighter
+            // pulled down lands on the floor the hole lies on instead of sinking through it.
+            if (!f.Grounded) f.Position.Y += Fix.Clamp(p.Position.Y - f.Position.Y, -s, s);
         }
     }
 
@@ -1398,6 +1411,7 @@ public static partial class Simulation
             ref Fighter def = ref fighters[d];
             if (!def.IsActive || IsIntangible(in def, rules.Tuning)) continue;
             if (d != owner && owner >= 0 && Allies(rules, owner, d)) continue; // it hurts its thrower, never their team
+            if (d == owner && p.Shot == ShotKind.Hole) continue; // a black hole never takes its own thrower
             if (!blast.Overlaps(Hurtbox(in def, rules.Tuning))) continue;
             if (Guarding(in def) && FacesToward(in def, p.Position.X))
             {
@@ -1597,7 +1611,7 @@ public static partial class Simulation
             for (int d = 0; d < fighters.Length; d++)
             {
                 ref Fighter f = ref fighters[d];
-                if (!f.IsActive || f.Action == FighterAction.Attack || p.IgnoreFighter == d + 1) continue;
+                if (!f.IsActive || f.Action == FighterAction.Attack || p.IgnoreFighter == d + 1 || f.BucketFrames > 0) continue;
                 if (!box.Overlaps(Hurtbox(in f, rules.Tuning))) continue;
                 Fix dist = Fix.Abs(f.Position.X - p.Position.X) + Fix.Abs(f.Position.Y + rules.Tuning.Height / 2 - cy);
                 if (best < 0 || dist < bestDist)
@@ -1631,31 +1645,104 @@ public static partial class Simulation
         }
     }
 
-    /// <summary>Drops a new Prop Box when one is due and there's room under the cap.</summary>
+    /// <summary>
+    /// Drops a new Prop Box when one is due and there's room under the cap, and a battle royale's
+    /// loot wave (<see cref="MatchRules.LootWave"/> boxes at once) on the frame the ring starts to
+    /// close and the frame it reaches its smallest.
+    /// </summary>
     private static void DropBoxes(GameState state, MatchRules rules)
     {
         int onStage = 0;
         Prop[] props = state.Props;
         for (int i = 0; i < props.Length; i++)
             if (props[i].Kind == PropKind.Box || props[i].Kind == PropKind.Item || props[i].Kind == PropKind.PendingBox) onStage++;
-        if (onStage >= Weapons.Cap(state.Fighters.Length)) return; // the timer waits while the cap is full
+        int cap = Weapons.Cap(state.Fighters.Length, rules.CrateCapBonus);
+        if (rules.LootWave > 0 && rules.RingCloseFrames > 0
+            && (state.Frame == rules.RingHoldFrames || state.Frame == rules.RingHoldFrames + rules.RingCloseFrames))
+        {
+            for (int k = 0; k < rules.LootWave && onStage < cap; k++)
+            {
+                int waveSlot = FreeSlot(state, forShot: false);
+                if (waveSlot < 0) break;
+                DropBox(state, rules, waveSlot);
+                onStage++;
+            }
+        }
+        if (onStage >= cap) return; // the timer waits while the cap is full
 
         if (state.PropTimer > 0) state.PropTimer--;
         if (state.PropTimer > 0) return;
         int slot = FreeSlot(state, forShot: false);
         if (slot < 0) return;
 
-        WeaponId weapon = PickCrate(state);
+        DropBox(state, rules, slot);
+        state.PropTimer = state.Random.Range(rules.BoxIntervalMin, rules.BoxIntervalMax);
+    }
+
+    /// <summary>A new box in this slot, with the next crate weapon.</summary>
+    private static void DropBox(GameState state, MatchRules rules, int slot)
+    {
+        WeaponId weapon = PickCrate(state, rules);
         PlaceBox(state, rules, slot, weapon, Weapons.Get(weapon).Supply);
         state.LastBoxWeapon = weapon;
-        state.PropTimer = state.Random.Range(Weapons.BoxIntervalMin, Weapons.BoxIntervalMax);
     }
 
     /// <summary>
     /// Any weapon a crate can hold but the last box's, by weight: a row's share of crates is its
     /// <c>weight</c> (2, or 1 for the utility rows, which so come half as often). One draw a box.
+    /// With <see cref="MatchRules.CrateDeck"/>, only the weapons not yet dropped in this round of
+    /// the deck; when every one has, the deck starts again (still never the last box's).
     /// </summary>
-    private static WeaponId PickCrate(GameState state) => PickCrate(ref state.Random, Weapons.CrateList, state.LastBoxWeapon);
+    internal static WeaponId PickCrate(GameState state, MatchRules rules)
+    {
+        if (!rules.CrateDeck) return PickCrate(ref state.Random, Weapons.CrateList, state.LastBoxWeapon);
+        WeaponId[] list = Weapons.CrateList;
+        int total = DeckWeight(state, list);
+        if (total <= 0)
+        {
+            state.CrateSeen0 = 0;
+            state.CrateSeen1 = 0;
+            state.CrateSeen2 = 0;
+            state.CrateSeen3 = 0;
+            total = DeckWeight(state, list);
+            if (total <= 0) return PickCrate(ref state.Random, list, state.LastBoxWeapon); // a deck of one
+        }
+        int r = state.Random.Range(0, total);
+        for (int k = 0; k < list.Length; k++)
+        {
+            if (CrateSeen(state, k) || list[k] == state.LastBoxWeapon) continue;
+            r -= WeaponTable.Rows[(int)list[k]].Weight;
+            if (r < 0)
+            {
+                CrateSeenWord(state, k) |= 1 << (k & 31);
+                return list[k];
+            }
+        }
+        return list[list.Length - 1];
+    }
+
+    /// <summary>The weight of the crate weapons the deck can still give, the last box's left out.</summary>
+    private static int DeckWeight(GameState state, WeaponId[] list)
+    {
+        int total = 0;
+        for (int k = 0; k < list.Length; k++)
+            if (!CrateSeen(state, k) && list[k] != state.LastBoxWeapon) total += WeaponTable.Rows[(int)list[k]].Weight;
+        return total;
+    }
+
+    /// <summary>Whether <c>Weapons.CrateList[k]</c> has dropped in this round of the crate deck.</summary>
+    public static bool CrateSeen(GameState state, int k) => ((CrateSeenWord(state, k) >> (k & 31)) & 1) != 0;
+
+    private static ref int CrateSeenWord(GameState state, int k)
+    {
+        switch (k >> 5)
+        {
+            case 0: return ref state.CrateSeen0;
+            case 1: return ref state.CrateSeen1;
+            case 2: return ref state.CrateSeen2;
+            default: return ref state.CrateSeen3;
+        }
+    }
 
     /// <summary>The pick over any list of rows in id order (the game's is <see cref="Weapons.CrateList"/>).</summary>
     internal static WeaponId PickCrate(ref SimRandom random, ReadOnlySpan<WeaponId> list, WeaponId last)
@@ -1676,17 +1763,25 @@ public static partial class Simulation
 
     /// <summary>
     /// A box above a random point on a platform (chosen by width, at least 0.5 m from its ends),
-    /// 6 m up, so it lands quickly.
+    /// 6 m up, so it lands quickly. With <see cref="MatchRules.CrateInRing"/> and a ring, only on
+    /// the parts of platforms inside the ring now (chosen by that part's width); if no platform
+    /// reaches into it, anywhere as before.
     /// </summary>
     private static void PlaceBox(GameState state, MatchRules rules, int slot, WeaponId weapon, int supply)
     {
         var platforms = rules.Stage.Platforms;
         Fix minWidth = Weapons.EdgeMargin * 2 + Fix.One;
+        bool inRing = rules.CrateInRing && rules.RingCloseFrames > 0;
+        Fix half = inRing ? RingHalf(rules, state.Frame) : Fix.Zero;
         int total = 0;
-        for (int i = 0; i < platforms.Count; i++)
+        if (inRing)
         {
-            Fix w = platforms[i].MaxX - platforms[i].MinX;
-            if (w >= minWidth) total += (int)(w.Raw >> 12);
+            for (int i = 0; i < platforms.Count; i++) total += BoxWeight(platforms[i], minWidth, true, half);
+            if (total <= 0) inRing = false;
+        }
+        if (!inRing)
+        {
+            for (int i = 0; i < platforms.Count; i++) total += BoxWeight(platforms[i], minWidth, false, half);
         }
         int chosen = 0;
         if (total > 0)
@@ -1694,9 +1789,9 @@ public static partial class Simulation
             int roll = state.Random.Range(0, total);
             for (int i = 0; i < platforms.Count; i++)
             {
-                Fix w = platforms[i].MaxX - platforms[i].MinX;
-                if (w < minWidth) continue;
-                roll -= (int)(w.Raw >> 12);
+                int w = BoxWeight(platforms[i], minWidth, inRing, half);
+                if (w <= 0) continue;
+                roll -= w;
                 if (roll < 0)
                 {
                     chosen = i;
@@ -1705,8 +1800,18 @@ public static partial class Simulation
             }
         }
         FixRect p = platforms[chosen];
-        Fix span = p.MaxX - p.MinX - Weapons.EdgeMargin * 2;
-        Fix x = span > Fix.Zero ? p.MinX + Weapons.EdgeMargin + Fix.FromRaw(state.Random.Range(0, (int)span.Raw)) : (p.MinX + p.MaxX) / 2;
+        Fix x;
+        if (inRing)
+        {
+            Fix lo = Fix.Max(p.MinX + Weapons.EdgeMargin, -half);
+            Fix hi = Fix.Min(p.MaxX - Weapons.EdgeMargin, half);
+            x = lo + Fix.FromRaw(state.Random.Range(0, (int)(hi - lo).Raw));
+        }
+        else
+        {
+            Fix span = p.MaxX - p.MinX - Weapons.EdgeMargin * 2;
+            x = span > Fix.Zero ? p.MinX + Weapons.EdgeMargin + Fix.FromRaw(state.Random.Range(0, (int)span.Raw)) : (p.MinX + p.MaxX) / 2;
+        }
         Fix y = Fix.Min(p.MaxY + Weapons.BoxDropHeight, rules.Stage.BlastZone.MaxY - Fix.FromInt(2));
         state.Props[slot] = new Prop
         {
@@ -1716,6 +1821,20 @@ public static partial class Simulation
             Owner = -1,
             Position = new FixVec2(x, y),
         };
+    }
+
+    /// <summary>
+    /// A platform's share of the boxes: its width in 1/16 m if a box fits on it, else 0; in the ring,
+    /// the width of its part inside [-half, half], 0.5 m in from its ends.
+    /// </summary>
+    private static int BoxWeight(FixRect p, Fix minWidth, bool inRing, Fix half)
+    {
+        Fix w = p.MaxX - p.MinX;
+        if (w < minWidth) return 0;
+        if (!inRing) return (int)(w.Raw >> 12);
+        Fix lo = Fix.Max(p.MinX + Weapons.EdgeMargin, -half);
+        Fix hi = Fix.Min(p.MaxX - Weapons.EdgeMargin, half);
+        return hi > lo ? (int)((hi - lo).Raw >> 12) : 0;
     }
 
     /// <summary>

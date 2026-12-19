@@ -23,8 +23,10 @@ const PROP_BYTES := 17
 ## the same messages, but the server knocks a fighter out at 0 health. 7 balance v1: the same
 ## messages, but the server's sim has new knockback, spawns and Guts timing (sim version 11).
 ## 8 battle royale in rooms (battle-royale-v1.md, section 2): mode and lives in lobby and start, and
-## the order fighters are knocked out in ("out"). STATE is as it was.
-const PROTOCOL_VERSION := 8
+## the order fighters are knocked out in ("out"). STATE is as it was. 9 fun pass v1: the bucket
+## status bit in STATE, and the server's sim has the bucket, flattening hammers, crowd hits and the
+## new black hole (sim version 12).
+const PROTOCOL_VERSION := 9
 # A fighter's status bits (byte 31 of a fighter in STATE).
 const STATUS_SLOWED := 1
 const STATUS_ROOTED := 2
@@ -33,6 +35,7 @@ const STATUS_MARKED := 8
 const STATUS_STUN_IMMUNE := 16
 const STATUS_HIDDEN := 32     # in a cloud (Simulation.is_hidden; the view works it out from the props too)
 const STATUS_GUARDING := 64   # holding a guard up (Simulation.guarding)
+const STATUS_BUCKET := 128    # a bucket over the head (Fighter.bucket_frames)
 ## Frames the jitter buffer tries to keep ready; past MAX_BUFFER it skips ahead to catch up.
 const TARGET_BUFFER := 3
 const MAX_BUFFER := 10
@@ -646,6 +649,7 @@ static func decode_state(p: PackedByteArray, into: GameState, mains: PackedInt32
 		f.dot_frames = 1 if (status & STATUS_DOT) != 0 else 0
 		f.mark_frames = 1 if (status & STATUS_MARKED) != 0 else 0
 		f.stun_immune = 1 if (status & STATUS_STUN_IMMUNE) != 0 else 0
+		f.bucket_frames = 1 if (status & STATUS_BUCKET) != 0 else 0
 		f.dot_weapon = p[o + 32]
 		f.stun_weapon = p[o + 33]
 	# The props in use, into the first slots; the rest are cleared.

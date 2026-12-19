@@ -6,7 +6,7 @@ namespace Rangbaazi.Net;
 /// <summary>Constants shared by both peers. Bump <see cref="Version"/> when the wire format changes.</summary>
 public static class NetProtocol
 {
-    public const ushort Version = 1;
+    public const ushort Version = 2; // 2: fun pass v1, two more fighter fields (the bucket) in the state
 
     /// <summary>"RBZN": first bytes of a hello, so stray traffic is never mistaken for one.</summary>
     internal const uint HelloMagic = 0x4E5A4252;

@@ -120,6 +120,25 @@ public sealed class MatchRules
     public int RingEndCloseFrames { get; init; }
 
     /// <summary>
+    /// Crates (royale loot, docs/design/battle-royale-v1.md section 5b). <see cref="CrateDeck"/>: every
+    /// crate weapon comes once before any comes again (<see cref="GameState.CrateSeen0"/>). The first
+    /// box after <see cref="FirstBoxFrames"/>, then one every <see cref="BoxIntervalMin"/> to
+    /// <see cref="BoxIntervalMax"/> (exclusive) frames; <see cref="CrateCapBonus"/> more on the stage at
+    /// once (<see cref="Sim.Weapons.Cap(int, int)"/>); <see cref="CrateInRing"/>: boxes land only inside
+    /// the ring; an untouched box or loose weapon vanishes after <see cref="ItemLifeFrames"/>; and
+    /// <see cref="LootWave"/> boxes at once when the ring starts to close and when it reaches its
+    /// smallest (0: none).
+    /// </summary>
+    public bool CrateDeck { get; init; }
+    public int FirstBoxFrames { get; init; } = Sim.Weapons.FirstBoxFrames;
+    public int BoxIntervalMin { get; init; } = Sim.Weapons.BoxIntervalMin;
+    public int BoxIntervalMax { get; init; } = Sim.Weapons.BoxIntervalMax;
+    public int CrateCapBonus { get; init; }
+    public bool CrateInRing { get; init; }
+    public int ItemLifeFrames { get; init; } = Sim.Weapons.ItemLifeFrames;
+    public int LootWave { get; init; }
+
+    /// <summary>
     /// A battle royale: a stock match of <paramref name="lives"/> each, the last fighter or team
     /// standing wins, with the ring and the room match's rage, second wind, weapons and hazards.
     /// </summary>
@@ -131,6 +150,14 @@ public sealed class MatchRules
         RingCloseFrames = 135 * Simulation.TicksPerSecond,
         RingEndHoldFrames = 20 * Simulation.TicksPerSecond,
         RingEndCloseFrames = 20 * Simulation.TicksPerSecond,
+        CrateDeck = true,
+        FirstBoxFrames = 45,
+        BoxIntervalMin = 75,
+        BoxIntervalMax = 135,
+        CrateCapBonus = 4,
+        CrateInRing = true,
+        ItemLifeFrames = 480,
+        LootWave = 3,
         Health = StandardHealth,
         GutsJosh = HealthGutsJosh,
         GutsDelayFrames = HealthGutsDelayFrames,
@@ -167,6 +194,9 @@ public sealed class MatchRules
         Weapons = Weapons, Signatures = Signatures, Teams = Teams, RingHoldFrames = RingHoldFrames,
         RingCloseFrames = RingCloseFrames, RingMinHalf = RingMinHalf, RingTickFrames = RingTickFrames,
         RingEndHoldFrames = RingEndHoldFrames, RingEndCloseFrames = RingEndCloseFrames,
+        CrateDeck = CrateDeck, FirstBoxFrames = FirstBoxFrames, BoxIntervalMin = BoxIntervalMin,
+        BoxIntervalMax = BoxIntervalMax, CrateCapBonus = CrateCapBonus, CrateInRing = CrateInRing,
+        ItemLifeFrames = ItemLifeFrames, LootWave = LootWave,
     };
 
     /// <summary>The Josh at which a fighter is knocked out where they stand: Health, else MaxJosh (the ring's).</summary>
@@ -209,8 +239,10 @@ public static partial class Simulation
     /// royale v1). 10: health, a fighter knocked out where they stand at 0 (polish v1). 11: balance v1
     /// (docs/design/balance-v1.md): the jab launches less and the heavies more, Guts under health
     /// pays out after 2 s, the big level's spawns start in the middle, and the CPU finishes with heavies.
+    /// 12: fun pass v1: the Balti's bucket, hammers that flatten, the bats' crowd hits and one supply a
+    /// swing, a black hole that pulls over the whole map but never its thrower's side.
     /// </summary>
-    public const int SimVersion = 11;
+    public const int SimVersion = 12;
 
     /// <summary>Most fighters in one match: online rooms hold up to 15 players (one spare slot).</summary>
     public const int MaxFighters = 16;
@@ -229,7 +261,7 @@ public static partial class Simulation
             f.Stocks = rules.Stocks;
             Spawn(ref f, i, rules);
         }
-        state.PropTimer = Weapons.FirstBoxFrames;
+        state.PropTimer = rules.FirstBoxFrames;
         return state;
     }
 
@@ -346,6 +378,12 @@ public static partial class Simulation
             f.RootFrames = Math32.Max(0, f.RootFrames - Weapons.RootPressFrames);
             if (f.RootFrames == 0) f.StunWeapon = 0;
         }
+        // And shakes a bucket 20 frames sooner off.
+        if (f.BucketFrames > 0 && (pressed & (Buttons.Light | Buttons.Heavy)) != 0)
+        {
+            f.BucketFrames = Math32.Max(0, f.BucketFrames - Weapons.BucketPressFrames);
+            if (f.BucketFrames == 0) DropBucket(state, index, f.Facing, Weapons.BucketDropVx, Fix.Zero, rules);
+        }
 
         bool gravity = true;
         switch (f.Action)
@@ -411,6 +449,7 @@ public static partial class Simulation
         if (f.MarkFrames > 0) f.MarkFrames--;
         if (f.StunImmune > 0) f.StunImmune--;
         if (f.RootFrames > 0 && --f.RootFrames == 0) f.StunWeapon = 0;
+        if (f.BucketFrames > 0 && --f.BucketFrames == 0) DropBucket(state, index, f.Facing, Weapons.BucketDropVx, Fix.Zero, rules);
         if (f.DotFrames > 0)
         {
             if ((state.Frame + index) % WeaponTable.Rows[f.DotWeapon].DotEvery == 0) DotTick(state, ref f, index, rules);
@@ -487,6 +526,7 @@ public static partial class Simulation
     {
         FighterTuning t = rules.Tuning;
         int dir = Horizontal(input);
+        if (f.BucketFrames > 0) dir = -dir; // a bucket over the head: blind, left and right swapped
         if (dir != 0) f.Facing = dir;
 
         Fix targetVx = dir * (f.Grounded ? t.RunSpeed : t.AirSpeed);
@@ -506,7 +546,12 @@ public static partial class Simulation
         MoveId move = MoveId.None;
         f.FlurryNext = MoveId.None;
         const Buttons both = Buttons.Light | Buttons.Heavy;
-        if (f.Weapon != WeaponId.None) move = ArmedMove(in f, input, pressed);
+        if (f.BucketFrames > 0)
+        {
+            // Blind: no attacks, throws or pickups. Only the recovery, to get back from off a ledge.
+            if ((pressed & Buttons.Heavy) != 0 && (input & Buttons.Up) != 0 && !f.Grounded) move = HeavyFor(in f, input, dir);
+        }
+        else if (f.Weapon != WeaponId.None) move = ArmedMove(in f, input, pressed);
         else if (rules.Flurry && (pressed & both) == both && (input & Buttons.Up) == 0)
         {
             // The fist flurry: the match's own random stream picks it, so every device agrees
@@ -782,6 +827,7 @@ public static partial class Simulation
 
     // What a contact of ResolveHits' collect pass is.
     private const byte ContactHit = 0, ContactParried = 1, ContactBlocked = 2, ContactProp = 3;
+    private const byte ContactCrowd = 4; // a hit of a crowd row's swing that hit two or more fighters at once
 
     /// <summary>
     /// Finds every attacker whose active hitbox touches another fighter or a breakable prop, then
@@ -883,6 +929,20 @@ public static partial class Simulation
                     contacts++;
                 }
             }
+
+            // A crowd row (the bats) that hits two or more fighters with one swing makes every one
+            // of those hits a sweet spot: the home run.
+            if (row != null && row.Crowd)
+            {
+                int struck = 0;
+                for (int i = firstAt; i < contacts; i++)
+                    if (contactKind[i] == ContactHit) struck++;
+                if (struck >= 2)
+                {
+                    for (int i = firstAt; i < contacts; i++)
+                        if (contactKind[i] == ContactHit) contactKind[i] = ContactCrowd;
+                }
+            }
         }
 
         // Parries before blocks before hits: an attacker who is parried by one fighter and hit by
@@ -893,8 +953,16 @@ public static partial class Simulation
             if (contactKind[i] == ContactBlocked) ApplyBlock(ref fighters[contactAttacker[i]], ref fighters[contactTarget[i]], rules);
         for (int i = 0; i < contacts; i++)
             if (contactKind[i] == ContactProp) SwingProp(state, contactAttacker[i], contactTarget[i], (MoveId)contactMove[i]);
+        // A swing spends its supply once, on the first fighter it hits (an attacker's contacts are
+        // together), however many it hits, and even when it also broke a prop or was blocked.
+        int spentBy = -1;
         for (int i = 0; i < contacts; i++)
-            if (contactKind[i] == ContactHit) ApplyHit(state, contactAttacker[i], contactTarget[i], (MoveId)contactMove[i], rules);
+        {
+            if (contactKind[i] != ContactHit && contactKind[i] != ContactCrowd) continue;
+            bool spend = contactAttacker[i] != spentBy;
+            spentBy = contactAttacker[i];
+            ApplyHit(state, contactAttacker[i], contactTarget[i], (MoveId)contactMove[i], contactKind[i] == ContactCrowd, spend, rules);
+        }
     }
 
     /// <summary>
@@ -1110,8 +1178,14 @@ public static partial class Simulation
         }
     }
 
-    /// <summary>A fighter's move connects: fists, or a weapon's swing or blast.</summary>
-    private static void ApplyHit(GameState state, int attacker, int target, MoveId move, MatchRules rules)
+    /// <summary>
+    /// A fighter's move connects: fists, or a weapon's swing or blast. A swing spends its supply
+    /// once (<paramref name="spend"/>: its first fighter hit), however many it hits; a crowd hit (the
+    /// home run) is a sweet spot.
+    /// The next melee hit on a fighter with a bucket over their head (but the Balti's own) kicks it
+    /// off: a sweet spot with more base knockback, the most from fists.
+    /// </summary>
+    private static void ApplyHit(GameState state, int attacker, int target, MoveId move, bool crowd, bool spend, MatchRules rules)
     {
         Fighter[] fighters = state.Fighters;
         ref Fighter atk = ref fighters[attacker];
@@ -1132,7 +1206,17 @@ public static partial class Simulation
         {
             weapon = atk.Weapon;
             hit.Flags(row);
-            MeleeWeaponHit(ref atk, in def, row, ref hit, rules);
+            MeleeWeaponHit(ref atk, in def, row, ref hit, spend, rules);
+            if (crowd && !hit.Sweet) SweetHit(row, ref hit);
+        }
+        if (def.BucketFrames > 0 && weapon != WeaponId.Balti)
+        {
+            if (!hit.Sweet) hit.Sweeten();
+            int pct = row == null ? Weapons.BucketKickKbPercent : Weapons.BucketSwingKbPercent;
+            hit.BaseKnockback = hit.BaseKnockback * pct / 100;
+            hit.HitstunBonus += Weapons.BucketKickStun;
+            hit.Effect = WeaponEffect.None; // the kick never puts a bucket back on or holds
+            DropBucket(state, target, side, Weapons.BucketFlyVx, Weapons.BucketFlyVy, rules);
         }
         if (weapon != WeaponId.None && rules.SignatureOf(attacker) == weapon) hit.Percent = hit.Percent * Weapons.SignaturePercent / 100;
         hit.Weapon = weapon;
@@ -1140,18 +1224,19 @@ public static partial class Simulation
     }
 
     /// <summary>
-    /// A swing's or a blast's row rules. A row that spends per hit loses one. Beyond its far
+    /// A swing's or a blast's row rules. A row that spends per hit loses one, on the swing's first
+    /// fighter hit (<paramref name="spend"/>) only. Beyond its far
     /// distance a blast does its far damage (the shotgun past 3 m). Otherwise its sweet spot:
     /// hitting someone in the middle of their own attack, the tip (at least so far away), point
     /// blank (at most so far), a target in the air, or a target facing away from the attacker (from
     /// behind). A sweet hit is 1.25x; the row may also give it its own launch angle (the bat's flat
     /// "six") and extra hitstun (the belan's dizzy).
     /// </summary>
-    private static void MeleeWeaponHit(ref Fighter atk, in Fighter def, WeaponRow row, ref Hit hit, MatchRules rules)
+    private static void MeleeWeaponHit(ref Fighter atk, in Fighter def, WeaponRow row, ref Hit hit, bool spend, MatchRules rules)
     {
         FixRect hurt = Hurtbox(in def, rules.Tuning);
         Fix near = atk.Facing > 0 ? hurt.MinX - atk.Position.X : atk.Position.X - hurt.MaxX;
-        if (row.Spend == WeaponSpend.Hit && atk.WeaponSupply > 0) atk.WeaponSupply--;
+        if (spend && row.Spend == WeaponSpend.Hit && atk.WeaponSupply > 0) atk.WeaponSupply--;
 
         bool sweet = false;
         if (row.FarDamage > 0 && near > row.FarDist) hit.Damage = row.FarDamage;
@@ -1162,8 +1247,12 @@ public static partial class Simulation
         else if (row.Sweet == WeaponSweet.Back)
             sweet = def.Facing == (def.Position.X > atk.Position.X ? 1 : def.Position.X < atk.Position.X ? -1 : atk.Facing);
         if (row.SweetOnly && !sweet) hit.Effect = WeaponEffect.None; // the Chimta disarms with its tip only
-        if (!sweet) return;
+        if (sweet) SweetHit(row, ref hit);
+    }
 
+    /// <summary>A swing's sweet spot: 1.25x, the row's own sweet launch angle if it has one, and its sweet hitstun.</summary>
+    private static void SweetHit(WeaponRow row, ref Hit hit)
+    {
         hit.Sweeten();
         if (row.SweetLaunchX != Fix.Zero || row.SweetLaunchY != Fix.Zero)
         {
@@ -1300,8 +1389,66 @@ public static partial class Simulation
             case WeaponEffect.Swap:
                 Swap(state, attacker, target, rules);
                 return false;
+            case WeaponEffect.Bucket:
+            {
+                // Over the head: blind, no attacks or pickups until it is shaken or kicked off. The
+                // bucket leaves the swinger's hand. On the ground it stays put (no knockback), set up
+                // for the kick.
+                def.BucketFrames = n;
+                def.BucketBy = attacker + 1;
+                ref Fighter swinger = ref state.Fighters[attacker];
+                if (attacker != target && swinger.Weapon == hit.Weapon)
+                {
+                    swinger.Weapon = WeaponId.None;
+                    swinger.WeaponSupply = 0;
+                    swinger.BurstShots = 0;
+                    swinger.Streak = 0;
+                    swinger.StreakTarget = 0;
+                }
+                if (!def.Grounded) return false;
+                if (def.Action == FighterAction.Attack)
+                {
+                    def.Action = FighterAction.Idle; // the bucket cuts their swing short
+                    def.Move = MoveId.None;
+                    def.FlurryNext = MoveId.None;
+                    def.ActionFrame = 0;
+                }
+                return true;
+            }
+            case WeaponEffect.Flatten:
+                // A hammer on someone standing flattens them: a stun hold, no knockback. In the air,
+                // or still stun-immune from the last one, it is an ordinary launch.
+                if (!canHold) return false;
+                Stun(ref def, n, hit.Weapon, rules);
+                def.StunImmune = n + Weapons.HoldImmuneFrames;
+                return true;
         }
         return false;
+    }
+
+    /// <summary>
+    /// The bucket comes off: a loose Balti flying off at (vx * side, vy), which the wearer can't
+    /// pick straight back up. With no prop slot free it is just gone.
+    /// </summary>
+    private static void DropBucket(GameState state, int target, int side, Fix vx, Fix vy, MatchRules rules)
+    {
+        ref Fighter def = ref state.Fighters[target];
+        def.BucketFrames = 0;
+        def.BucketBy = 0;
+        int slot = FreeSlot(state, forShot: false);
+        if (slot < 0) return;
+        state.Props[slot] = new Prop
+        {
+            Kind = PropKind.Item,
+            Weapon = WeaponId.Balti,
+            Supply = WeaponTable.Rows[(int)WeaponId.Balti].Supply,
+            Owner = -1,
+            Position = new FixVec2(def.Position.X, def.Position.Y + rules.Tuning.Height),
+            Velocity = new FixVec2(vx * side, vy),
+            Grounded = false,
+            IgnoreFighter = target + 1,
+            IgnoreTimer = Weapons.NoSwapBackFrames,
+        };
     }
 
     /// <summary>
