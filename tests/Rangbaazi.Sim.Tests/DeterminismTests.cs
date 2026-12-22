@@ -642,7 +642,7 @@ public class DeterminismTests
                 (ShotKind.Pad, WeaponId.Trampoline, 850, 0, 0, 600, 1, 0),
                 (ShotKind.Mine, WeaponId.Mines, -500, 0, 0, 0, 3, 0),
                 (ShotKind.Missile, WeaponId.HomingMissile, 0, 600, 20, 0, 1, 0),
-                (ShotKind.Hole, WeaponId.BlackHoleBomb, 400, 0, 0, 260, 0, 0),
+                (ShotKind.Hole, WeaponId.BlackHoleBomb, 1200, 0, 0, 60, 0, 0), // open from the start (owner pass v2): its last second, away from the held fighters
                 (ShotKind.Lob, WeaponId.Snowballs, -200, 200, 28, 0, 2, 0),
                 (ShotKind.Zone, WeaponId.StinkCloudCapsule, -100, 0, 0, 300, 2, 0),
                 (ShotKind.Wall, WeaponId.Matka, 200, 0, 0, 240, 3, 0),

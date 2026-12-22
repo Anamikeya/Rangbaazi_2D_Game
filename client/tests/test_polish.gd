@@ -168,3 +168,68 @@ func test_the_frame_meter_reports_every_five_seconds() -> void:
 	check(FrameMeter.report(5_000_000, 300, 20_000, 300_000, 300, "x").contains("16.7 ms a frame on average (60.0 fps)"), "the arithmetic")
 	meter.reset()
 	check(not meter.frame(t + 10_000_000, 0), "after a reset the next frame starts afresh")
+
+
+func test_the_frame_meters_more_section_says_where_a_frame_went() -> void:
+	var meter := FrameMeter.new()
+	var t := 1_000_000
+	meter.frame(t, 0)
+	var line := ""
+	for k in 400:
+		t += 16_667 if k != 50 else 70_000 # one slow frame
+		if k == 51:
+			meter.skip_next()
+			t += 90_000 # the frame after it printed: left out of "slowest"
+		meter.note("ticks", 2 if k == 50 else 1)
+		meter.note("physics ms", 1.5)
+		var split := "4 ticks, physics 9.0" if meter.would_be_slowest(t) else ""
+		if meter.frame(t, 2_000, split):
+			line = meter.line("x") + meter.more("think 0.25")
+			break
+	check(line != "", "a window completed")
+	check(line.contains("; more: ticks 1.00 (max 2.0)"), "the ticks a frame and their most: %s" % line)
+	check(line.contains("physics ms 1.50 (max 1.5)"), "a figure's average a frame: %s" % line)
+	check(line.contains("slowest 70.0 ms") and line.contains("slowest frame: 4 ticks, physics 9.0"), "the slowest frame and its split, the printing frame left out: %s" % line)
+	check(line.ends_with("think 0.25"), "the scene's own figures last: %s" % line)
+
+
+## Offline a frame runs at most 4 ticks (real time down to 15 fps), and the [perf] line says how far
+## the match fell behind real time when the cap dropped ticks (a phone in slow motion shows there).
+func test_the_perf_line_says_when_the_match_falls_behind_real_time() -> void:
+	var main := preload("res://game/main.gd")
+	check(main.OFFLINE_MAX_STEPS >= 4, "offline keeps real time down to 15 fps (cap %d)" % main.OFFLINE_MAX_STEPS)
+	check_eq(main.real_time_text(600, 10_000_000, 0.0, 60), "sim 600 ticks in 10.0 s (100% of real time), 0 dropped at the cap", "on time")
+	check_eq(main.real_time_text(300, 10_000_000, 300.0, 60), "sim 300 ticks in 10.0 s (50% of real time), 300 dropped at the cap", "half speed")
+	check(main.real_time_text(0, 0, 0.0, 60).contains("100%"), "no time yet: nothing owed")
+
+
+## Android's log cuts a line at about 1000 bytes: a long [perf] line goes out in pieces, each
+## findable by "[perf]", none longer than the log keeps, and nothing lost between them.
+func test_a_long_perf_line_goes_out_in_pieces_android_keeps() -> void:
+	var main := preload("res://game/main.gd")
+	var parts := PackedStringArray()
+	for i in 120:
+		parts.append("figure %d %.2f" % [i, i * 1.5])
+	var line := "[perf] offline match; more: " + ", ".join(parts)
+	var pieces: PackedStringArray = main.perf_pieces(line)
+	check(pieces.size() >= 2, "a long line is cut (%d pieces)" % pieces.size())
+	var joined := ""
+	for p: String in pieces:
+		check(p.begins_with("[perf]"), "every piece is found by [perf]: %s" % p.left(30))
+		check(p.length() <= main.PERF_PIECE + 12, "short enough for the log: %d" % p.length())
+		joined += p.trim_prefix("[perf] + ") if joined != "" else p
+	check(joined.replace(" ", "") == line.replace(" ", ""), "nothing lost between the pieces")
+	check_eq(main.perf_pieces("[perf] short"), PackedStringArray(["[perf] short"]), "a short line stays whole")
+
+
+## The phone bench's launch text ("fighters,seconds,arena"): parts may be left out, and the fighter
+## count stays inside what a battle royale allows.
+func test_the_phone_bench_reads_its_launch_text() -> void:
+	var b := PhoneBench.parse("")
+	check(b.fighters == PhoneBench.DEFAULT_FIGHTERS and b.seconds == PhoneBench.DEFAULT_SECONDS and b.arena == PhoneBench.DEFAULT_ARENA, "defaults")
+	b = PhoneBench.parse("8,30,bazaar")
+	check(b.fighters == 8 and b.seconds == 30 and b.arena == "bazaar", "all three parts")
+	b = PhoneBench.parse("99,1")
+	check(b.fighters == GameSettings.ROYALE_FIGHTERS_MAX and b.seconds == 5, "kept in range: %d fighters, %d s" % [b.fighters, b.seconds])
+	b = PhoneBench.parse(",45")
+	check(b.fighters == PhoneBench.DEFAULT_FIGHTERS and b.seconds == 45, "the fighters left out")

@@ -349,7 +349,7 @@ public sealed class ArenaTests
     }
 
     /// <summary>The STATE frame of <see cref="SharedState"/>, as hex. The same string is in client/tests/test_protocol.gd.</summary>
-    private const string SharedFrame = "02D2040000CE87000000FF020080010000000000010000010000000000000000000000000000000000008700000000C0FCFF00000200FF04000000005700000000000000000014003407CE037F0D494E050120000000020000000000002C01FF0300041B0C0000FCFF00000000002C010100000407040000030000000100FF0000000000045E0E000006000000000000580201FF0104200D0000F8FF0000000000F000000002";
+    private const string SharedFrame = "02D2040000CE87000000FF020080010000000000010000010000000000000000000000000000000000008700000000000000C0FCFF00000200FF04000000005700000000000000000014003407CE037F0D494E000000050120000000020000000000002C01FF0300000000041B0C0000FCFF00000000002C010100000000000407040000030000000100FF0000000000000000045E0E000006000000000000580201FF0100000004200D0000F8FF0000000000F000000002000000";
 
     [Fact]
     public void A_bucket_over_the_head_is_status_bit_128()
@@ -366,10 +366,48 @@ public sealed class ArenaTests
     }
 
     [Fact]
+    public void Stuck_fighters_send_the_weapon_and_who_they_are_stuck_to()
+    {
+        // Owner pass v2, batch 4: bytes 34 and 35. A rider's ball (a prop slot) is not sent, and
+        // nothing is sent while nothing can stick (StuckFrames below 0).
+        MatchRules rules = MatchRules.Room(Stages.Rooftops, 10);
+        GameState state = SharedState(rules);
+        state.Fighters[0].StuckFrames = 100;
+        state.Fighters[0].StuckWeapon = (int)WeaponId.GlueGun;
+        state.Fighters[0].StuckTo = 2;
+        state.Fighters[1].StuckFrames = 30;
+        state.Fighters[1].StuckWeapon = (int)WeaponId.BowlingBall;
+        state.Fighters[1].StuckTo = -9;
+        byte[] bytes = ArenaBinary.EncodeState(state, rules);
+        int o = ArenaBinary.HeaderBytes;
+        Assert.Equal(((byte)WeaponId.GlueGun, 2), (bytes[o + 34], bytes[o + 35]));
+        Assert.Equal(((byte)WeaponId.BowlingBall, 0), (bytes[o + ArenaBinary.FighterBytes + 34], bytes[o + ArenaBinary.FighterBytes + 35]));
+        state.Fighters[0].StuckFrames = -40;
+        bytes = ArenaBinary.EncodeState(state, rules);
+        Assert.Equal((0, 0), (bytes[o + 34], bytes[o + 35]));
+    }
+
+    [Fact]
+    public void State_frames_carry_what_the_owner_pass_v2_drawing_reads()
+    {
+        // Byte 36 of a fighter: the shots of the move so far (how far the Pichkari's stream has
+        // grown). Bytes 18 and 19 of a prop: its age (how big the Chicken has grown, a mine's blink).
+        MatchRules rules = MatchRules.Room(Stages.Rooftops, 10);
+        GameState state = Simulation.CreateInitialState(rules, 2, 1);
+        state.Fighters[1].BurstShots = 4;
+        state.Props[0] = new Prop { Kind = PropKind.Shot, Shot = ShotKind.Roll, Weapon = WeaponId.Chicken, Owner = 0, Age = 300 };
+        byte[] bytes = ArenaBinary.EncodeState(state, rules);
+        int o = ArenaBinary.HeaderBytes;
+        Assert.Equal((0, 4), (bytes[o + 36], bytes[o + ArenaBinary.FighterBytes + 36]));
+        o += 2 * ArenaBinary.FighterBytes + 1;
+        Assert.Equal(300, BinaryPrimitives.ReadUInt16LittleEndian(bytes.AsSpan(o + 18)));
+    }
+
+    [Fact]
     public void State_frames_have_the_protocol_5_layout()
     {
-        Assert.Equal(9, ArenaLimits.ProtocolVersion); // 9 (fun pass v1) added the bucket's status bit; the layout is as it was
-        Assert.Equal((34, 17), (ArenaBinary.FighterBytes, ArenaBinary.PropBytes));
+        Assert.Equal(11, ArenaLimits.ProtocolVersion); // 11 is the 40 m big level; 9 (fun pass v1) added the bucket's status bit, 10 (owner pass v2) a prop's target and age and a fighter's two stuck bytes and burst count
+        Assert.Equal((37, 20), (ArenaBinary.FighterBytes, ArenaBinary.PropBytes));
         MatchRules rules = MatchRules.Room(Stages.Rooftops, 10);
         byte[] bytes = ArenaBinary.EncodeState(SharedState(rules), rules);
         Assert.Equal(ArenaBinary.HeaderBytes + 2 * ArenaBinary.FighterBytes + 1 + 5 * ArenaBinary.PropBytes, bytes.Length);
@@ -379,7 +417,7 @@ public sealed class ArenaTests
         // Fighter 0: a bow master. Fighter 1: armed with a weapon above 15, no damage dealt.
         int o = ArenaBinary.HeaderBytes;
         Assert.Equal((byte)WeaponId.Bow | ArenaBinary.MasterBit, bytes[o + 30]);
-        Assert.Equal((0, 0, 0), (bytes[o + 31], bytes[o + 32], bytes[o + 33]));
+        Assert.Equal((0, 0, 0, 0, 0), (bytes[o + 31], bytes[o + 32], bytes[o + 33], bytes[o + 34], bytes[o + 35]));
         o += ArenaBinary.FighterBytes;
         Assert.Equal((byte)WeaponId.Katana, bytes[o + 26]);
         Assert.Equal(7, bytes[o + 27]);
@@ -411,6 +449,8 @@ public sealed class ArenaTests
             Assert.Equal(p.Owner, bytes[o + 14]);
             Assert.Equal(p.Supply, (sbyte)bytes[o + 15]);
             Assert.Equal(p.Wear, bytes[o + 16]);
+            Assert.Equal(0, bytes[o + 17]); // no locked missile among them
+            Assert.Equal(0, BinaryPrimitives.ReadUInt16LittleEndian(bytes.AsSpan(o + 18))); // none has aged
             o += ArenaBinary.PropBytes;
         }
         Assert.Equal(bytes.Length, o);
@@ -487,9 +527,9 @@ public sealed class ArenaTests
         for (int i = 0; i < state.Props.Length; i++)
             state.Props[i] = new Prop { Kind = PropKind.Shot, Shot = ShotKind.Mine, Weapon = WeaponId.Mines, Owner = i % 15, Timer = 900 };
         byte[] bytes = ArenaBinary.EncodeState(state, rules);
-        Assert.Equal(12 + 15 * 34 + 1 + 64 * 17, bytes.Length);
-        Assert.Equal(64, bytes[12 + 15 * 34]);
-        Assert.True(bytes.Length <= 12 + 16 * 34 + 1 + 64 * 17); // 1,645: the largest frame a 16-fighter match could send
+        Assert.Equal(12 + 15 * 37 + 1 + 64 * 20, bytes.Length);
+        Assert.Equal(64, bytes[12 + 15 * 37]);
+        Assert.True(bytes.Length <= 12 + 16 * 37 + 1 + 64 * 20); // 1,885: the largest frame a 16-fighter match could send
     }
 
     [Fact]

@@ -62,7 +62,7 @@ class Rounding(unittest.TestCase):
 class Table(unittest.TestCase):
     def test_the_real_file_builds(self):
         table, spreads = gen.build(rows())
-        self.assertEqual(len(table), 108)
+        self.assertEqual(len(table), 111)
         self.assertTrue(all(len(r) == len(gen.COLUMNS) for r in table))
         self.assertTrue(all(isinstance(v, int) and not isinstance(v, bool) for r in table for v in r))
         self.assertEqual(table[0][0], 0)
@@ -133,10 +133,13 @@ class Refusals(unittest.TestCase):
     def test_a_repeating_row_that_never_reaches_its_loop_frame(self):
         self.refused(lambda rs: row(rs, "Uzi").update(interval=8), "interval 8")  # a + r is 8
 
+    def test_a_ride_on_a_shot_that_does_not_roll(self):
+        self.refused(lambda rs: row(rs, "Mines").update(ride=30), "ride needs a shot that rolls")
+
     def test_links_to_rows_that_are_not_there(self):
         self.refused(lambda rs: row(rs, "Thunder Hammer").update(fires=200), "fires 200 is not a row")
         self.refused(lambda rs: row(rs, "Spear").update(thrownAs=0), "thrownAs 0 is not a row")
-        self.refused(lambda rs: row(rs, "Jugaad Gauntlet").update(cycleFirst=106), "cycle row 108 is not a row")
+        self.refused(lambda rs: row(rs, "Jugaad Gauntlet").update(cycleFirst=109), "cycle row 111 is not a row")
         self.refused(lambda rs: row(rs, "Jugaad Gauntlet").pop("cycleCount"), "cycleFirst and cycleCount go together")
         self.refused(lambda rs: row(rs, "Gauntlet pull").update(credit=150), "credit 150 is not a row")
 
@@ -148,6 +151,16 @@ class Refusals(unittest.TestCase):
         self.refused(lambda rs: row(rs, "Lota").pop("zoneW"), "leaves zone needs")
         self.refused(lambda rs: row(rs, "Matka").pop("zoneLife"), "leaves wall needs")
         self.refused(lambda rs: row(rs, "Thrown charpai").pop("size"), "leaves pad needs")
+
+    def test_owner_pass_v2_columns_that_go_together(self):
+        self.refused(lambda rs: row(rs, "Trampoline").pop("zoneH"), "zoneW and zoneH go together")
+        self.refused(lambda rs: row(rs, "Blow Darts").pop("dotSlowEvery"), "dotFloor needs dotSlowEvery")
+        self.refused(lambda rs: row(rs, "Chicken").pop("life"), "grow needs a life")
+        self.refused(lambda rs: row(rs, "Black-Hole Bomb").pop("pullFrames"), "grow needs a life")
+
+    def test_owner_pass_v2_batch_3_columns(self):
+        self.refused(lambda rs: row(rs, "RPG").pop("turn"), "lock needs a missile that turns")
+        self.refused(lambda rs: row(rs, "Dark Energy").update(flight="zone"), "quench needs a shot that flies")
 
     def test_first_together_with_both(self):
         self.refused(lambda rs: row(rs, "Sniper Rifle").update(both=True), "first and both")

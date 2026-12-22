@@ -78,13 +78,13 @@ func test_moves_find_their_rows() -> void:
 
 func test_a_row_becomes_frame_data() -> void:
 	var m := Weapons.move_data_of(Weapons.SHOTGUN)
-	check_eq([m.startup, m.active, m.recovery, m.damage, m.hitstun_bonus], [12, 2, 30, 18, 4], "the shotgun's frames")
+	check_eq([m.startup, m.active, m.recovery, m.damage, m.hitstun_bonus], [15, 2, 30, 36, 4], "the shotgun's frames (owner pass v2)")
 	check_eq([m.base_knockback, m.knockback_growth], [Fx.ratio(20, 100), Fx.ratio(28, 10000)], "the shotgun's knockback")
 	check_eq([m.launch_x, m.launch_y], [Fx.ratio(9063, 10000), Fx.ratio(4226, 10000)], "25 degrees")
 	check_eq([m.hitbox_near, m.hitbox_far, m.hitbox_bottom, m.hitbox_top], [Fx.ratio(2, 5), Fx.ratio(9, 2), Fx.HALF, Fx.ratio(3, 2)], "the shotgun's box")
-	check_eq([m.impulse_frame, m.lunge_speed], [12, Fx.ratio(-15, 100)], "the kick, truncated towards zero")
+	check_eq([m.impulse_frame, m.lunge_speed], [15, Fx.ratio(-15, 100)], "the kick, truncated towards zero")
 	check_eq([m.effect, m.effect_n], [WeaponTable.EFFECT_NONE, 0], "no effect yet")
-	check_eq(WeaponTable.ROWS[Weapons.BOWLING_BALL][WeaponTable.C_CARRY], 80, "the ball is heavy")
+	check_eq(WeaponTable.ROWS[Weapons.BOWLING_BALL][WeaponTable.C_CARRY], 65, "the ball is heavy (owner pass v2: nearly player-sized)")
 	check_eq(WeaponTable.ROWS[Weapons.NONE][WeaponTable.C_CARRY], 100, "an empty hand is not")
 	check_eq(WeaponTable.SPREADS[WeaponTable.ROWS[Weapons.UZI][WeaponTable.C_SPREAD_AT] + 2], Fx.ratio(-366, 10000), "the Uzi's third shot dips")
 

@@ -155,6 +155,7 @@ var fighter_characters: PackedStringArray = []
 ## The art: one FighterPainter per fighter index (rebuilt when the cast changes), and the arena's
 ## painted layers and platforms when the stage has them (ArtLibrary).
 var _painters: Array = []
+var _plans_ahead := PlanWarmer.new() # makes the painters' plans on a worker, before they are drawn
 var _painter_ids := PackedStringArray()
 ## Logical art pixels per metre. The round fighters are drawn a little bigger than their 1.8 m
 ## hurtbox (head, hat and hands stick out), so they read well in a room of fifteen.
@@ -175,7 +176,7 @@ const CAMERA_MAX_ZOOM := 1.4   # times the full-width view
 const CAMERA_MIN_WIDTH := 17.0 # metres across, at the closest
 const CAMERA_MIN_HEIGHT := 8.5
 const CAMERA_NEAR := 10.0      # in a crowd, the view frames you and fighters this close (metres)
-const ARENA_HALF_WIDTH := 16.0 # the normal level's half width (the big one is 1.5 times it: _half_w)
+const ARENA_HALF_WIDTH := 16.0 # the normal level's half width (the big one is 1.25 times it: _half_w)
 const ART_BOTTOM := -1.5       # metres: the lowest the follow camera goes (the art ends 1.75 m under the floor)
 const ART_TOP := 16.0          # and the highest (the art ends 16.25 m above it)
 ## The whole-level view: from FIT_BOTTOM (0, the floor, under touch) to FIT_TOP (the top platform at
@@ -183,6 +184,9 @@ const ART_TOP := 16.0          # and the highest (the art ends 16.25 m above it)
 ## the line above the move pad and Kick / Jump: TouchControls.floor_clear_y). A fighter's head above
 ## the view's top pulls it back, to PULL_BACK of the fit at most; it never zooms in past the fit.
 const FIT_TOP := 14.0
+## Under touch the thumbs take the bottom third of the screen, so the view stops lower to draw
+## everyone bigger: PULL_BACK of this fit is the old 14 m, seen whenever a head is up there.
+const FIT_TOP_TOUCH := 12.0
 const FIT_BOTTOM := -1.5
 ## Metres kept beside each end of the level in the whole-level view, so a fighter on an outer ledge,
 ## or knocked just past the edge and recovering, is seen whole (final round). The mirrored, dimmed
@@ -236,12 +240,31 @@ var _hit_side := {}
 var _flash := 0.0 # a heavy hit's whole-screen flash, fading
 var _blast_flash := 0.0 # a burst's flash: twice as bright as a hit's, fading faster
 var _soot := {} # fighter index -> the draw (_draws) until which its face is black from a blast
+# Owner pass v2 (combat spec v0.4, section 14), drawing only: what a weapon leaves on a fighter for a
+# while, by fighter index. Written on a hit (rare), so the dictionaries never grow per frame.
+var _arrows := {}     # i -> [until draw, seed, side, ...]: up to 3 arrows sticking out of them (the Bow)
+var _eye := {}        # i -> the draw until which a swollen eye shows (Boxing Gloves)
+var _saw := {}        # i -> the draw until which the body shakes (the Chainsaw)
+var _leech_gain := {} # i -> health drained by a Health Leech not yet shown as "+N"
+var _leech_at := {}   # i -> the frame the last "+N" showed
+var _tri := PackedVector2Array([Vector2.ZERO, Vector2.ZERO, Vector2.ZERO]) # reused for flames: no array a flame
+var _zig := PackedVector2Array() # reused for a lightning bolt's and a broken plank's jagged lines
+const ARROW_DRAWS := 180   # 3 s
+const EYE_DRAWS := 240     # 4 s
+const SAW_DRAWS := 10
+const MOST_ARROWS := 3
+const SPLINTER := Color("c8955a")
+const SAWDUST := Color("e2c48e")
+const SWOLLEN := Color("9a4fb8")
+const SNOW := Color(0.96, 0.98, 1.0)
+const ORB_GREEN := Color("7dffb0")
+const ORB_PINK := Color("ff8fd8")
+const IRON := Color("2b2d33")
 # The strongest black hole pulling now (from _watch_holes): how far into its pull (0 to 1, 0 for
 # none), its middle (metres), its reach (metres), and whose it is (they and their side aren't pulled).
 var _hole_pull := 0.0
 var _hole_at := Vector2.ZERO
 var _hole_reach := 0.0
-var _hole_owner := -1
 # The specks (dust, sparks, debris, confetti): one pool, made once (Particles).
 var _specks := Particles.new()
 const FX_CAP := 96
@@ -354,6 +377,11 @@ var profile := {}
 var _lap_from := 0
 
 
+## Whether fighters' plans are being made on the worker (the [perf] line).
+func plans_busy() -> bool:
+	return _plans_ahead.busy()
+
+
 func _lap(part: String) -> void:
 	var now := Time.get_ticks_usec()
 	profile[part] = int(profile.get(part, 0)) + now - _lap_from
@@ -445,6 +473,7 @@ func _draw() -> void:
 	var drawing_from := Time.get_ticks_usec()
 	# How many match steps this picture covers: what eases a little each draw eases that many times.
 	_any_hiding = false
+	_plans_ahead.step()
 	if state != null:
 		for p in state.props:
 			if p.kind == Weapons.PROP_SHOT and p.shot == Weapons.SHOT_ZONE and WeaponTable.ROWS[Weapons.shot_row(p)][WeaponTable.C_HIDES] != 0:
@@ -520,7 +549,7 @@ func _draw() -> void:
 			_backdrop.queue_redraw()
 			_stage.queue_redraw()
 	if arena.is_empty():
-		draw_rect(_screen_rect(rules.stage.blast_zone), Color(1, 1, 1, 0.08), false, 2.0)
+		_draw_edge(_screen_rect(rules.stage.blast_zone), Color(1, 1, 1, 0.08), 2.0)
 	elif scenery:
 		_scenery_arena = arena
 		_scenery_size = size
@@ -564,6 +593,7 @@ func _draw() -> void:
 				_draw_statuses(f, i)
 		_lap("fighters")
 		_draw_props(true)
+		_draw_locks()
 		_draw_blasts()
 		_draw_sprays()
 		_draw_fx(font)
@@ -693,12 +723,12 @@ func _draw_fighter(font: Font, f: Fighter, i: int, seen := 1.0) -> void:
 		body.position.x += (3.0 if state.frame % 2 == 0 else -3.0) * k
 	draw_rect(body, c)
 	if Simulation.in_parry_window(f, t):
-		draw_rect(body.grow(3.0 * k), Color.WHITE, false, 3.0 * k)
+		_draw_edge(body.grow(3.0 * k), Color.WHITE, 3.0 * k)
 	if f.armor_frames > 0:
-		draw_rect(body.grow(5.0 * k), GOLD, false, 4.0 * k)
+		_draw_edge(body.grow(5.0 * k), GOLD, 4.0 * k)
 
 	var eye := body.position + Vector2(body.size.x * (0.75 if f.facing > 0 else 0.25), body.size.y * 0.2)
-	draw_circle(eye, 5.0 * k, Color.BLACK)
+	DiscArt.fill(self, eye, 5.0 * k, Color.BLACK)
 
 	# Pending Guts: a bar under the feet that fills over the 3 s it takes to pay out.
 	if f.guts_timer > 0:
@@ -755,6 +785,8 @@ static func _spread_marker(at: Vector2, placed: Array[Vector2], bounds: Rect2, r
 ## edges, with a pointer towards where it is. Markers that would touch spread along their edge.
 func _draw_offscreen_markers(size: Vector2) -> void:
 	var view := Rect2(0, maxf(_bar_bottom, 0.0), size.x, size.y - _bar_bottom)
+	if not _anyone_near_edge(view):
+		return
 	var bounds := _marker_bounds(size, MARKER_RADIUS)
 	var placed: Array[Vector2] = []
 	var order: Array[int] = []
@@ -776,6 +808,24 @@ func _draw_offscreen_markers(size: Vector2) -> void:
 		_draw_marker(at, target, i)
 
 
+## Whether any active fighter may be outside the view: a quick look (a body's whole width and height
+## inside each edge) that spares the usual frame, with everyone in sight, the rest of the work.
+func _anyone_near_edge(view: Rect2) -> bool:
+	var tall := Fx.to_float(rules.tuning.height)
+	var wide := Fx.to_float(rules.tuning.half_width) * 2.0
+	# The view in metres (y up), shrunk by a body.
+	var left := (view.position.x - _origin.x) / _ppm + wide
+	var right := (view.end.x - _origin.x) / _ppm - wide
+	var low := (_origin.y - view.end.y) / _ppm + 0.1
+	var high := (_origin.y - view.position.y) / _ppm - tall
+	for f in state.fighters:
+		var x := Fx.to_float(f.pos_x)
+		var y := Fx.to_float(f.pos_y)
+		if (x < left or x > right or y < low or y > high) and f.is_active():
+			return true
+	return false
+
+
 func _draw_marker(at: Vector2, target: Vector2, i: int) -> void:
 	var c: Color = _color_of(i)
 	var dir := (target - at).normalized()
@@ -784,7 +834,7 @@ func _draw_marker(at: Vector2, target: Vector2, i: int) -> void:
 	var side := Vector2(-dir.y, dir.x) * 14.0
 	var base := at + dir * (MARKER_RADIUS - 2.0)
 	draw_colored_polygon(PackedVector2Array([at + dir * (MARKER_RADIUS + 20.0), base + side, base - side]), c)
-	draw_circle(at, MARKER_RADIUS, Color(0.05, 0.045, 0.07, 0.9))
+	DiscArt.fill(self, at, MARKER_RADIUS, Color(0.05, 0.045, 0.07, 0.9))
 	_draw_head(i, Rect2(at - Vector2(MARKER_RADIUS, MARKER_RADIUS) * 0.82, Vector2(MARKER_RADIUS, MARKER_RADIUS) * 1.64))
 	draw_circle(at, MARKER_RADIUS, c, false, 3.0, true)
 	if rules.has_teams() and rules.team_of(i) > 0:
@@ -810,6 +860,13 @@ func _head_texture(i: int) -> Texture2D:
 	return _heads[i] if i >= 0 and i < _heads.size() else null
 
 
+## The art hold is over (main.gd): what was painted or remembered while pictures were still missing
+## (the platforms as plain slabs, the HUD's heads as discs) is made again.
+func forget_missing_art() -> void:
+	_stage_key = []
+	_heads_for = PackedStringArray()
+
+
 static func head_texture_for(id: String) -> Texture2D:
 	var rig := ArtLibrary.character(id)
 	if rig.is_empty():
@@ -827,11 +884,11 @@ static func head_texture_for(id: String) -> Texture2D:
 func _draw_head(i: int, r: Rect2, alpha := 1.0) -> void:
 	var tex := _head_texture(i)
 	if tex == null:
-		draw_circle(r.get_center(), minf(r.size.x, r.size.y) * 0.4, Color(_color_of(i), alpha))
+		DiscArt.fill(_ci, r.get_center(), minf(r.size.x, r.size.y) * 0.4, Color(_color_of(i), alpha))
 		return
 	var k := minf(r.size.x / tex.get_width(), r.size.y / tex.get_height())
 	var s := Vector2(tex.get_width(), tex.get_height()) * k
-	draw_texture_rect(tex, Rect2(r.get_center() - s / 2.0, s), false, Color(1, 1, 1, alpha))
+	_ci.draw_texture_rect(tex, Rect2(r.get_center() - s / 2.0, s), false, Color(1, 1, 1, alpha))
 
 
 ## Weapon crates and loose weapons outside the view (the camera is zoomed in on the fight): a small
@@ -839,18 +896,18 @@ func _draw_head(i: int, r: Rect2, alpha := 1.0) -> void:
 ## the top-right buttons, and under touch above the thumbs.
 func _draw_offscreen_crates(size: Vector2) -> void:
 	var view := Rect2(0, _bar_bottom, size.x, size.y - _bar_bottom)
-	var bounds := _marker_bounds(size, 20.0)
-	var inner_min := bounds.position
-	var inner_max := bounds.end
 	for p in state.props:
+		if p.kind == Weapons.PROP_NONE:
+			continue
 		var decoy := p.kind == Weapons.PROP_SHOT and p.shot == Weapons.SHOT_DECOY
 		if p.kind != Weapons.PROP_BOX and p.kind != Weapons.PROP_ITEM and not decoy:
 			continue
 		var r := _screen_rect(Simulation.prop_box(p))
 		if view.intersects(r):
 			continue
+		var bounds := _marker_bounds(size, 20.0)
 		var target := r.get_center()
-		var at := target.clamp(inner_min, inner_max)
+		var at := target.clamp(bounds.position, bounds.end)
 		var dir := (target - at).normalized()
 		if dir == Vector2.ZERO:
 			dir = Vector2.UP
@@ -859,7 +916,7 @@ func _draw_offscreen_crates(size: Vector2) -> void:
 		draw_colored_polygon(PackedVector2Array([at + dir * 36.0, base + side, base - side]), GOLD)
 		var box := Rect2(at - Vector2(20, 20), Vector2(40, 40))
 		draw_rect(box, CRATE)
-		draw_rect(box, CRATE_EDGE, false, 3.0)
+		_draw_edge(box, CRATE_EDGE, 3.0)
 		var tex := ArtLibrary.weapon_texture(p.supply if decoy else p.weapon) # a decoy shows what it pretends to hold
 		if tex != null:
 			var w := 34.0
@@ -963,14 +1020,14 @@ func _draw_player_box(font: Font, box: Rect2, k: float, i: int, f: Fighter, kill
 	for s in rules.stocks:
 		var dot := Vector2(x + 24.0 * k * s, low_line - 9.0 * k)
 		if s < f.stocks:
-			draw_circle(dot, 8.0 * k, c)
+			DiscArt.fill(self, dot, 8.0 * k, c)
 		else:
 			draw_circle(dot, 8.0 * k, Color(c, 0.35), false, 2.0 * k, true)
 			# The stock just lost pops: it swells and fades out of its ring.
 			var lost := _draws - int(_stock_lost.get(i, -1000))
 			if s == f.stocks and lost < 24:
 				var gone := lost / 24.0
-				draw_circle(dot, 8.0 * k * (1.0 + 1.4 * ease_out(gone)), Color(c.lightened(0.4), 0.9 * (1.0 - gone)))
+				DiscArt.fill(self, dot, 8.0 * k * (1.0 + 1.4 * ease_out(gone)), Color(c.lightened(0.4), 0.9 * (1.0 - gone)))
 				draw_circle(dot, 8.0 * k * (1.0 + 2.2 * ease_out(gone)), Color(1, 1, 1, 0.8 * (1.0 - gone)), false, 2.0 * k, true)
 	x += 24.0 * k * rules.stocks + 12.0 * k
 	if kills >= 0:
@@ -1020,8 +1077,24 @@ func _draw_player_box(font: Font, box: Rect2, k: float, i: int, f: Fighter, kill
 func _auto_badge(font: Font, at: Vector2, font_size: int) -> void:
 	var w := font.get_string_size("AUTO", HORIZONTAL_ALIGNMENT_LEFT, -1, font_size).x + 14.0
 	var r := Rect2(at, Vector2(w, font_size + 8.0))
-	draw_style_box(_pill(GOLD), r)
-	draw_string(font, Vector2(at.x + 7.0, at.y + 4.0 + font_size * 0.86), "AUTO", HORIZONTAL_ALIGNMENT_LEFT, -1, font_size, Color("1b1a22"))
+	_draw_box(_pill(GOLD), r)
+	_ci.draw_string(font, Vector2(at.x + 7.0, at.y + 4.0 + font_size * 0.86), "AUTO", HORIZONTAL_ALIGNMENT_LEFT, -1, font_size, Color("1b1a22"))
+
+
+## A rounded box, from the shared atlas where BoxArt can (a fraction of draw_style_box's cost).
+func _draw_box(box: StyleBoxFlat, r: Rect2) -> void:
+	if not BoxArt.draw(_ci, box, r):
+		_ci.draw_style_box(box, r)
+
+
+## A rectangle's outline, `width` wide and centred on its edge: four plain rectangles, where
+## draw_rect(filled false) is a polygon with GPU buffers of its own (DiscArt says why that matters).
+func _draw_edge(r: Rect2, colour: Color, width: float) -> void:
+	var h := width * 0.5
+	_ci.draw_rect(Rect2(r.position.x - h, r.position.y - h, r.size.x + width, width), colour)
+	_ci.draw_rect(Rect2(r.position.x - h, r.end.y - h, r.size.x + width, width), colour)
+	_ci.draw_rect(Rect2(r.position.x - h, r.position.y + h, width, r.size.y - width), colour)
+	_ci.draw_rect(Rect2(r.end.x - h, r.position.y + h, width, r.size.y - width), colour)
 
 
 ## A filled rounded pill in one colour (cached).
@@ -1101,10 +1174,36 @@ func _box_covered(box: Rect2) -> bool:
 	return false
 
 
+# How wide each text drawn lately is, by font size: measuring one shapes it afresh, and the tags and
+# the HUD draw the same few dozen every frame.
+static var _widths: Dictionary = {}
+static var _widths_font: Font
+static var _widths_kept := 0
+const WIDTHS_LIMIT := 2000
+
+
+static func text_width(font: Font, text: String, font_size: int) -> float:
+	if font != _widths_font or _widths_kept >= WIDTHS_LIMIT:
+		_widths.clear()
+		_widths_kept = 0
+		_widths_font = font
+	var of_size: Variant = _widths.get(font_size)
+	if of_size == null:
+		of_size = {}
+		_widths[font_size] = of_size
+	var known: Variant = (of_size as Dictionary).get(text)
+	if known != null:
+		return known
+	var width := font.get_string_size(text, HORIZONTAL_ALIGNMENT_LEFT, -1, font_size).x
+	of_size[text] = width
+	_widths_kept += 1
+	return width
+
+
 ## Text centred on centre_x in one colour with an outline in another (a number edged in its
 ## fighter's colour, "KO!" in white edged in the victim's), over a thin dark edge.
 func _text_edged(font: Font, text: String, centre_x: float, baseline_y: float, font_size: int, color: Color, edge: Color) -> void:
-	var width := font.get_string_size(text, HORIZONTAL_ALIGNMENT_LEFT, -1, font_size).x
+	var width := text_width(font, text, font_size)
 	var pos := Vector2(centre_x - width / 2, baseline_y)
 	var px := maxi(4, font_size / 7)
 	draw_string_outline(font, pos, text, HORIZONTAL_ALIGNMENT_LEFT, -1, font_size, px + 4, Color(0, 0, 0, 0.8 * color.a))
@@ -1115,11 +1214,11 @@ func _text_edged(font: Font, text: String, centre_x: float, baseline_y: float, f
 ## Text centred on centre_x. Measured rather than given a layout width, because draw_string clips
 ## text wider than the width it is given. An outline keeps it readable over the fighters.
 func _text(font: Font, text: String, centre_x: float, baseline_y: float, font_size: int, color: Color, outline := true) -> void:
-	var width := font.get_string_size(text, HORIZONTAL_ALIGNMENT_LEFT, -1, font_size).x
+	var width := text_width(font, text, font_size)
 	var pos := Vector2(centre_x - width / 2, baseline_y)
 	if outline:
-		draw_string_outline(font, pos, text, HORIZONTAL_ALIGNMENT_LEFT, -1, font_size, maxi(4, font_size / 8), Color(OUTLINE, OUTLINE.a * minf(1.0, color.a * 1.25)))
-	draw_string(font, pos, text, HORIZONTAL_ALIGNMENT_LEFT, -1, font_size, color)
+		_ci.draw_string_outline(font, pos, text, HORIZONTAL_ALIGNMENT_LEFT, -1, font_size, maxi(4, font_size / 8), Color(OUTLINE, OUTLINE.a * minf(1.0, color.a * 1.25)))
+	_ci.draw_string(font, pos, text, HORIZONTAL_ALIGNMENT_LEFT, -1, font_size, color)
 
 
 ## 0 to 1 over EASE_FRAMES, eased out (fast, then settling): the motion curve of polish 1.
@@ -1162,6 +1261,15 @@ const FLASH_FRAMES := 5
 const SLOWED := Color(0.35, 0.6, 1.0, 0.24)
 const SLOWED_TINT := Color(0.62, 0.78, 1.0)
 const NET := Color("c9b58a")
+# Stuck (owner pass v2, batch 4): glue, and the Badminton shuttle.
+const GLUE_GOO := Color(0.95, 0.85, 0.55, 0.92)
+const GLUE_EDGE := Color(0.5, 0.38, 0.12, 0.9)
+const SHUTTLE := Color(0.98, 0.98, 0.96)
+const SHUTTLE_BAND := Color("2e86de")
+const SHUTTLE_CORK := Color("c0392b")
+const STRAND_POINTS := 9
+const BALL_ART_FILL := 1.3 # a rolling ball's sprite has a margin: drawn this much bigger, the ball fills its box
+var _strand := PackedVector2Array()
 const TRAP_JAW := Color("b8bcc4") # a trap's steel jaws
 const ICE := Color(0.7, 0.92, 1.0, 0.5)
 const SPARK := Color("fff36b")
@@ -1180,7 +1288,7 @@ const GLUE := Color("e0c068")       # a sticky patch
 const CLAY := Color("b5652e")       # a clay wall
 const HIDDEN_OWN_ALPHA := 0.35      # your own fighter, and teammates, hidden in a cloud
 const LIFT := Color("b48cff")
-const LEECH := Color("d01c3c")
+const LEECH := Color("ff5fb8") # pink, never blood red (owner pass v2): the stream and the orbs
 
 
 ## The weapon a row is drawn as: itself, or for a hidden row (a part of a weapon) that weapon.
@@ -1197,9 +1305,32 @@ static func _length_of(weapon: int) -> float:
 	return length if length > 0.0 else 0.8
 
 
-## A weapon with no count to show: it never runs out (the Bowling Ball).
+## A weapon with no count to show: it never runs out (the Bowling Ball). The Belan never wears out
+## either, but its count is its throws (owner pass v2), so it is shown.
 static func _never_runs_out(weapon: int) -> bool:
-	return weapon > 0 and weapon < WeaponTable.COUNT and WeaponTable.ROWS[weapon][WeaponTable.C_SPEND] == WeaponTable.SPEND_NEVER
+	return weapon > 0 and weapon < WeaponTable.COUNT and WeaponTable.ROWS[weapon][WeaponTable.C_SPEND] == WeaponTable.SPEND_NEVER \
+			and WeaponTable.ROWS[weapon][WeaponTable.C_RETHROW] == 0
+
+
+## Effect strips (FxSprites, art pack v9): one draw each. Pixels across for an effect at its own
+## size; or sized to a fighter's painted body (170 art px across: BODY_ART_M metres), so an effect
+## on a fighter drawn as plain shapes (no art) fits its smaller hurtbox too.
+const BODY_ART_M := 170.0 / ART_PX_PER_M
+const ROLLER_ART_TALL := 0.69 # the road roller's drum is 0.69 of its frame tall
+const HOLE_ART_CORE := 0.36   # the black hole's dark middle is 0.36 of its frame across
+const HOLE_ART_ALPHA := 0.6   # drawn over the fighters: see-through, so whoever is caught shows
+
+
+func _fx_px(key: String) -> float:
+	return FxSprites.metres(key) * _ppm
+
+
+func _fx_on_body(key: String, body: Rect2) -> float:
+	return body.size.x * FxSprites.metres(key) / BODY_ART_M
+
+
+func _fx_sprite(key: String, frame: int, at: Vector2, width: float, flip := 1.0, angle := 0.0, alpha := 1.0, stretch := Vector2.ONE) -> bool:
+	return FxSprites.draw(self, key, frame, at, width, flip, angle, alpha, stretch)
 
 
 ## A weapon sprite with its grip at `at`, `length` metres long, turned by `angle` (radians; positive
@@ -1209,7 +1340,7 @@ func _draw_weapon_sprite(weapon: int, at: Vector2, length: float, angle: float, 
 	var art := _art_of(weapon)
 	var tex := ArtLibrary.weapon_texture(art)
 	if tex == null:
-		draw_circle(at, length * _ppm * 0.3, Color(GOLD, alpha))
+		DiscArt.fill(self, at, length * _ppm * 0.3, Color(GOLD, alpha))
 		return
 	var k := length * _ppm / tex.get_width()
 	var grip := ArtLibrary.weapon_grip(art) * Vector2(tex.get_size())
@@ -1291,6 +1422,9 @@ func _draw_held_weapon(_font: Font, f: Fighter, i: int, seen := 1.0) -> void:
 	# Never shorter than HELD_MIN_PX, so a weapon reads on the whole-level view of a big room.
 	# The weapon's name and ammo are in the player box, or in a room on your HUD chip (rooms v1, 2.6
 	# and 3.1), never under the feet.
+	if f.weapon == WeaponTable.PLANK and f.weapon_supply <= 0:
+		_draw_broken_plank(hand, length * grow, angle, facing, seen, turn) # snapped on its last swing
+		return
 	_draw_weapon_sprite(f.weapon, hand, length * grow, angle, facing, seen, turn)
 
 
@@ -1346,7 +1480,8 @@ func _draw_smear(at: Vector2, reach: float, from: float, to: float, facing: int,
 ## walls and clouds (in front of them: a cloud hides whoever is in it).
 func _draw_props(shots: bool) -> void:
 	var tick := float(state.frame)
-	for p in state.props:
+	for slot in state.props.size():
+		var p := state.props[slot]
 		if p.kind == Weapons.PROP_NONE or p.kind == Weapons.PROP_PENDING_BOX:
 			continue
 		var behind := p.kind != Weapons.PROP_SHOT or p.shot == Weapons.SHOT_DECOY \
@@ -1366,11 +1501,16 @@ func _draw_props(shots: bool) -> void:
 				var going := p.timer > rules.item_life_frames - 120
 				var shown := (0.35 + 0.65 * absf(sin(tick * 0.35))) if going else 1.0
 				draw_set_transform(Vector2(centre.x, r.end.y), 0.0, Vector2(1.0, 0.3))
-				draw_circle(Vector2.ZERO, _ppm * 0.5, Color(GOLD, 0.35 * shown))
+				DiscArt.fill(self, Vector2.ZERO, _ppm * 0.5, Color(GOLD, 0.35 * shown))
 				draw_set_transform_matrix(Transform2D.IDENTITY)
 				_draw_weapon_sprite(p.weapon, centre + Vector2(0, bob), _length_of(p.weapon) * 0.8, 0.0, 1, shown)
 			Weapons.PROP_SHOT:
-				_draw_shot(p, r, centre, dir, tick)
+				if p.shot == Weapons.SHOT_LOB and p.weapon == WeaponTable.TIFFIN_STACK:
+					_draw_food(centre, slot, tick, dir) # a different food for each piece
+				elif p.shot == Weapons.SHOT_LOB and p.weapon == WeaponTable.CANNON:
+					_draw_cannonball(p, r, centre, dir)
+				else:
+					_draw_shot(p, r, centre, dir, tick)
 
 
 ## A Prop Box: a wooden crate with the weapon inside, big enough to tell which it is from across the
@@ -1386,7 +1526,7 @@ func _draw_crate(r: Rect2, weapon: int) -> void:
 		var gx := r.position.x + r.size.x * (beat / 14.0)
 		var gw := minf(r.size.x * 0.2, r.end.x - gx)
 		draw_rect(Rect2(gx, r.position.y, gw, r.size.y), Color(1, 1, 1, 0.38 * sin(beat / 14.0 * PI)))
-	draw_rect(r, CRATE_EDGE, false, maxf(2.0, _ppm * 0.05))
+	_draw_edge(r, CRATE_EDGE, maxf(2.0, _ppm * 0.05))
 	draw_line(r.position, r.end, CRATE_EDGE, maxf(1.5, _ppm * 0.03))
 	draw_line(Vector2(r.end.x, r.position.y), Vector2(r.position.x, r.end.y), CRATE_EDGE, maxf(1.5, _ppm * 0.03))
 	var tex := ArtLibrary.weapon_texture(weapon)
@@ -1419,7 +1559,7 @@ func _draw_crate_fall(p: Prop, r: Rect2) -> void:
 		Color(shaft, 0.0), Color(shaft, 0.0), shaft, shaft)
 	var near := clampf(1.0 - (floor_y - r.end.y) / (6.0 * _ppm), 0.0, 1.0)
 	draw_set_transform(Vector2(x, floor_y), 0.0, Vector2(1.0, 0.28))
-	draw_circle(Vector2.ZERO, r.size.x * (0.5 + 0.3 * near), Color(0, 0, 0, 0.18 + 0.25 * near))
+	DiscArt.fill(self, Vector2.ZERO, r.size.x * (0.5 + 0.3 * near), Color(0, 0, 0, 0.18 + 0.25 * near))
 	draw_set_transform_matrix(Transform2D.IDENTITY)
 
 
@@ -1432,10 +1572,10 @@ func _draw_decoy(p: Prop, r: Rect2) -> void:
 	if p.owner < 0 or not _own_side(p.owner):
 		return
 	var at := Vector2(r.end.x, r.position.y - _ppm * 0.05) # above the corner, clear of the sprite
-	draw_circle(at, _ppm * 0.14, DECOY_MARK)
+	DiscArt.fill(self, at, _ppm * 0.14, DECOY_MARK)
 	draw_circle(at, _ppm * 0.14, OUTLINE, false, maxf(1.5, _ppm * 0.025), true)
 	if WeaponTable.ROWS[Weapons.shot_row(p)][WeaponTable.C_TOUCH] == 0: # rigged: a fuse spark
-		draw_circle(at, _ppm * 0.04, Color.WHITE)
+		DiscArt.fill(self, at, _ppm * 0.04, Color.WHITE)
 
 
 ## A speaker: its sprite, and on every pulse (the match clock: frame % its rehit) rings that spread
@@ -1470,7 +1610,7 @@ func _draw_gate(p: Prop, r: Rect2, tick: float) -> void:
 	var fade := clampf(p.timer / 60.0, 0.0, 1.0) * (1.0 if paired else 0.45)
 	var centre := r.get_center()
 	var rad := r.size.y * 0.5
-	draw_circle(centre, rad, Color(colour, 0.22 * fade))
+	DiscArt.fill(self, centre, rad, Color(colour, 0.22 * fade))
 	for k in 3:
 		var turn := tick * 0.12 + k * TAU / 3.0
 		draw_arc(centre, rad * (0.35 + 0.22 * k), turn, turn + PI * 1.1, 14, Color(colour, 0.9 * fade), maxf(2.0, _ppm * 0.06), true)
@@ -1487,7 +1627,7 @@ func _draw_drop(p: Prop, r: Rect2) -> void:
 		var near := clampf(1.0 - height / 9.0, 0.0, 1.0)
 		var w := r.size.x * (0.9 - 0.25 * near)
 		draw_set_transform(floor_at, 0.0, Vector2(1.0, 0.28))
-		draw_circle(Vector2.ZERO, w, Color(0, 0, 0, 0.25 + 0.35 * near))
+		DiscArt.fill(self, Vector2.ZERO, w, Color(0, 0, 0, 0.25 + 0.35 * near))
 		draw_set_transform_matrix(Transform2D.IDENTITY)
 	_draw_weapon_sprite(p.weapon, r.get_center(), maxf(0.8, _length_of(p.weapon)), 0.0, 1)
 
@@ -1498,11 +1638,13 @@ func _draw_drop(p: Prop, r: Rect2) -> void:
 func _draw_shot(p: Prop, r: Rect2, centre: Vector2, dir: int, tick: float) -> void:
 	var length := _length_of(p.weapon)
 	match WeaponInfo.shot(p.weapon):
-		"spin": # the thing itself, spinning (a thrown star)
+		"spin": # the thing itself, spinning (a thrown star); the Chappal has its own four quarter turns
+			if p.weapon == WeaponTable.CHAPPAL and _fx_sprite("chappal-spin", int(tick) / 2 % 4, centre, _fx_px("chappal-spin"), dir):
+				return
 			_draw_weapon_sprite(p.weapon, centre, maxf(0.5, length * 0.85), tick * 0.6 * dir, 1)
 			return
 		"pebble":
-			draw_circle(centre, maxf(5.0, _ppm * 0.13), PEBBLE)
+			DiscArt.fill(self, centre, maxf(5.0, _ppm * 0.13), PEBBLE)
 			draw_circle(centre, maxf(5.0, _ppm * 0.13), OUTLINE, false, maxf(1.5, _ppm * 0.03), true)
 			return
 		"bolt": # a glowing energy bolt
@@ -1510,16 +1652,16 @@ func _draw_shot(p: Prop, r: Rect2, centre: Vector2, dir: int, tick: float) -> vo
 			var head := centre + Vector2(dir * _ppm * 0.2, 0)
 			draw_line(tail, head, Color(BOLT, 0.35), maxf(6.0, _ppm * 0.22))
 			draw_line(tail.lerp(head, 0.3), head, BOLT, maxf(3.0, _ppm * 0.11))
-			draw_circle(head, _ppm * 0.09, Color.WHITE)
+			DiscArt.fill(self, head, _ppm * 0.09, Color.WHITE)
 			return
 		"rocket":
 			_draw_rocket(p, centre, null)
 			return
 		"orb": # a dark ball with a purple glow, easy to see
 			var orb := r.size.x * 0.5 * (1.0 + 0.05 * sin(tick * 0.35))
-			draw_circle(centre, orb * 1.3, Color(0.55, 0.25, 0.95, 0.25))
-			draw_circle(centre, orb, Color(0.35, 0.12, 0.6, 0.85))
-			draw_circle(centre, orb * 0.55, Color("14081f"))
+			DiscArt.fill(self, centre, orb * 1.3, Color(0.55, 0.25, 0.95, 0.25))
+			DiscArt.fill(self, centre, orb, Color(0.35, 0.12, 0.6, 0.85))
+			DiscArt.fill(self, centre, orb * 0.55, Color("14081f"))
 			return
 		"wave": # a shockwave running along the ground
 			var base := Vector2(centre.x, r.end.y)
@@ -1531,9 +1673,40 @@ func _draw_shot(p: Prop, r: Rect2, centre: Vector2, dir: int, tick: float) -> vo
 			return
 	match p.shot:
 		Weapons.SHOT_ROLL:
-			_draw_weapon_sprite(p.weapon, centre, length, Fx.to_float(p.pos_x) / 0.3, 1)
+			var row := WeaponTable.ROWS[Weapons.shot_row(p)]
+			if row[WeaponTable.C_GROW] != 0:
+				# It grows as it goes (the Chicken: shot_half), wobbling, and swells and shakes just before it pops.
+				var grown := float(Weapons.shot_half(p)) / maxf(1.0, float(row[WeaponTable.C_SIZE]))
+				var life: int = maxi(1, row[WeaponTable.C_LIFE])
+				var left := life - p.age
+				var shake := (0.18 * sin(tick * 2.1)) if left < 30 else 0.12 * sin(tick * 0.5)
+				var swell := 1.0 + (0.12 * (1.0 - left / 30.0) if left < 30 else 0.0)
+				# The clockwork hen (fx strip): walking on twos, pinned to the ground, tipping as it shakes.
+				if not _fx_sprite("chicken-walk", int(tick) / 2 % 4, Vector2(centre.x, r.end.y), length * grown * swell * 1.05 * _ppm, dir, shake * 0.5 * dir):
+					_draw_weapon_sprite(p.weapon, Vector2(centre.x, r.end.y - r.size.y * 0.45), length * grown * swell, shake, dir)
+			elif row[WeaponTable.C_EFFECT] == WeaponTable.EFFECT_FLATTEN and FxSprites.has("road-roller"):
+				# The road roller (thrown, owner pass v2; fx strip): its drum on the floor, as tall as
+				# its box, spokes turning on twos, with speed streaks behind it.
+				_fx_sprite("road-roller", int(tick) / 2 % 4, Vector2(centre.x, r.end.y), r.size.y / ROLLER_ART_TALL, dir)
+				_draw_speed_streaks(r, centre, dir, r.size.y / ROLLER_ART_TALL * 0.45)
+			else:
+				# Drawn as wide as its box (the Bowling Ball: 1.3 m since owner pass v2), turning as it rolls.
+				var across := maxf(length, r.size.x / _ppm * BALL_ART_FILL)
+				_draw_weapon_sprite(p.weapon, centre, across, Fx.to_float(p.pos_x) / maxf(0.15, across * 0.5), 1)
+				if row[WeaponTable.C_EFFECT] == WeaponTable.EFFECT_FLATTEN:
+					_draw_speed_streaks(r, centre, dir, r.size.x * 0.55) # the road roller without its strip
 		Weapons.SHOT_BULLET: # a trail at least 18 px long and 3 px thick, however far out the camera is
 			draw_line(centre, centre - Vector2(dir * maxf(18.0, _ppm * 0.45), 0), BULLET, maxf(3.0, _ppm * 0.06))
+		Weapons.SHOT_ARROW when p.weapon >= WeaponTable.THROWN_SPEAR and p.weapon <= WeaponTable.THROWN_TRIDENT:
+			# A thrown spear, pitchfork or trident: the weapon itself, flying point first along its path.
+			var fly := -atan2(Fx.to_float(p.vel_y), absf(Fx.to_float(p.vel_x)))
+			var span := maxf(1.2, length)
+			var back := Vector2(cos(fly) * dir, sin(fly)) * span * _ppm * 0.5
+			# Its trail (fx strip) streaming from the shaft's back end, under it.
+			var grip_x := ArtLibrary.weapon_grip(_art_of(p.weapon)).x
+			var unit := Vector2(cos(fly) * dir, sin(fly))
+			_fx_sprite("javelin-trail", int(tick) / 2 % 4, centre - back - unit * grip_x * span * _ppm, _fx_px("javelin-trail"), dir, fly * dir)
+			_draw_weapon_sprite(p.weapon, centre - back, span, fly, dir)
 		Weapons.SHOT_ARROW:
 			var tip := centre + Vector2(dir * _ppm * 0.35, 0)
 			draw_line(tip, tip - Vector2(dir * maxf(18.0, _ppm * 0.75), 0), ARROW, maxf(3.0, _ppm * 0.05))
@@ -1542,7 +1715,7 @@ func _draw_shot(p: Prop, r: Rect2, centre: Vector2, dir: int, tick: float) -> vo
 		Weapons.SHOT_BOMB:
 			_draw_weapon_sprite(p.weapon, centre, length * 0.82, 0.0, dir)
 			if int(tick) % 6 < 3:
-				draw_circle(centre + Vector2(0, -_ppm * 0.3), _ppm * 0.08, Color("ffb020"))
+				DiscArt.fill(self, centre + Vector2(0, -_ppm * 0.3), _ppm * 0.08, Color("ffb020"))
 		Weapons.SHOT_PAD:
 			# The trampoline lies flat on the ground, as wide as its box.
 			var bed := ArtLibrary.weapon_texture(_art_of(p.weapon))
@@ -1550,17 +1723,30 @@ func _draw_shot(p: Prop, r: Rect2, centre: Vector2, dir: int, tick: float) -> vo
 			if bed == null:
 				draw_rect(Rect2(r.position.x, r.end.y - _ppm * 0.25, r.size.x, _ppm * 0.25), Color("3aa0e8"))
 			else:
-				var w := r.size.x * 1.25
-				var h := w * bed.get_height() / maxf(1.0, bed.get_width()) * squash
-				draw_texture_rect(bed, Rect2(Vector2(centre.x - w / 2.0, r.end.y - h), Vector2(w, h)), false)
+				# Only the painted part of the picture (the v9 one has blank rows round the pad), as wide
+				# as the pad (2.4 m since owner pass v2), its own shape, its bottom on the floor.
+				var used := ArtLibrary.weapon_used_rect(_art_of(p.weapon))
+				var w := r.size.x * 1.1
+				var h := minf(w * used.size.y / maxf(1.0, used.size.x), _ppm * 0.9) * squash
+				draw_texture_rect_region(bed, Rect2(Vector2(centre.x - w / 2.0, r.end.y - h), Vector2(w, h)), used)
 		Weapons.SHOT_MINE:
 			# A mine has a light: dim while it arms, then blinking red. A trap (a mine with no blast)
 			# is just its sprite, faded while it arms.
 			var armed := p.timer <= 0
 			var trap: bool = WeaponTable.ROWS[Weapons.shot_row(p)][WeaponTable.C_BLAST] == 0
-			_draw_weapon_sprite(p.weapon, Vector2(centre.x, r.end.y - _ppm * 0.18), length, 0.0, 1, 0.55 if trap and not armed else 1.0)
-			if not trap and (not armed or int(tick) % 20 < 10):
-				draw_circle(Vector2(centre.x, r.end.y - _ppm * 0.42), _ppm * 0.07, Color("ff3b30") if armed else Color("7a6a60"))
+			# Its light blinks faster as its own timer runs out (owner pass v2: 5 s, then it bursts).
+			var life: int = WeaponTable.ROWS[Weapons.shot_row(p)][WeaponTable.C_LIFE]
+			var period := 20
+			if life > 0:
+				var left := life - p.age
+				period = 4 if left < 60 else (10 if left < 150 else 20)
+			var lit := armed and int(tick) % period < period / 2
+			# A real mine (fx strip): unlit, or armed with its red light on. The trap keeps its sprite.
+			var sprite := not trap and _fx_sprite("mine-planted", 1 if lit else 0, Vector2(centre.x, r.end.y), _fx_px("mine-planted"))
+			if not sprite:
+				_draw_weapon_sprite(p.weapon, Vector2(centre.x, r.end.y - _ppm * 0.18), length, 0.0, 1, 0.55 if trap and not armed else 1.0)
+			if not trap and not sprite and (not armed or lit):
+				DiscArt.fill(self, Vector2(centre.x, r.end.y - _ppm * 0.42), _ppm * (0.09 if period == 4 else 0.07), Color("ff3b30") if armed else Color("7a6a60"))
 		Weapons.SHOT_ZONE:
 			_draw_zone(p, r, tick)
 		Weapons.SHOT_WALL:
@@ -1568,7 +1754,7 @@ func _draw_shot(p: Prop, r: Rect2, centre: Vector2, dir: int, tick: float) -> vo
 		Weapons.SHOT_MISSILE:
 			_draw_rocket(p, centre, ArtLibrary.weapon_texture(_art_of(p.weapon)))
 		Weapons.SHOT_HOLE:
-			_draw_hole(p, centre, tick)
+			_draw_hole(p, r, centre, tick)
 		Weapons.SHOT_THROWN, Weapons.SHOT_BOOMERANG, Weapons.SHOT_LOB:
 			_draw_weapon_sprite(p.weapon, centre, length * 0.9, tick * 0.45 * dir, 1)
 		Weapons.SHOT_DECOY:
@@ -1583,43 +1769,106 @@ func _draw_shot(p: Prop, r: Rect2, centre: Vector2, dir: int, tick: float) -> vo
 			_draw_sprite_in_box(p.weapon, r)
 
 
-## A black hole. Before it pulls: a dark ball. Pulling: a dashed red ring at the distance a run can
-## no longer get away from (reach * (1 - run speed / pull): the rule made readable), spiral arms
-## turning in over 2 to 5 m, and the ball swelling. In its last IMPLODE_FRAMES a ring races in
-## from 3 m before it bursts.
-func _draw_hole(p: Prop, centre: Vector2, tick: float) -> void:
+## The road roller's speed streaks: three white lines trailing from `back` pixels behind its middle.
+func _draw_speed_streaks(r: Rect2, centre: Vector2, dir: int, back: float) -> void:
+	for n in 3:
+		var y := r.position.y + r.size.y * (0.25 + 0.25 * n)
+		var x := centre.x - dir * back
+		draw_line(Vector2(x, y), Vector2(x - dir * _ppm * (0.7 + 0.25 * n), y), Color(1, 1, 1, 0.65 - 0.15 * n), maxf(2.0, _ppm * 0.05))
+
+
+## A black hole (owner pass v2, batch 3). Flying: a dark ball with a purple rim, spinning. Open: it
+## rises and grows (its box: Weapons.shot_half), so its inside, the part that bites, is drawn as big
+## as its box: a see-through dark disc (whoever is caught in it stays visible) round a black middle,
+## a turning ring of glow on its rim that flashes on every bite. Spiral arms turn in from two and a
+## half times its size, faster as the pull goes on. A dashed red ring marks the distance a run can no
+## longer get away from at its pull now (reach * (1 - run speed / pull): the rule made readable).
+## In its last IMPLODE_FRAMES a ring races in before it bursts. With the fx strips, the open hole is
+## the vortex strip (its dark middle the size of the box, see-through: HOLE_ART_ALPHA) and the
+## collapse strip, with the dashed ring and the bite flash still drawn here; the flying ball stays shapes.
+func _draw_hole(p: Prop, r: Rect2, centre: Vector2, tick: float) -> void:
 	var hole := WeaponTable.ROWS[Weapons.shot_row(p)]
 	var frames: int = maxi(1, hole[WeaponTable.C_PULL_FRAMES])
-	var pulling: bool = p.timer <= frames
-	var progress := clampf(1.0 - float(p.timer) / frames, 0.0, 1.0) if pulling else 0.0
-	if pulling:
-		var pull := Fx.to_float(hole[WeaponTable.C_PULL])
-		var run := Fx.to_float(rules.tuning.run_speed)
-		var escape := Fx.to_float(hole[WeaponTable.C_REACH]) * (1.0 - run / pull) if pull > run else 0.0
-		var appear := minf(1.0, progress * 6.0)
-		if escape > 0.5:
-			# Inside it, a faint red: no running out of this.
-			var r := escape * _ppm
-			draw_circle(centre, r, Color(PULL, 0.07 * appear))
-			draw_set_transform(centre, tick * 0.01, Vector2(r, r))
-			draw_multiline(_dashed_circle(), Color(0.2, 0.0, 0.05, 0.5 * appear), maxf(9.0, _ppm * 0.22) / r)
-			draw_multiline(_dashed_circle(), Color(PULL, 0.95 * appear), maxf(5.0, _ppm * 0.13) / r)
-			draw_set_transform_matrix(Transform2D.IDENTITY)
-		# Four spiral arms, turning faster as the pull goes on.
-		var spin := tick * (0.08 + 0.1 * progress)
-		for k in 4:
-			draw_set_transform(centre, spin + k * TAU / 4.0, Vector2(_ppm, _ppm))
-			draw_polyline(_spiral_arm(), Color(HOLE_GLOW.lightened(0.2), 0.85 * appear), maxf(4.0, _ppm * 0.1) / _ppm)
+	if p.timer > frames:
+		var ball := _ppm * 0.32
+		DiscArt.fill(self, centre, ball * 1.3, Color(0.6, 0.3, 0.95, 0.5))
+		DiscArt.fill(self, centre, ball, Color("14081f"))
+		draw_arc(centre, ball * 0.75, tick * 0.3, tick * 0.3 + PI, 10, Color(HOLE_GLOW, 0.9), maxf(2.0, _ppm * 0.05), true)
+		return
+	var open := Weapons.hole_open(p, hole)
+	var progress := float(open) / frames
+	var appear := minf(1.0, open / 20.0)
+	var core := maxf(_ppm * 0.3, r.size.x * 0.5)
+	var pull := Fx.to_float(Weapons.hole_pull(p, hole))
+	var run := Fx.to_float(rules.tuning.run_speed)
+	var escape := Fx.to_float(hole[WeaponTable.C_REACH]) * (1.0 - run / pull) if pull > run else 0.0
+	if escape * _ppm > core + _ppm * 0.5:
+		# Inside it, a faint red: no running out of this.
+		var er := escape * _ppm
+		DiscArt.fill(self, centre, er, Color(PULL, 0.06 * appear))
+		draw_set_transform(centre, tick * 0.01, Vector2(er, er))
+		draw_multiline(_dashed_circle(), Color(0.2, 0.0, 0.05, 0.5 * appear), maxf(9.0, _ppm * 0.22) / er)
+		draw_multiline(_dashed_circle(), Color(PULL, 0.95 * appear), maxf(5.0, _ppm * 0.13) / er)
 		draw_set_transform_matrix(Transform2D.IDENTITY)
-	var ball := _ppm * (0.32 + 0.25 * progress + 0.03 * sin(tick * 0.4))
-	if pulling and p.timer <= IMPLODE_FRAMES:
-		# The implosion: a ring racing in from 3 m, the ball shrinking to a bright point.
+	var bite := state.frame % Weapons.HOLE_BITE_FRAMES < 2
+	var implode := p.timer <= IMPLODE_FRAMES
+	# The vortex (fx strip), its dark middle as big as the box, see-through over whoever it holds; in
+	# its last IMPLODE_FRAMES the collapse. The rim still flashes on each bite.
+	var art := 2.0 * core / HOLE_ART_CORE
+	if implode:
 		var u := 1.0 - float(p.timer) / IMPLODE_FRAMES
-		draw_circle(centre, _ppm * lerpf(3.0, 0.2, u * u), Color(1, 1, 1, 0.5 + 0.5 * u), false, maxf(3.0, _ppm * 0.12), true)
-		ball *= 1.0 - 0.6 * u
-		draw_circle(centre, ball * 1.6, Color(HOLE_GLOW, 0.4 + 0.5 * u))
-	draw_circle(centre, ball * 1.25, Color(0.6, 0.3, 0.95, 0.55))
-	draw_circle(centre, ball, Color("14081f"))
+		if _fx_sprite("black-hole-implode", mini(4, (IMPLODE_FRAMES - p.timer) * 5 / IMPLODE_FRAMES), centre, art, 1.0, 0.0, lerpf(HOLE_ART_ALPHA, 1.0, u)):
+			return
+	elif _fx_sprite("black-hole", int(tick) / 2 % 6, centre, art, 1.0, 0.0, HOLE_ART_ALPHA * appear):
+		if bite:
+			draw_arc(centre, core, -tick * 0.15, -tick * 0.15 + PI * 1.4, 28, Color(HOLE_GLOW.lightened(0.35), 0.95 * appear), maxf(3.0, _ppm * 0.14), true)
+		return
+	# Four spiral arms from 2.5 times its size in to its rim (the arm is 5 to 2 units: 2 units = its rim).
+	var spin := tick * (0.08 + 0.12 * progress)
+	var arm_scale := core / 2.0
+	for k in 4:
+		draw_set_transform(centre, spin + k * TAU / 4.0, Vector2(arm_scale, arm_scale))
+		draw_polyline(_spiral_arm(), Color(HOLE_GLOW.lightened(0.2), 0.8 * appear), maxf(4.0, _ppm * 0.1) / arm_scale)
+	draw_set_transform_matrix(Transform2D.IDENTITY)
+	var shrink := 1.0
+	if implode:
+		# The implosion: a ring racing in from twice its size, the hole shrinking to a bright point.
+		var u := 1.0 - float(p.timer) / IMPLODE_FRAMES
+		draw_circle(centre, core * lerpf(2.0, 0.1, u * u), Color(1, 1, 1, 0.5 + 0.5 * u), false, maxf(3.0, _ppm * 0.12), true)
+		shrink = 1.0 - 0.7 * u
+		DiscArt.fill(self, centre, core * shrink * 1.2, Color(HOLE_GLOW, 0.4 + 0.5 * u))
+	var c := core * shrink
+	DiscArt.fill(self, centre, c * 1.12, Color(0.6, 0.3, 0.95, 0.35 * appear))
+	DiscArt.fill(self, centre, c, Color(0.06, 0.02, 0.1, 0.55))
+	DiscArt.fill(self, centre, c * 0.32, Color("0a0410"))
+	# The rim: a turning ring of glow, brighter on each bite.
+	var rim := Color(HOLE_GLOW.lightened(0.35 if bite else 0.0), (0.95 if bite else 0.7) * appear)
+	draw_arc(centre, c, -tick * 0.15, -tick * 0.15 + PI * 1.4, 28, rim, maxf(3.0, _ppm * (0.14 if bite else 0.09)), true)
+	draw_arc(centre, c * 0.8, tick * 0.22, tick * 0.22 + PI * 0.9, 20, Color(HOLE_GLOW, 0.45 * appear), maxf(2.0, _ppm * 0.05), true)
+
+
+## A locked missile's mark (owner pass v2, batch 3: the RPG): a red reticle turning on the fighter
+## it steers at, so everyone sees who it is after. On its own shooter it is doubled and yellow.
+func _draw_locks() -> void:
+	var fighters := state.fighters
+	for p in state.props:
+		if p.kind != Weapons.PROP_SHOT or p.shot != Weapons.SHOT_MISSILE or p.target <= 0 or p.target > fighters.size():
+			continue
+		var f := fighters[p.target - 1]
+		if not f.is_active():
+			continue
+		var at := _screen_point(f.pos_x, f.pos_y + rules.tuning.height / 2)
+		var own := p.target - 1 == p.owner
+		var col := Color("ffd23c") if own else Color("ff3b30")
+		var rad := _ppm * (0.85 + 0.08 * sin(state.frame * 0.4))
+		var w := maxf(2.0, _ppm * 0.06)
+		draw_arc(at, rad, 0.0, TAU, 24, Color(col, 0.85), w, true)
+		if own:
+			draw_arc(at, rad * 1.25, 0.0, TAU, 24, Color(col, 0.6), w, true)
+		var turn := state.frame * 0.05
+		for k in 4:
+			var d := Vector2.from_angle(turn + k * TAU / 4.0)
+			draw_line(at + d * rad * 0.55, at + d * rad * 1.2, col, w, true)
 
 
 static var _dashes := PackedVector2Array()
@@ -1657,8 +1906,8 @@ func _draw_zone(p: Prop, r: Rect2, tick: float) -> void:
 			var t := float(k) / (puffs - 1)
 			var wobble := sin(tick * 0.05 + k * 1.7) * _ppm * 0.12
 			var at := Vector2(r.position.x + r.size.x * (0.1 + 0.8 * t), r.end.y - r.size.y * (0.35 + 0.25 * sin(k * 2.3)) + wobble)
-			draw_circle(at, r.size.y * 0.42, Color(CLOUD, 0.82 * fade))
-		draw_circle(r.get_center(), r.size.y * 0.45, Color(CLOUD.darkened(0.15), 0.9 * fade))
+			DiscArt.fill(self, at, r.size.y * 0.42, Color(CLOUD, 0.82 * fade))
+		DiscArt.fill(self, r.get_center(), r.size.y * 0.45, Color(CLOUD.darkened(0.15), 0.9 * fade))
 		return
 	var colour := GLUE
 	match row[WeaponTable.C_EFFECT]:
@@ -1666,8 +1915,8 @@ func _draw_zone(p: Prop, r: Rect2, tick: float) -> void:
 		WeaponTable.EFFECT_POISON, WeaponTable.EFFECT_BURN: colour = GOO
 	var patch := Rect2(r.position.x, r.end.y - _ppm * 0.2, r.size.x, _ppm * 0.3)
 	draw_set_transform(patch.get_center(), 0.0, Vector2(1.0, patch.size.y / maxf(1.0, patch.size.x)))
-	draw_circle(Vector2.ZERO, patch.size.x * 0.5, Color(colour, 0.85 * fade))
-	draw_circle(Vector2.ZERO, patch.size.x * 0.32, Color(colour.lightened(0.25), 0.5 * fade))
+	DiscArt.fill(self, Vector2.ZERO, patch.size.x * 0.5, Color(colour, 0.85 * fade))
+	DiscArt.fill(self, Vector2.ZERO, patch.size.x * 0.32, Color(colour.lightened(0.25), 0.5 * fade))
 	draw_set_transform_matrix(Transform2D.IDENTITY)
 	for k in 3: # a few bubbles or glints, on the match clock
 		var t := fmod(tick / 40.0 + k / 3.0, 1.0)
@@ -1682,7 +1931,7 @@ func _draw_wall(p: Prop, r: Rect2) -> void:
 	var band := r.size.y / 4.0
 	for k in 3:
 		draw_line(Vector2(r.position.x, r.position.y + band * (k + 1)), Vector2(r.end.x, r.position.y + band * (k + 1)), CLAY.darkened(0.25), maxf(1.0, _ppm * 0.02))
-	draw_rect(r, CLAY.darkened(0.45), false, maxf(2.0, _ppm * 0.05))
+	_draw_edge(r, CLAY.darkened(0.45), maxf(2.0, _ppm * 0.05))
 	var wear := mini(p.ignore_fighter, brk)
 	for k in wear * 2: # cracks, more of them as it wears
 		var x := r.position.x + r.size.x * (0.2 + 0.6 * fmod(k * 0.37 + 0.1, 1.0))
@@ -1698,14 +1947,14 @@ func _draw_rocket(p: Prop, centre: Vector2, rocket: Texture2D) -> void:
 	var heading := Vector2(float(p.vel_x), -float(p.vel_y))
 	var turn := heading.angle() if heading.length_squared() > 0.0 else 0.0
 	for k in 3: # its smoke
-		draw_circle(centre - Vector2.from_angle(turn) * _ppm * (0.45 + 0.22 * k), _ppm * (0.12 - 0.025 * k), Color(0.9, 0.9, 0.9, 0.5 - 0.13 * k))
+		DiscArt.fill(self, centre - Vector2.from_angle(turn) * _ppm * (0.45 + 0.22 * k), _ppm * (0.12 - 0.025 * k), Color(0.9, 0.9, 0.9, 0.5 - 0.13 * k))
 	var flip := -1.0 if absf(turn) > PI / 2.0 else 1.0
 	draw_set_transform(centre, turn, Vector2(1.0, flip))
 	if rocket == null:
 		var body := _ppm * 0.7
 		var thick := _ppm * 0.24
 		draw_rect(Rect2(-body / 2.0, -thick / 2.0, body, thick), Color("5d7a2e"))
-		draw_rect(Rect2(-body / 2.0, -thick / 2.0, body, thick), OUTLINE, false, maxf(1.5, _ppm * 0.03))
+		_draw_edge(Rect2(-body / 2.0, -thick / 2.0, body, thick), OUTLINE, maxf(1.5, _ppm * 0.03))
 		draw_colored_polygon(PackedVector2Array([Vector2(body / 2.0, -thick / 2.0), Vector2(body / 2.0 + thick * 1.3, 0.0),
 			Vector2(body / 2.0, thick / 2.0)]), Color("e8483c"))
 		draw_colored_polygon(PackedVector2Array([Vector2(-body / 2.0, -thick * 0.4), Vector2(-body / 2.0 - thick * 1.2, 0.0),
@@ -1721,10 +1970,10 @@ func _draw_rocket(p: Prop, centre: Vector2, rocket: Texture2D) -> void:
 ## weapon's sprite standing on the box's floor (as big as fits, and never smaller than 0.6 m).
 func _draw_sprite_in_box(weapon: int, r: Rect2) -> void:
 	draw_rect(r, Color(1, 1, 1, 0.12))
-	draw_rect(r, Color(1, 1, 1, 0.4), false, maxf(1.5, _ppm * 0.03))
+	_draw_edge(r, Color(1, 1, 1, 0.4), maxf(1.5, _ppm * 0.03))
 	var tex := ArtLibrary.weapon_texture(_art_of(weapon))
 	if tex == null:
-		draw_circle(r.get_center(), maxf(_ppm * 0.2, minf(r.size.x, r.size.y) * 0.4), GOLD)
+		DiscArt.fill(self, r.get_center(), maxf(_ppm * 0.2, minf(r.size.x, r.size.y) * 0.4), GOLD)
 		return
 	var size := Vector2(tex.get_size())
 	var k := maxf(minf(r.size.x / size.x, r.size.y / size.y), _ppm * 0.6 / maxf(size.x, size.y))
@@ -1754,13 +2003,16 @@ func _draw_blasts() -> void:
 		var far := Vector2(r.end.x if f.facing > 0 else r.position.x, mid_y)
 		if first:
 			far.x = _first_on_the_line(i, box, far.x)
+		if Weapons.row_of_move(f.move) == WeaponTable.RAY_GUN:
+			_draw_ray_gun(f, m, muzzle, far)
+			continue
 		if f.action_frame < m.startup:
 			if first and m.startup >= AIM_STARTUP:
 				# The aim line: steadier and brighter as the shot comes, blinking in its last frames.
 				var ready := float(f.action_frame) / m.startup
 				if ready < 0.8 or f.action_frame % 4 < 2:
 					draw_line(muzzle, far, Color(AIM, 0.25 + 0.55 * ready), maxf(1.5, _ppm * 0.03))
-					draw_circle(far, _ppm * (0.06 + 0.08 * ready), Color(AIM, 0.5 + 0.4 * ready))
+					DiscArt.fill(self, far, _ppm * (0.06 + 0.08 * ready), Color(AIM, 0.5 + 0.4 * ready))
 			continue
 		var age := f.action_frame - m.startup
 		if age >= m.active + FLASH_FRAMES:
@@ -1783,12 +2035,12 @@ func _draw_blasts() -> void:
 		if first:
 			draw_line(muzzle, far, Color(FLASH, 0.45 * fade), maxf(5.0, _ppm * 0.16))
 			draw_line(muzzle, far, Color(1, 1, 1, 0.95 * fade), maxf(2.0, _ppm * 0.05))
-			draw_circle(far, _ppm * 0.22 * fade, Color(1, 1, 1, 0.8 * fade))
+			DiscArt.fill(self, far, _ppm * 0.22 * fade, Color(1, 1, 1, 0.8 * fade))
 		else:
 			var half := r.size.y / 2.0
 			draw_colored_polygon(PackedVector2Array([muzzle + Vector2(0, -half * 0.25), Vector2(far.x, r.position.y),
 				Vector2(far.x, r.end.y), muzzle + Vector2(0, half * 0.25)]), Color(FLASH, 0.5 * fade))
-		draw_circle(muzzle, _ppm * 0.28 * fade, Color(1, 1, 1, 0.9 * fade))
+		DiscArt.fill(self, muzzle, _ppm * 0.28 * fade, Color(1, 1, 1, 0.9 * fade))
 
 
 ## A spray's stream, from the fighter's own move and frame (so a room draws it too), on every frame
@@ -1806,6 +2058,10 @@ func _draw_sprays() -> void:
 		if not m.is_active_on(f.action_frame):
 			continue
 		var box := Simulation.move_hitbox(f, m)
+		if row[WeaponTable.C_GROW_TICKS] > 0 and row[WeaponTable.C_BOTH] == 0:
+			# A stream that grows (the Pichkari): only as far as the sim's own box reaches this tick.
+			box = FxRect.new(f.pos_x + row[WeaponTable.C_BOX_NEAR] * f.facing, box.min_y,
+					f.pos_x + Weapons.spray_far(row, f.burst_shots) * f.facing, box.max_y)
 		var r := _screen_rect(box)
 		var colour := _spray_colour(row)
 		var mid_y := r.get_center().y
@@ -1818,7 +2074,7 @@ func _draw_sprays() -> void:
 			draw_line(muzzle, far, Color(colour.lightened(0.5), 0.9), maxf(2.0, _ppm * 0.05))
 			for k in 3: # pulses running along it
 				var t := fmod(state.frame / 10.0 + k / 3.0, 1.0)
-				draw_circle(muzzle.lerp(far, t), _ppm * 0.08, Color(1, 1, 1, 0.7 * (1.0 - t)))
+				DiscArt.fill(self, muzzle.lerp(far, t), _ppm * 0.08, Color(1, 1, 1, 0.7 * (1.0 - t)))
 			continue
 		var half := r.size.y / 2.0
 		draw_colored_polygon(PackedVector2Array([muzzle + Vector2(0, -half * 0.2), Vector2(far.x, r.position.y),
@@ -1826,7 +2082,7 @@ func _draw_sprays() -> void:
 		for k in 5: # puffs of it, carried out along the cone on the match clock
 			var t := fmod(state.frame / 14.0 + k / 5.0, 1.0)
 			var at := muzzle.lerp(far, t) + Vector2(0, sin(k * 2.1 + state.frame * 0.3) * half * 0.6 * t)
-			draw_circle(at, _ppm * (0.08 + 0.22 * t), Color(colour.lightened(0.3), 0.75 * (1.0 - t)))
+			DiscArt.fill(self, at, _ppm * (0.08 + 0.22 * t), Color(colour.lightened(0.3), 0.75 * (1.0 - t)))
 
 
 ## What a spray looks like, by what it does: flame, ice, a leech's tether, a magnet's pull, the
@@ -1856,7 +2112,8 @@ static func _spray_colour(row: PackedInt64Array) -> Color:
 ## weapon holding it: an ice block (a freeze), sparks (a shock), a spin (a slip), a trap's jaws (a root
 ## by a trap) or a net (any other root).
 func _draw_statuses(f: Fighter, i: int) -> void:
-	if f.mark_frames <= 0 and f.dot_frames <= 0 and f.stun_weapon == 0 and f.slow_frames <= 0 and f.bucket_frames <= 0:
+	if f.mark_frames <= 0 and f.dot_frames <= 0 and f.stun_weapon == 0 and f.slow_frames <= 0 and f.bucket_frames <= 0 \
+			and f.stuck_frames <= 0:
 		return
 	if f.bucket_frames > 0:
 		_draw_bucket(f, i)
@@ -1869,34 +2126,79 @@ func _draw_statuses(f: Fighter, i: int) -> void:
 		body = Rect2(feet.x - 85.0 * px, feet.y - 170.0 * px, 170.0 * px, 170.0 * px)
 	var tick := float(state.frame)
 	var k := _ppm / 50.0
+	if f.stuck_frames > 0 and f.stuck_weapon > 0 and f.stuck_weapon < WeaponTable.COUNT:
+		_draw_stuck(f, i, body, tick, k)
 	if f.slow_frames > 0 and not painted: # the painted fighter is tinted instead
 		draw_rect(body, SLOWED)
 	if f.mark_frames > 0:
 		for n in 5:
 			var at := body.position + body.size * Vector2(fmod(0.17 + n * 0.37, 1.0), fmod(0.23 + n * 0.29, 1.0))
-			draw_circle(at, (6.0 + 3.0 * (n % 3)) * k, Color(MARK_COLOURS[(n + i) % MARK_COLOURS.size()], 0.8))
-	if f.dot_frames > 0:
+			DiscArt.fill(self, at, (6.0 + 3.0 * (n % 3)) * k, Color(MARK_COLOURS[(n + i) % MARK_COLOURS.size()], 0.8))
+	if f.dot_frames > 0 and f.dot_weapon == WeaponTable.FLAMETHROWER:
+		_draw_whole_burn(body, tick, k) # the Flamethrower sets the whole body alight (owner pass v2)
+	elif f.dot_frames > 0:
 		var burn: bool = WeaponTable.ROWS[f.dot_weapon][WeaponTable.C_EFFECT] == WeaponTable.EFFECT_BURN
-		for n in 3:
-			var t := fmod(tick / (24.0 if burn else 40.0) + n / 3.0, 1.0)
-			var x := body.position.x + body.size.x * (0.2 + 0.3 * n)
-			var y := body.end.y - body.size.y * t
-			if burn:
-				var h := (10.0 + 4.0 * sin(tick * 0.7 + n)) * k * (1.0 - t)
-				if h < 0.5:
-					continue # a flame too small to see: its three points would nearly meet, and triangulation fails
-				draw_colored_polygon(PackedVector2Array([Vector2(x - h * 0.45, y), Vector2(x, y - h * 1.6), Vector2(x + h * 0.45, y)]), Color(FLAME, 0.9 * (1.0 - t)))
-			else:
-				draw_circle(Vector2(x, y), (4.0 + 3.0 * t) * k, Color(POISON, 0.8 * (1.0 - t)))
-				draw_circle(Vector2(x, y), (4.0 + 3.0 * t) * k, Color(1, 1, 1, 0.5 * (1.0 - t)), false, 1.5 * k)
+		var loop := int(tick + i * 3) / 2 % 4
+		# fx strips: a small burn, the body's flame ring at about half size and faded (the
+		# Flamethrower's is the whole thing); poison, bubbles rising off a shoulder.
+		if burn and _fx_sprite("flame-loop", loop, Vector2(body.get_center().x, body.end.y), _fx_on_body("flame-loop", body) * 0.55, 1.0, 0.0, 0.85):
+			pass
+		elif not burn and _fx_sprite("poison-bubbles", loop, Vector2(body.get_center().x + body.size.x * 0.15, body.position.y + body.size.y * 0.55), _fx_on_body("poison-bubbles", body)):
+			pass
+		else:
+			_draw_dot_shapes(body, burn, tick, k)
 	if f.stun_weapon == 0:
 		return
+	_draw_stun_status(f, i, body, painted, tick, k)
+
+
+## A damage over time as plain shapes (no fx strip): small flames, or bubbles, rising.
+func _draw_dot_shapes(body: Rect2, burn: bool, tick: float, k: float) -> void:
+	for n in 3:
+		var t := fmod(tick / (24.0 if burn else 40.0) + n / 3.0, 1.0)
+		var x := body.position.x + body.size.x * (0.2 + 0.3 * n)
+		var y := body.end.y - body.size.y * t
+		if burn:
+			var h := (10.0 + 4.0 * sin(tick * 0.7 + n)) * k * (1.0 - t)
+			if h < 0.5:
+				continue # a flame too small to see: its three points would nearly meet, and triangulation fails
+			draw_colored_polygon(PackedVector2Array([Vector2(x - h * 0.45, y), Vector2(x, y - h * 1.6), Vector2(x + h * 0.45, y)]), Color(FLAME, 0.9 * (1.0 - t)))
+		else:
+			DiscArt.fill(self, Vector2(x, y), (4.0 + 3.0 * t) * k, Color(POISON, 0.8 * (1.0 - t)))
+			draw_circle(Vector2(x, y), (4.0 + 3.0 * t) * k, Color(1, 1, 1, 0.5 * (1.0 - t)), false, 1.5 * k)
+
+
+## A held fighter's status, by the weapon holding them: an ice block (a freeze), sparks (a shock), a
+## spin (a slip), a trap's jaws (a root by a trap), a chakram's clamp or a net (any other root).
+func _draw_stun_status(f: Fighter, i: int, body: Rect2, painted: bool, tick: float, k: float) -> void:
+	if WeaponTable.ROWS[f.stun_weapon][WeaponTable.C_MASH] > 0 and f.root_frames == 0 and f.hitstun_frames > 10:
+		# A hold that mashing shortens (owner pass v2): two chevrons over the head, pumping, to say "tap!".
+		var pump := (state.frame / 6) % 2
+		var over := Vector2(body.get_center().x, body.position.y - (10.0 + 4.0 * pump) * k)
+		for n in 2:
+			var y := over.y - n * 9.0 * k
+			_tri[0] = Vector2(over.x - 9.0 * k, y + 6.0 * k) # the reused three points: no array a frame
+			_tri[1] = Vector2(over.x, y)
+			_tri[2] = Vector2(over.x + 9.0 * k, y + 6.0 * k)
+			draw_polyline(_tri, Color(1, 1, 1, 0.95 if n == pump else 0.45), 3.0 * k)
 	match WeaponTable.ROWS[f.stun_weapon][WeaponTable.C_EFFECT]:
 		WeaponTable.EFFECT_CHILL:
+			# The ice melts as the hold runs out (owner pass v2: 2 s, less by mashing): the block
+			# sinks from the top, its edge goes soft and drips fall from it.
+			var melt := clampf(float(f.hitstun_frames) / Weapons.FREEZE_FRAMES, 0.0, 1.0)
+			if _draw_ice_art(body, melt, tick):
+				return
 			var block := body.grow(6.0 * k)
-			draw_rect(block, ICE)
-			draw_rect(block, Color(1, 1, 1, 0.85), false, 3.0 * k)
+			var top := block.size.y * (1.0 - (0.35 + 0.65 * melt))
+			block = Rect2(block.position.x, block.position.y + top, block.size.x, block.size.y - top)
+			draw_rect(block, Color(ICE, ICE.a * (0.6 + 0.4 * melt)))
+			_draw_edge(block, Color(1, 1, 1, 0.5 + 0.35 * melt), 3.0 * k)
 			draw_line(block.position + Vector2(block.size.x * 0.2, block.size.y * 0.15), block.position + Vector2(block.size.x * 0.45, block.size.y * 0.05), Color.WHITE, 2.0 * k)
+			for n in 3:
+				var t := fmod(tick / 18.0 + n / 3.0, 1.0)
+				DiscArt.fill(self, Vector2(block.position.x + block.size.x * (0.2 + 0.3 * n), block.end.y + t * 14.0 * k), 2.5 * k, Color(ICE.lightened(0.4), 0.9 * (1.0 - t)))
+		WeaponTable.EFFECT_STUN when f.stun_weapon == WeaponTable.SNOWBALLS:
+			_draw_snowflakes(body, tick, k)
 		WeaponTable.EFFECT_STUN:
 			for n in 4:
 				var a := tick * 0.5 + n * TAU / 4.0
@@ -1907,11 +2209,18 @@ func _draw_statuses(f: Fighter, i: int) -> void:
 			draw_arc(Vector2(body.get_center().x, body.position.y), body.size.x * 0.6, tick * 0.4, tick * 0.4 + PI * 1.4, 16, Color.WHITE, 3.0 * k)
 		WeaponTable.EFFECT_FLATTEN:
 			pass # the painter flattens the body itself (FighterPainter.is_flat), with stars and X eyes
+		WeaponTable.EFFECT_BUCKET:
+			pass # dazed under the bucket: the stars going round (_draw_emotes) and the bucket itself
+		_ when f.stun_weapon == WeaponTable.CHAKRAM:
+			_draw_chakram_ring(body, tick, k, painted)
 		_ when WeaponTable.ROWS[f.stun_weapon][WeaponTable.C_FLIGHT] == Weapons.SHOT_MINE:
 			# Rooted by a trap (the Mouse Trap): its jaws shut on the fighter's feet.
+			var bite := 0.85 + 0.15 * sin(tick * 0.6) # the jaws strain shut
+			# fx strip: the snapped bar over the shoes, pulsing a little as it bites.
+			if _fx_sprite("mouse-trap-feet", 0, Vector2(body.get_center().x, body.end.y), _fx_on_body("mouse-trap-feet", body), 1.0, 0.0, 1.0, Vector2(1.0, 0.94 + 0.06 * bite)):
+				return
 			var feet := Vector2(body.get_center().x, body.end.y - 10.0 * k)
 			var half := body.size.x * 0.4
-			var bite := 0.85 + 0.15 * sin(tick * 0.6) # the jaws strain shut
 			for side: float in [-1.0, 1.0]:
 				var jaw := PackedVector2Array([Vector2(feet.x - half, feet.y)])
 				for n in 9:
@@ -1922,7 +2231,7 @@ func _draw_statuses(f: Fighter, i: int) -> void:
 				draw_polyline(jaw, TRAP_JAW, 3.0 * k)
 			draw_line(Vector2(feet.x - half - 4.0 * k, feet.y), Vector2(feet.x + half + 4.0 * k, feet.y), OUTLINE, 5.0 * k)
 			for end: float in [-1.0, 1.0]:
-				draw_circle(Vector2(feet.x + end * half, feet.y), 5.0 * k, TRAP_JAW.darkened(0.35))
+				DiscArt.fill(self, Vector2(feet.x + end * half, feet.y), 5.0 * k, TRAP_JAW.darkened(0.35))
 				draw_circle(Vector2(feet.x + end * half, feet.y), 5.0 * k, OUTLINE, false, 2.0 * k)
 		_:
 			var net := Rect2(body.position.x - 4.0 * k, body.position.y + body.size.y * 0.45, body.size.x + 8.0 * k, body.size.y * 0.55 + 4.0 * k)
@@ -1932,6 +2241,107 @@ func _draw_statuses(f: Fighter, i: int) -> void:
 			for n in 4:
 				var y := net.position.y + net.size.y * n / 3.0
 				draw_line(Vector2(net.position.x, y), Vector2(net.end.x, y), NET, 2.0 * k)
+
+
+## Frozen (fx strips): the ice block over the body, solid, thawing, then slush as `melt` (the hold
+## left, 1 to 0) runs out, and drops falling from its lower edge, one at a time on each side. False
+## when the strips are missing.
+func _draw_ice_art(body: Rect2, melt: float, tick: float) -> bool:
+	var state_frame := 0 if melt > 0.66 else (1 if melt > 0.33 else 2)
+	var feet := Vector2(body.get_center().x, body.end.y)
+	if not _fx_sprite("ice-block", state_frame, feet, _fx_on_body("ice-block", body)):
+		return false
+	var drip := _fx_on_body("ice-drip", body)
+	for n in 2:
+		var t := fmod(tick / 24.0 + n * 0.5, 1.0)
+		var edge := feet + Vector2((n * 2 - 1) * body.size.x * 0.36, -body.size.y * 0.08 + t * body.size.y * 0.12)
+		_fx_sprite("ice-drip", mini(3, int(t * 4.0)), edge, drip, 1.0, 0.0, 1.0 - t * 0.5)
+	return true
+
+
+## Stuck (owner pass v2, batch 4), by the row that stuck them: the Badminton shuttle stuck in the
+## top of the head, wobbling (hands tied); glue, pale blobs on the body and a sagging strand to the
+## one they are glued to (drawn once a pair); riding a bowling ball, "WHEE!" and swirls.
+func _draw_stuck(f: Fighter, i: int, body: Rect2, tick: float, k: float) -> void:
+	var row := WeaponTable.ROWS[f.stuck_weapon]
+	if row[WeaponTable.C_EFFECT] == WeaponTable.EFFECT_TIE:
+		_draw_shuttle(f, i, tick, k)
+	elif row[WeaponTable.C_EFFECT] == WeaponTable.EFFECT_GLUE:
+		var splat := _fx_on_body("glue-splat", body)
+		for n in 3:
+			var at := body.position + body.size * Vector2(0.25 + 0.25 * n, 0.35 + 0.2 * ((n + i) % 2))
+			var pulse := 1.0 + 0.08 * sin(tick * 0.2 + n)
+			# fx strip: its three blobs, a round splash, a hanging blob and a double drip.
+			if _fx_sprite("glue-splat", n, at, splat * (0.8 + 0.1 * n) * pulse, 1.0 if (n + i) % 2 == 0 else -1.0):
+				continue
+			var size := (11.0 + 3.0 * n) * k * pulse
+			DiscArt.fill(self, at, size, GLUE_GOO)
+			draw_circle(at, size, GLUE_EDGE, false, 1.5 * k)
+			draw_line(at, at + Vector2(0, size * 1.6), GLUE_GOO, 2.5 * k) # a drip
+		if f.stuck_to > 0 and f.stuck_to <= state.fighters.size():
+			var j := f.stuck_to - 1
+			var g := state.fighters[j]
+			if g.is_active() and (g.stuck_to != i + 1 or i < j):
+				_draw_strand(body.get_center(), _screen_point(g.pos_x, g.pos_y + rules.tuning.height / 2), tick, k)
+	elif row[WeaponTable.C_RIDE] > 0:
+		var top := Vector2(body.get_center().x, body.position.y - 8.0 * k)
+		for n in 2:
+			var a := tick * 0.45 + n * PI
+			draw_arc(top, body.size.x * 0.45, a, a + 1.6, 8, Color(1, 1, 1, 0.8), 2.5 * k)
+		if (state.frame / 20) % 3 != 2:
+			# The comic stamp (fx strip), as wide as the words were (or wider), else the words.
+			var font := ThemeDB.fallback_font
+			var font_size := maxi(14, int(_ppm * 0.4))
+			var wide := maxf(_fx_px("word-whee") * STAMP_SCALE * 0.75, STAMP_MIN_PX * 0.75)
+			if not _fx_sprite("word-whee", 0, Vector2(top.x, top.y - 14.0 * k - wide * 0.3), wide):
+				_text(font, "WHEE!", top.x, top.y - 14.0 * k, font_size, Color.WHITE)
+
+
+## How far above the head's centre the shuttle's cork sits, in art px (the crown, not clear of it).
+const SHUTTLE_SINK_ART_PX := 30.0
+
+## The Badminton shuttle stuck cork-first in the top of fighter i's head, its feathers wobbling.
+func _draw_shuttle(f: Fighter, i: int, tick: float, k: float) -> void:
+	var painter := _painter(i)
+	var base := _screen_point(f.pos_x, f.pos_y + Fx.ratio(19, 10))
+	if painter != null and painter.head_valid:
+		# The strip's anchor is the cork's bottom: sink it into the crown (and through a hat brim).
+		base = painter.head_position + Vector2(0.0, -SHUTTLE_SINK_ART_PX * _ppm / ART_PX_PER_M)
+	var wobble := 0.15 * sin(tick * 0.35)
+	# fx strip: the shuttle cork-down on the crown, its feathers wobbling round the cork.
+	if _fx_sprite("shuttle-on-head", 0, base, _fx_px("shuttle-on-head"), float(f.facing), wobble):
+		return
+	var up := Vector2.from_angle(-PI / 2 + wobble)
+	var side := Vector2(-up.y, up.x)
+	var top := base + up * 0.6 * _ppm
+	for pass_n in 2: # the outline, then the feathers
+		var colour := OUTLINE if pass_n == 0 else SHUTTLE
+		var width := (4.5 if pass_n == 0 else 2.5) * k
+		for n in 5:
+			var t := n / 4.0 - 0.5
+			draw_line(base + side * t * 0.14 * _ppm, top + side * t * 0.56 * _ppm, colour, width)
+		draw_line(top - side * 0.28 * _ppm, top + side * 0.28 * _ppm, colour, width)
+	var band := base.lerp(top, 0.35)
+	draw_line(band - side * 0.13 * _ppm, band + side * 0.13 * _ppm, SHUTTLE_BAND, 3.5 * k)
+	DiscArt.fill(self, base, 0.11 * _ppm, SHUTTLE_CORK)
+	draw_circle(base, 0.11 * _ppm, OUTLINE, false, 1.5 * k)
+
+
+## A sagging strand of glue from a to b, swaying; its points reuse one array (no allocation a frame).
+func _draw_strand(a: Vector2, b: Vector2, tick: float, k: float) -> void:
+	if _strand.size() != STRAND_POINTS:
+		_strand.resize(STRAND_POINTS)
+	var sag := minf(absf(b.x - a.x) * 0.25, _ppm * 0.6) * (1.0 + 0.12 * sin(tick * 0.25))
+	for n in STRAND_POINTS:
+		var t := float(n) / (STRAND_POINTS - 1)
+		_strand[n] = a.lerp(b, t) + Vector2(0, sag * 4.0 * t * (1.0 - t))
+	draw_polyline(_strand, GLUE_EDGE, 9.0 * k)
+	draw_polyline(_strand, GLUE_GOO, 5.5 * k)
+
+
+const BUCKET_CROWN := -62.0 # art px from the head's middle up to where the bucket sits (fx strip)
+const STAMP_SCALE := 0.8 # a comic stamp (fx strip) is drawn at this much of its own size,
+const STAMP_MIN_PX := 130.0 # and never narrower, so its words read on the whole-level view
 
 
 ## A bucket over fighter i's head (the Balti): its sprite upside down, wobbling on twos, and two
@@ -1945,7 +2355,10 @@ func _draw_bucket(f: Fighter, i: int) -> void:
 	var wobble := 0.1 * (1.0 if (state.frame / 2) % 2 == 0 else -1.0) # 6 degrees, on twos
 	var tex := ArtLibrary.weapon_texture(_art_of(WeaponTable.BALTI))
 	var w := 1.5 * _ppm
-	if tex == null:
+	if painter != null and painter.head_valid and FxSprites.has("bucket-on-head"):
+		# fx strip: the balti upside down, pinned inside at the crown, the eyes peering out.
+		_fx_sprite("bucket-on-head", 0, painter.head_position + Vector2(0.0, BUCKET_CROWN * px), _fx_px("bucket-on-head"), 1.0, wobble)
+	elif tex == null:
 		draw_rect(Rect2(head - Vector2(w, w) * 0.4, Vector2(w, w) * 0.8), Color("8fa3b8"))
 	else:
 		draw_set_transform(head, PI + wobble, Vector2(w, w) / tex.get_width())
@@ -2192,7 +2605,7 @@ func _draw_room_hud(font: Font, size: Vector2) -> void:
 	plate = plate.grow_individual(plate.size.x * (throb - 1.0) / 2.0, 0.0, plate.size.x * (throb - 1.0) / 2.0, 0.0)
 	var clock_x := plate.get_center().x
 	draw_set_transform(Vector2(0.0, strip_drop(state.frame, 0.0)))
-	draw_style_box(_box_style(-1), plate)
+	_draw_box(_box_style(-1), plate)
 	_text(font, clock, plate.get_center().x, plate.position.y + (45.0 if royale else 49.0), 36 if royale else int(50 * throb), Color.WHITE if secs > 30 else DANGER, false)
 
 	var leader := Standings.leading_team(state, rules)
@@ -2202,13 +2615,81 @@ func _draw_room_hud(font: Font, size: Vector2) -> void:
 		draw_set_transform(Vector2(0.0, strip_drop(state.frame, absf(r.get_center().x - clock_x))))
 		match str(item["kind"]):
 			"chip":
-				_draw_strip_chip(font, r, int(item["i"]))
+				if _chip_layer != null:
+					_show_chip(r, int(item["i"]), strip_drop(state.frame, absf(r.get_center().x - clock_x)))
+				else:
+					_draw_strip_chip(font, r, int(item["i"]))
 			"plate":
 				_draw_team_plate(font, r, int(item["team"]), int(item["team"]) == leader)
 			"more":
-				draw_style_box(_box_style(-1), r)
+				_draw_box(_box_style(-1), r)
 				_text(font, "+%d" % int(item["count"]), r.get_center().x, r.position.y + 38.0, 26, Color.WHITE, false)
 	draw_set_transform(Vector2.ZERO)
+
+
+# ---- the HUD strip's chips, each on a node of its own: drawn again only when what it shows changes
+# (about a third of them on a frame of a crowded fight), moved while the strip drops in. ----
+
+var _chip_layer: Node2D # made with the other layers; null outside the tree (they are drawn directly)
+var _chip_nodes: Array[Node2D] = []
+var _chip_keys: Array = [] # by node: what it last drew (chip_key), and where
+var _chips_shown := 0
+
+
+## Fighter i's chip over r, dropped in by `drop`, on the next node.
+func _show_chip(r: Rect2, i: int, drop: float) -> void:
+	var n := _chips_shown
+	_chips_shown += 1
+	if n >= _chip_nodes.size():
+		var made := Node2D.new()
+		_chip_layer.add_child(made)
+		made.draw.connect(_paint_chip.bind(n))
+		_chip_nodes.append(made)
+		_chip_keys.append([])
+	var node := _chip_nodes[n]
+	if node.position.y != drop:
+		node.position.y = drop
+	if not node.visible:
+		node.visible = true
+	var key := chip_key(r, i)
+	if key != _chip_keys[n]:
+		_chip_keys[n] = key
+		node.queue_redraw()
+
+
+## Hides the chip nodes from the n-th on.
+func _hide_chips(n: int) -> void:
+	for k in range(n, _chip_nodes.size()):
+		if _chip_nodes[k].visible:
+			_chip_nodes[k].visible = false
+
+
+## Everything _draw_strip_chip's picture of fighter i over r depends on. Whatever it comes to read
+## must be added here, or a chip keeps showing the old thing (tests/test_draw_caches.gd).
+func chip_key(r: Rect2, i: int) -> Array:
+	var f := state.fighters[i]
+	var mine := i == you_index
+	# The flashes: how far into each (or -1). The low-health pulse: the draw count while it shows.
+	var hit := _draws - int(_hud_hit.get(i, -1000))
+	var lost := _draws - int(_stock_lost.get(i, -1000))
+	var ko := _draws - int(_ko_scored.get(i, -1000))
+	var pulsing := rules.health > 0 and f.action != Fighter.Action.ELIMINATED and health_left(f) * 4 <= rules.health and health_left(f) > 0
+	return [r, i, mine, _color_of(i), _head_texture(i), f.is_active(), f.action == Fighter.Action.ELIMINATED, f.josh, rules.health,
+		_hp_lag.get(i, f.josh), f.kos, f.stocks, Standings.is_royale(rules), i < tags.size() and tags[i] == "CPU",
+		hit if hit < 6 and flash_enabled else -1, lost if lost < 20 else -1, ko if ko < 24 else -1, _draws if pulsing else -1,
+		f.weapon if mine else 0, f.weapon_supply if mine else 0, mine and auto_on,
+		ArtLibrary.weapon_texture(f.weapon) if mine and f.weapon != Weapons.NONE else null]
+
+
+func _paint_chip(n: int) -> void:
+	var key: Array = _chip_keys[n]
+	if state == null or key.is_empty() or int(key[1]) >= state.fighters.size():
+		return
+	var from := Time.get_ticks_usec()
+	_ci = _chip_nodes[n]
+	_draw_strip_chip(ThemeDB.fallback_font, key[0], int(key[1]))
+	_ci = self
+	_add_time("hud", Time.get_ticks_usec() - from)
 
 
 ## How far above its place (px, 0 or less) a HUD strip item `away` px from the clock is drawn on
@@ -2409,7 +2890,7 @@ func _draw_team_plate(font: Font, r: Rect2, team: int, leading: bool) -> void:
 	var since := _draws - int(_team_rose.get(team, -100000))
 	var bump := plate_bump(since)
 	r = r.grow_individual(r.size.x * bump / 2.0, r.size.y * bump / 2.0, r.size.x * bump / 2.0, r.size.y * bump / 2.0)
-	draw_style_box(_plate_style(leading), r)
+	_draw_box(_plate_style(leading), r)
 	if Standings.is_royale(rules) and not _team_in(team):
 		# A battle royale: a team with nobody left in is crossed out, as a fighter's chip is.
 		draw_rect(Rect2(r.position.x + 3.0, r.position.y + 3.0, 10.0, r.size.y - 6.0), Color(c, 0.4))
@@ -2449,8 +2930,8 @@ func _team_in(team: int) -> bool:
 
 func _draw_cross(r: Rect2) -> void:
 	var m := r.grow(-10.0)
-	draw_line(m.position, m.end, Color(DANGER, 0.9), 4.0)
-	draw_line(Vector2(m.end.x, m.position.y), Vector2(m.position.x, m.end.y), Color(DANGER, 0.9), 4.0)
+	_ci.draw_line(m.position, m.end, Color(DANGER, 0.9), 4.0)
+	_ci.draw_line(Vector2(m.end.x, m.position.y), Vector2(m.position.x, m.end.y), Color(DANGER, 0.9), 4.0)
 
 
 ## How far apart a chip's life pips are: 9 px, or closer when `lives` of them would run into what is
@@ -2485,8 +2966,8 @@ func _draw_strip_chip(font: Font, r: Rect2, i: int) -> void:
 	var mine := i == you_index
 	var a := 1.0 if f.is_active() else 0.4
 	var c := _color_of(i)
-	draw_style_box(_chip_style(mine), r)
-	draw_rect(Rect2(r.position.x + 3.0, r.position.y + 3.0, 7.0, r.size.y - 6.0), Color(c, a))
+	_draw_box(_chip_style(mine), r)
+	_ci.draw_rect(Rect2(r.position.x + 3.0, r.position.y + 3.0, 7.0, r.size.y - 6.0), Color(c, a))
 	# On a narrow chip the head is a little smaller and the KOs sit at the foot, beside the Josh bar,
 	# so the badge never covers the face (the face is how chips are told apart).
 	var narrow := not mine and r.size.x < NARROW_CHIP
@@ -2507,8 +2988,8 @@ func _draw_strip_chip(font: Font, r: Rect2, i: int) -> void:
 	elif rules.health > 0:
 		_draw_health_bar(Rect2(bar.position.x, bar.position.y - 2.0, bar.size.x, 6.0), i, f, a)
 	else:
-		draw_rect(bar, Color(1, 1, 1, 0.15 * a))
-		draw_rect(Rect2(bar.position, Vector2(bar.size.x * maxf(0.04, danger), bar.size.y)), Color(josh_color, a))
+		_ci.draw_rect(bar, Color(1, 1, 1, 0.15 * a))
+		_ci.draw_rect(Rect2(bar.position, Vector2(bar.size.x * maxf(0.04, danger), bar.size.y)), Color(josh_color, a))
 	# The KOs in a small dark badge: at the top-right corner of a wide chip, at the foot of a narrow
 	# one, and on yours at the top right, clear of your head, Josh and weapon.
 	var ko_at := Vector2(r.end.x - 7.0 - ko_w, r.position.y + 23.0)
@@ -2516,12 +2997,12 @@ func _draw_strip_chip(font: Font, r: Rect2, i: int) -> void:
 		ko_at = Vector2(r.end.x - 5.0 - ko_w, r.end.y - 3.0)
 	if show_ko:
 		var badge_h := 22.0 if narrow else 26.0
-		draw_style_box(_badge_style(), Rect2(ko_at.x - 4.0, ko_at.y - badge_h + 6.0, ko_w + 8.0, badge_h))
-		draw_string(font, ko_at, ko, HORIZONTAL_ALIGNMENT_LEFT, -1, ko_size, Color(GOLD, a) if f.kos > 0 else Color(1, 1, 1, 0.85 * a))
+		_draw_box(_badge_style(), Rect2(ko_at.x - 4.0, ko_at.y - badge_h + 6.0, ko_w + 8.0, badge_h))
+		_ci.draw_string(font, ko_at, ko, HORIZONTAL_ALIGNMENT_LEFT, -1, ko_size, Color(GOLD, a) if f.kos > 0 else Color(1, 1, 1, 0.85 * a))
 	if mine:
 		var x := r.position.x + 64.0
 		var josh := vital_text(f) if f.is_active() else "OUT"
-		draw_string(font, Vector2(x, r.position.y + 27.0), josh, HORIZONTAL_ALIGNMENT_LEFT, -1, 26, josh_color if f.is_active() else DIM)
+		_ci.draw_string(font, Vector2(x, r.position.y + 27.0), josh, HORIZONTAL_ALIGNMENT_LEFT, -1, 26, josh_color if f.is_active() else DIM)
 		if f.weapon != Weapons.NONE and f.is_active():
 			var tex := ArtLibrary.weapon_texture(f.weapon)
 			var wx := x
@@ -2529,10 +3010,10 @@ func _draw_strip_chip(font: Font, r: Rect2, i: int) -> void:
 				var ih := 20.0
 				var iw := minf(40.0, ih * tex.get_width() / maxf(1.0, tex.get_height()))
 				ih = iw * tex.get_height() / maxf(1.0, tex.get_width())
-				draw_texture_rect(tex, Rect2(wx, r.position.y + 47.0 - ih, iw, ih), false)
+				_ci.draw_texture_rect(tex, Rect2(wx, r.position.y + 47.0 - ih, iw, ih), false)
 				wx += iw + 5.0
 			if not _never_runs_out(f.weapon):
-				draw_string(font, Vector2(wx, r.position.y + 47.0), str(f.weapon_supply), HORIZONTAL_ALIGNMENT_LEFT, -1, 20, GOLD)
+				_ci.draw_string(font, Vector2(wx, r.position.y + 47.0), str(f.weapon_supply), HORIZONTAL_ALIGNMENT_LEFT, -1, 20, GOLD)
 		if auto_on:
 			_auto_badge(font, Vector2(r.position.x + 6.0, r.position.y - 12.0), 16)
 	if i < tags.size() and tags[i] == "CPU":
@@ -2542,11 +3023,11 @@ func _draw_strip_chip(font: Font, r: Rect2, i: int) -> void:
 	var since_lost := _draws - int(_stock_lost.get(i, -1000))
 	var since_ko := _draws - int(_ko_scored.get(i, -1000))
 	if since_lost < 20:
-		draw_rect(r, Color(DANGER, 0.7 * (1.0 - since_lost / 20.0)))
+		_ci.draw_rect(r, Color(DANGER, 0.7 * (1.0 - since_lost / 20.0)))
 	elif since_hit < 6 and flash_enabled:
-		draw_rect(r, Color(1, 1, 1, 0.4 * (1.0 - since_hit / 6.0)))
+		_ci.draw_rect(r, Color(1, 1, 1, 0.4 * (1.0 - since_hit / 6.0)))
 	if since_ko < 24:
-		draw_rect(r.grow(2.0 + 4.0 * since_ko / 24.0), Color(GOLD, 1.0 - since_ko / 24.0), false, 3.0)
+		_draw_edge(r.grow(2.0 + 4.0 * since_ko / 24.0), Color(GOLD, 1.0 - since_ko / 24.0), 3.0)
 	# A battle royale: the lives left, as pips along the chip's foot; a cross once they are out.
 	if Standings.is_royale(rules):
 		if f.action == Fighter.Action.ELIMINATED:
@@ -2561,7 +3042,7 @@ func _draw_strip_chip(font: Font, r: Rect2, i: int) -> void:
 			var dot := dot_texture()
 			var pr := minf(3.5, gap * 0.45) * 8.0 / 7.5
 			for s in pips:
-				draw_texture_rect(dot, Rect2(first + s * gap - pr, r.end.y - 15.0 - pr, pr * 2.0, pr * 2.0), false, Color(GOLD, a))
+				_ci.draw_texture_rect(dot, Rect2(first + s * gap - pr, r.end.y - 15.0 - pr, pr * 2.0, pr * 2.0), false, Color(GOLD, a))
 
 
 ## A chip's box: the dark fill, rounded; yours edged 3 px in white.
@@ -2703,7 +3184,7 @@ func _draw_tags(font: Font, size: Vector2) -> void:
 		var lead := word + " " if word != "" else ""
 		var font_size := 30 if mine else (26 if _touch_text() else 22)
 		var mark := 12.0 if team_match and rules.team_of(i) > 0 else 0.0
-		var width := font.get_string_size(lead + text, HORIZONTAL_ALIGNMENT_LEFT, -1, font_size).x + 2.0 * TAG_PAD + (2.0 * mark + 6.0 if mark > 0.0 else 0.0)
+		var width := text_width(font, lead + text, font_size) + 2.0 * TAG_PAD + (2.0 * mark + 6.0 if mark > 0.0 else 0.0)
 		var height := font_size + 12.0
 		wanted.append(Rect2(float(t["x"]) - width / 2.0, float(t["y"]) - height, width, height))
 		texts.append(text)
@@ -2735,7 +3216,7 @@ func _draw_tags(font: Font, size: Vector2) -> void:
 		var font_size := sizes[k]
 		var mark := 12.0 if team_match and rules.team_of(i) > 0 else 0.0
 		var r: Rect2 = placed[k]
-		draw_style_box(_tag_style(Color.WHITE if mine else _color_of(i), mine), r)
+		_draw_box(_tag_style(Color.WHITE if mine else _color_of(i), mine), r)
 		var x := r.position.x + TAG_PAD
 		if mark > 0.0:
 			TeamStyle.draw_glyph(self, Vector2(x + mark, r.get_center().y), mark, rules.team_of(i))
@@ -2744,7 +3225,7 @@ func _draw_tags(font: Font, size: Vector2) -> void:
 		var lead := words[k]
 		if lead != "":
 			draw_string(font, Vector2(x, baseline), lead, HORIZONTAL_ALIGNMENT_LEFT, -1, font_size, GOLD if lead != "CPU " else Color(0.75, 0.85, 1.0))
-			x += font.get_string_size(lead, HORIZONTAL_ALIGNMENT_LEFT, -1, font_size).x
+			x += text_width(font, lead, font_size)
 		var josh_color := vital_color(state.fighters[i])
 		draw_string(font, Vector2(x, baseline), texts[k], HORIZONTAL_ALIGNMENT_LEFT, -1, font_size, josh_color)
 		# With health, a slim health bar hangs under the pill.
@@ -2833,6 +3314,7 @@ func _painter(i: int) -> FighterPainter:
 		_painters.clear()
 		for id in fighter_characters:
 			_painters.append(FighterPainter.new(id, _painters.size()))
+		_plans_ahead.start(_painters)
 		_painter_ids = fighter_characters.duplicate()
 		_home_stage = "?"
 	var p: FighterPainter = _painters[i]
@@ -2856,6 +3338,8 @@ func _draw_fighter_art(font: Font, painter: FighterPainter, f: Fighter, i: int, 
 	var feet := _screen_point(f.pos_x, f.pos_y)
 	if f.hit_stop > 0 and f.frozen_by_hit and shake_enabled:
 		feet.x += (3.0 if state.frame % 2 == 0 else -3.0) * k
+	elif shake_enabled and int(_saw.get(i, 0)) > _draws:
+		feet += Vector2(2.5 if _draws % 2 == 0 else -2.5, 1.5 if _draws % 4 < 2 else -1.5) * k # shaking under the saw
 	var c: Color = _color_of(i)
 	var px := _ppm / ART_PX_PER_M
 	# The coloured disc that says who is who stays on the ground: under the feet while standing, a
@@ -2863,7 +3347,7 @@ func _draw_fighter_art(font: Font, painter: FighterPainter, f: Fighter, i: int, 
 	var ground := _draw_ground_mark(f, i, feet, c, px, seen)
 	_draw_behind(f, feet, px, seen)
 	if f.armor_frames > 0:
-		draw_circle(feet + Vector2(0, -90.0 * px), 110.0 * px, Color(GOLD, 0.35))
+		DiscArt.fill(self, feet + Vector2(0, -90.0 * px), 110.0 * px, Color(GOLD, 0.35))
 	var result := FighterPainter.Result.NONE
 	if state.match_over and state.winner_index >= 0:
 		# The whole winning team celebrates (team_of(-1) is 0, so a draw is safe).
@@ -2902,10 +3386,9 @@ func _draw_fighter_art(font: Font, painter: FighterPainter, f: Fighter, i: int, 
 	var picked := painter.pick(f, frame, result, rules)
 	painter.pose(f, frame, rules, picked[0], picked[1], result, hit_dir)
 	var intangible := Simulation.is_intangible(f, t)
-	# A black hole pulling: stretched towards it, more the nearer (its thrower and their side, and
-	# anyone dodging through, aren't pulled; the sim measures the same square distance).
-	if _hole_pull > 0.0 and painter.fx_along == 0.0 and not intangible and result == FighterPainter.Result.NONE \
-			and (_hole_owner < 0 or (i != _hole_owner and not Simulation.allies(rules, _hole_owner, i))):
+	# A black hole pulling: stretched towards it, more the nearer (owner pass v2: everyone, its thrower
+	# and their side too; anyone dodging through isn't pulled; the sim measures the same square distance).
+	if _hole_pull > 0.0 and painter.fx_along == 0.0 and not intangible and result == FighterPainter.Result.NONE:
 		var to := _hole_at - Vector2(Fx.to_float(f.pos_x), Fx.to_float(f.pos_y) + 0.9)
 		var dist := maxf(absf(to.x), absf(to.y))
 		if dist < _hole_reach and dist > 0.3:
@@ -2942,9 +3425,13 @@ func _draw_fighter_art(font: Font, painter: FighterPainter, f: Fighter, i: int, 
 		var step := Vector2(vel.x, -vel.y) * _ppm
 		if f.action == Fighter.Action.HITSTUN and f.hit_stop == 0 and speed > TRAIL_SPEED:
 			var c2 := c.lightened(0.5)
-			for g in range(TRAIL_COPIES, 0, -1):
-				var ghost := 0.32 * (1.0 - float(g) / (TRAIL_COPIES + 1)) * minf(1.0, (speed - TRAIL_SPEED) * 4.0)
-				painter.draw(self, body - step * (TRAIL_GAP * g), px, facing, picked[0], picked[1], ghost, Color(c2.r * 1.6, c2.g * 1.6, c2.b * 1.6), stretch, spin - painter.tumble_step() * TRAIL_GAP * g, lean)
+			# In a crowd, half the copies twice as far apart (the same streak, half the draws: each
+			# copy is a whole fighter's worth of draw calls).
+			var copies := TRAIL_COPIES if state.fighters.size() <= BACKDROP_MAX else TRAIL_COPIES / 2
+			var gap := TRAIL_GAP * TRAIL_COPIES / copies
+			for g in range(copies, 0, -1):
+				var ghost := 0.32 * (1.0 - float(g) / (copies + 1)) * minf(1.0, (speed - TRAIL_SPEED) * 4.0)
+				painter.draw(self, body - step * (gap * g), px, facing, picked[0], picked[1], ghost, Color(c2.r * 1.6, c2.g * 1.6, c2.b * 1.6), stretch, spin - painter.tumble_step() * gap * g, lean)
 		elif intangible and speed > DODGE_GHOST_SPEED:
 			var c3 := c.lightened(0.6)
 			var copies := DODGE_GHOSTS if state.fighters.size() <= BACKDROP_MAX else DODGE_GHOSTS - 1
@@ -2956,6 +3443,8 @@ func _draw_fighter_art(font: Font, painter: FighterPainter, f: Fighter, i: int, 
 		_draw_emotes(painter, f, px, frame, result, hit_dir)
 		if sooty:
 			_draw_soot(painter.head_position, px, frame, int(_soot[i]) - _draws, f.facing)
+		if _arrows.has(i) or _eye.has(i):
+			_draw_marks(painter, f, i, px, body)
 
 	var label_y := feet.y - 185.0 * px
 	if f.guts_timer > 0:
@@ -2972,7 +3461,7 @@ const STAR := Color("ffe14a")
 const SWEAT := Color("9fd8ff")
 
 
-## What the face can't say (every clip wears the fighter's one face): stars going round the head
+## What the face can't say: stars going round the head
 ## of a fighter that is stunned or tumbling, white ticks flying off the far side of a blow, and
 ## sweat off one that lost. A few lines and dots each, drawn over the body.
 func _draw_emotes(painter: FighterPainter, f: Fighter, px: float, frame: int, result: int, hit_dir: Vector2) -> void:
@@ -2983,20 +3472,23 @@ func _draw_emotes(painter: FighterPainter, f: Fighter, px: float, frame: int, re
 		var flat := painter.flattened()
 		var over := head + Vector2(0.0, (-34.0 if flat else -78.0) * px)
 		var wide := 90.0 if flat else 52.0
-		for n in 3:
+		# fx strip: stars and chicks going round the crown, on twos; wider and lower round a flat one.
+		var stars := FxSprites.metres("dizzy-stars") * ART_PX_PER_M * px
+		var drawn := _fx_sprite("dizzy-stars", frame / 2 % 4, over, stars, 1.0, 0.0, 1.0, Vector2(1.7, 0.8) if flat else Vector2.ONE)
+		for n in (0 if drawn else 3):
 			var a := frame * 0.18 + n * TAU / 3.0
 			var at := over + Vector2(cos(a) * wide * px, sin(a) * 14.0 * px)
 			var r := (13.0 + 4.0 * sin(a)) * px # nearer ones bigger
 			draw_line(at - Vector2(r, 0.0), at + Vector2(r, 0.0), STAR, w)
 			draw_line(at - Vector2(0.0, r), at + Vector2(0.0, r), STAR, w)
-			draw_circle(at, r * 0.45, Color.WHITE)
-		if painter.flattened():
-			# Flattened: X for eyes.
+			DiscArt.fill(self, at, r * 0.45, Color.WHITE)
+		if painter.flattened() and not painter.wears_flat_face():
+			# Flattened, and the head has no flat face of its own: X for eyes.
 			for n in 2:
 				var side := float(n * 2 - 1)
 				var eye := head + Vector2((10.0 + 26.0 * side) * f.facing * px, -6.0 * px)
 				var e := 11.0 * px
-				draw_circle(eye, e * 1.25, Color.WHITE)
+				DiscArt.fill(self, eye, e * 1.25, Color.WHITE)
 				draw_line(eye + Vector2(-e, -e), eye + Vector2(e, e), Color.BLACK, w * 1.2)
 				draw_line(eye + Vector2(-e, e), eye + Vector2(e, -e), Color.BLACK, w * 1.2)
 	elif f.hit_stop > 0 and f.frozen_by_hit:
@@ -3010,7 +3502,7 @@ func _draw_emotes(painter: FighterPainter, f: Fighter, px: float, frame: int, re
 		for n in 2:
 			var fall := fposmod((frame + n * 27 + painter.index * 11) / 54.0, 1.0)
 			var at := head + Vector2((62.0 + 8.0 * n) * px * (1.0 if n == 0 else -1.0), (-40.0 + 70.0 * fall * fall) * px)
-			draw_circle(at, (7.0 - 3.0 * fall) * px, Color(SWEAT, 0.9 * (1.0 - fall)))
+			DiscArt.fill(self, at, (7.0 - 3.0 * fall) * px, Color(SWEAT, 0.9 * (1.0 - fall)))
 
 
 ## A sooty face: two white eyes blinking out of the black, and two wisps of smoke curling up off
@@ -3020,11 +3512,11 @@ func _draw_soot(head: Vector2, px: float, frame: int, left: int, facing: int) ->
 	if frame % 40 > 2:
 		for n in 2:
 			var side := float(n * 2 - 1)
-			draw_circle(head + Vector2((10.0 + 14.0 * side) * facing * px, -6.0 * px), 6.0 * px, Color(1, 1, 1, gone))
+			DiscArt.fill(self, head + Vector2((10.0 + 14.0 * side) * facing * px, -6.0 * px), 6.0 * px, Color(1, 1, 1, gone))
 	for n in 2:
 		var u := fposmod((frame + n * 17) / 34.0, 1.0)
 		var at := head + Vector2((-14.0 + 28.0 * n + 10.0 * sin(u * 6.0 + n)) * px, (-60.0 - 70.0 * u) * px)
-		draw_circle(at, (8.0 + 10.0 * u) * px, Color(0.25, 0.23, 0.24, 0.55 * (1.0 - u) * gone))
+		DiscArt.fill(self, at, (8.0 + 10.0 * u) * px, Color(0.25, 0.23, 0.24, 0.55 * (1.0 - u) * gone))
 
 
 ## The floor disc's outline, a unit ellipse 0.28 as tall as it is wide (made once; scaled and placed
@@ -3044,9 +3536,7 @@ func _draw_ground_mark(f: Fighter, i: int, feet: Vector2, c: Color, px: float, s
 	if not f.grounded:
 		var top := _surface_below(f.pos_x, f.pos_y)
 		if top == NO_SURFACE:
-			draw_set_transform(feet, 0.0, Vector2(disc_r * 0.55, disc_r * 0.55))
-			draw_polyline(_disc_outline(), Color(c, 0.85 * seen), 3.0 / (disc_r * 0.55))
-			draw_set_transform_matrix(Transform2D.IDENTITY)
+			_mark(MARK_RING, feet, disc_r * 0.55, Color(c, 0.85 * seen))
 			return feet
 		height = Fx.to_float(f.pos_y - top)
 		on = Vector2(feet.x, _origin.y - Fx.to_float(top) * _ppm)
@@ -3054,21 +3544,55 @@ func _draw_ground_mark(f: Fighter, i: int, feet: Vector2, c: Color, px: float, s
 	if height > 0.12:
 		var near := 1.0 - clampf(height / 6.0, 0.0, 1.0)
 		r = disc_r * (0.5 + 0.5 * near)
-		draw_set_transform(on, 0.0, Vector2(1.0, 0.28))
-		draw_circle(Vector2.ZERO, r, Color(0, 0, 0, (0.14 + 0.26 * near) * seen))
-		draw_set_transform(on, 0.0, Vector2(r, r))
-		draw_polyline(_disc_outline(), Color(c, (0.55 + 0.3 * near) * seen), 2.5 / r)
+		_mark(MARK_FILL, on, r, Color(0, 0, 0, (0.14 + 0.26 * near) * seen))
+		_mark(MARK_RING, on, r, Color(c, (0.55 + 0.3 * near) * seen))
 	else:
-		draw_set_transform(on, 0.0, Vector2(1.0, 0.28))
-		draw_circle(Vector2.ZERO, r, Color(c, 0.75 * seen))
-		draw_set_transform(on, 0.0, Vector2(r, r))
-		draw_polyline(_disc_outline(), Color(0, 0, 0, 0.7 * seen), 2.0 / r)
+		_mark(MARK_DISC, on, r, Color(c, seen)) # the fill at 0.75 and its dark edge are in the picture
 	if _is_you(i) and state.fighters.size() > 2:
-		var ring := r + 5.0
-		draw_set_transform(on, 0.0, Vector2(ring, ring))
-		draw_polyline(_disc_outline(), Color(1, 1, 1, 0.95 * seen), 2.5 / ring)
-	draw_set_transform_matrix(Transform2D.IDENTITY)
+		_mark(MARK_RING, on, r + 5.0, Color(1, 1, 1, 0.95 * seen))
 	return on
+
+
+# The ground marks, from one small picture (mark_texture) so they cost a textured quad each, all the
+# same texture, instead of a 64-sided polygon and an outline: three flat ellipses, as wide as they
+# are 0.28 tall, one under the other.
+const MARK_DISC := 0 # filled white at 0.75 with a dark edge: a standing fighter's disc (tinted)
+const MARK_FILL := 1 # filled white: the shadow under a fighter in the air (tinted black)
+const MARK_RING := 2 # the edge alone: the ring under a fighter in the air, and yours
+const MARK_W := 256
+const MARK_H := 80
+const MARK_RX := 124.0
+static var _mark_tex: ImageTexture
+
+
+static func mark_texture() -> Texture2D:
+	if _mark_tex == null:
+		var img := Image.create(MARK_W, MARK_H * 3, false, Image.FORMAT_RGBA8)
+		var ry := MARK_RX * 0.28
+		for y in MARK_H:
+			for x in MARK_W:
+				var u := (x + 0.5 - MARK_W * 0.5) / MARK_RX
+				var v := (y + 0.5 - MARK_H * 0.5) / ry
+				var e := sqrt(u * u + v * v)
+				# Distance to the ellipse's edge in texels, roughly: the normalised radius over its slope.
+				var slope := Vector2(u / MARK_RX, v / ry).length() / maxf(e, 0.0001)
+				var d := (e - 1.0) / maxf(slope, 0.0001)
+				var inside := clampf(0.5 - d, 0.0, 1.0)
+				var edge := clampf(3.0 - absf(d), 0.0, 1.0) # about 6 texels wide: 2 to 3 px on screen
+				var fill_a := 0.75 * inside
+				var disc := Color(1, 1, 1, fill_a).lerp(Color(0, 0, 0, 0.7), edge) if edge > 0.0 else Color(1, 1, 1, fill_a)
+				img.set_pixel(x, y, disc)
+				img.set_pixel(x, y + MARK_H, Color(1, 1, 1, inside))
+				img.set_pixel(x, y + 2 * MARK_H, Color(1, 1, 1, edge))
+		_mark_tex = ImageTexture.create_from_image(img)
+	return _mark_tex
+
+
+## Ground mark `kind` centred on `at`, `r` px across half its width, tinted `colour`.
+func _mark(kind: int, at: Vector2, r: float, colour: Color) -> void:
+	var k := r / MARK_RX
+	draw_texture_rect_region(mark_texture(), Rect2(at.x - MARK_W * 0.5 * k, at.y - MARK_H * 0.5 * k, MARK_W * k, MARK_H * k),
+		Rect2(0, kind * MARK_H, MARK_W, MARK_H), colour)
 
 
 const NO_SURFACE := -0x7fffffff
@@ -3095,6 +3619,13 @@ const RAGE_EMBERS := 140
 
 
 func _draw_behind(f: Fighter, feet: Vector2, px: float, seen: float) -> void:
+	if f.stun_weapon == WeaponTable.SLEDGEHAMMER and f.grounded and FighterPainter.is_flat(f):
+		_draw_floor_crack(feet, px) # sunk into the floor by the Sledgehammer
+	if f.stun_weapon == WeaponTable.CHAKRAM and seen > 0.0:
+		# The Chakram's clamp, its back half (fx strip), at the middle of the painted body
+		# (_draw_statuses: 170 art px from the feet), the front half drawn over them.
+		var squeeze := 1.0 + 0.04 * sin(state.frame * 0.8)
+		_fx_sprite("chakram-clamp", 0, feet + Vector2(0.0, -170.0 * 0.45 * px), FxSprites.metres("chakram-clamp") * ART_PX_PER_M * px, 1.0, 0.0, 1.0, Vector2(squeeze, 1.0))
 	var mid := feet + Vector2(0.0, -88.0 * px)
 	if state.fighters.size() <= BACKDROP_MAX:
 		_soft(mid, 185.0 * px, Color(0.04, 0.03, 0.08, 0.42 * seen))
@@ -3122,12 +3653,12 @@ func _touch_text() -> bool:
 	return touch_layout or touch_text
 
 
-## How much wider than the painting the level is: 1, or 1.5 on the big level (StageDefinition.big).
+## How much wider than the painting the level is: 1, or 1.25 on the big level (StageDefinition.big).
 func _level_k() -> float:
-	return 1.5 if rules.stage.size == StageDefinition.SIZE_BIG else 1.0
+	return 1.25 if rules.stage.size == StageDefinition.SIZE_BIG else 1.0
 
 
-## The level's half width in metres: 16, or 24 on the big level.
+## The level's half width in metres: 16, or 20 on the big level.
 func _half_w() -> float:
 	return ARENA_HALF_WIDTH * _level_k()
 
@@ -3218,34 +3749,34 @@ func _layer_piece(tex: Texture2D, sx: float, from: float, to: float, at: float, 
 
 
 ## One platform in its arena's art: left cap, tiled middle, right cap, the art hanging below the
-## collision top. False if the arena has no pieces for it (the plain shape is drawn instead).
-func _draw_platform_art(arena: Dictionary, index: int, platform: FxRect) -> bool:
+## collision top. [texture, where, how much of its width] each, or nothing if the arena has no pieces
+## for it or they haven't loaded (the plain shape is drawn instead).
+func _platform_tiles(arena: Dictionary, index: int, platform: FxRect) -> Array:
 	var kinds: Array = arena.get("platforms", [])
 	if index >= kinds.size():
-		return false
+		return []
 	var piece: Dictionary = arena.get("pieces", {}).get(kinds[index], {})
 	if piece.is_empty():
-		return false
+		return []
 	var stage_id := rules.stage.id
 	var left := ArtLibrary.arena_texture(stage_id, str(piece.get("left", "")))
 	var middle := ArtLibrary.arena_texture(stage_id, str(piece.get("middle", "")))
 	var right := ArtLibrary.arena_texture(stage_id, str(piece.get("right", "")))
 	if left == null or middle == null or right == null:
-		return false
+		return []
 	var r := _screen_rect(platform)
 	var scale := _ppm / LEVEL_PX_PER_M # screen pixels per level pixel
 	var cap := float(piece.get("cap", 20)) * scale
 	var tile := float(piece.get("tile", 72)) * scale
 	var h := maxf(r.size.y, cap * left.get_height() / maxf(1.0, left.get_width()))
-	_ci.draw_texture_rect(left, Rect2(r.position.x, r.position.y, cap, h), false)
-	_ci.draw_texture_rect(right, Rect2(r.end.x - cap, r.position.y, cap, h), false)
+	var out := [[left, Rect2(r.position.x, r.position.y, cap, h), 1.0], [right, Rect2(r.end.x - cap, r.position.y, cap, h), 1.0]]
 	var x := r.position.x + cap
 	var end := r.end.x - cap
 	while x < end - 0.5:
 		var w := minf(tile, end - x)
-		_ci.draw_texture_rect_region(middle, Rect2(x, r.position.y, w, h), Rect2(0, 0, middle.get_width() * w / tile, middle.get_height()))
+		out.append([middle, Rect2(x, r.position.y, w, h), w / tile])
 		x += w
-	return true
+	return out
 
 
 # ---- the camera ----
@@ -3265,7 +3796,7 @@ func _fit_bottom() -> float:
 ## FIT_TOP of height above _fit_bottom, between the HUD band and _floor_line. The camera is never
 ## closer than this.
 func fit_ppm(size: Vector2) -> float:
-	return minf(size.x / (2.0 * (_half_w() + EDGE_MARGIN)), (_floor_line(size) - _bar_bottom) / (FIT_TOP - _fit_bottom()))
+	return minf(size.x / (2.0 * (_half_w() + EDGE_MARGIN)), (_floor_line(size) - _bar_bottom) / ((FIT_TOP_TOUCH if touch_layout else FIT_TOP) - _fit_bottom()))
 
 
 ## The whole level, always (every room, and the "whole arena" setting): centred, never panned and
@@ -3452,6 +3983,18 @@ func _watch_fx() -> void:
 		if active and bool(s[3]):
 			var hurt := f.josh - int(s[0])
 			var struck := f.hit_count != int(s[9])
+			if hurt < 0 and f.weapon == WeaponTable.HEALTH_LEECH and f.action == Fighter.Action.ATTACK:
+				# Draining with a Health Leech: the health it takes back, as one "+N" every third of a second.
+				_leech_gain[i] = int(_leech_gain.get(i, 0)) - hurt
+				if state.frame - int(_leech_at.get(i, -100)) >= 20:
+					_add_damage(i, x, y, int(_leech_gain[i]), true, true)
+					_leech_gain[i] = 0
+					_leech_at[i] = state.frame
+			if f.action == Fighter.Action.ATTACK and Weapons.row_of_move(f.move) == WeaponTable.JHAADU:
+				# Every sweep of the Jhaadu raises a big cloud of dust, hit or miss.
+				var sweep: int = WeaponTable.ROWS[WeaponTable.JHAADU][WeaponTable.C_S]
+				if f.action_frame >= sweep and f.action_frame - frames < sweep:
+					_sweep_dust(x, y)
 			if hurt > 0:
 				var by := f.last_hit_by - 1
 				# A fist's hit keeps its fighter's own painted burst; a weapon's is the weapon's (below).
@@ -3487,6 +4030,7 @@ func _watch_fx() -> void:
 					# A blast's soot: a blackened face for a moment.
 					if f.last_hit_weapon > 0 and WeaponInfo.impact(f.last_hit_weapon) == "blast":
 						_soot[i] = _draws + SOOT_FRAMES
+					_mark_hit(i, f, x, y, side, by)
 				elif hurt >= 8:
 					_shake_to(minf(HIT_SHAKE_MOST, hurt * 0.6), Vector2.ZERO)
 				# The damage rising off them, and the health bar's pale part holding.
@@ -3519,6 +4063,9 @@ func _watch_fx() -> void:
 		elif active and not bool(s[3]):
 			# A respawn: the ring, a beam of their colour coming down, and sparkles.
 			_soot.erase(i)
+			_arrows.erase(i)
+			_eye.erase(i)
+			_saw.erase(i)
 			_add_spawn(i, x, y, 0)
 			_push_fx({"kind": "beam", "x": x, "y": y, "age": 0, "life": 20, "color": c, "size": 1.0})
 			_specks.burst(x, y + 1.0, 10, 0.03, 0.1, PI / 2.0, PI, 26.0, 0.08, c.lightened(0.5), Particles.DOT, 0.0, 0.94)
@@ -3685,6 +4232,369 @@ func _dust(x: float, y: float, n: int, speed: float, up: float, puff: float) -> 
 			return
 
 
+# ---- Owner pass v2: what weapons leave on fighters (drawing only) ----
+
+## A Jhaadu's sweep: a low cloud of dust rolling out to both sides (its swing hits both sides),
+## at a fighter's feet at (x, y) metres. Fourteen puffs that grow as they slow.
+func _sweep_dust(x: float, y: float) -> void:
+	for k in 14:
+		var way := 1.0 if k % 2 == 0 else -1.0
+		var out := _specks.rand_range(0.04, 0.11)
+		if not _specks.emit(x + way * _specks.rand_range(0.2, 1.6), y + _specks.rand_range(0.05, 0.5), way * out, _specks.rand_range(0.005, 0.025),
+				_specks.rand_range(30.0, 46.0), _specks.rand_range(0.25, 0.45), Color(_dust_c, 0.5), Particles.ROUND, 0.0, 0.93, 0.01):
+			return
+
+
+## What a blow from fighter `by` with its weapon leaves on fighter i (feet at x, y metres; sent to
+## `side`): arrows stuck in them, a swollen eye, the chainsaw's sparks, sawdust and torn cloth
+## (never blood), the plank's splinters (and its snap on its last swing), snowflakes, the leech's
+## orbs, the thunder wave's bolt.
+func _mark_hit(i: int, f: Fighter, x: float, y: float, side: float, by: int) -> void:
+	var w := f.last_hit_weapon
+	var mid := y + 0.95
+	match w:
+		WeaponTable.BOW:
+			var list: Array = _arrows.get(i, [])
+			if list.size() >= MOST_ARROWS * 3:
+				list = list.slice(3) # the oldest falls out
+			list.append_array([_draws + ARROW_DRAWS, state.frame * 13 + i * 7 + list.size(), 1 if side >= 0.0 else -1])
+			_arrows[i] = list
+		WeaponTable.BOXING_GLOVES:
+			_eye[i] = _draws + EYE_DRAWS
+		WeaponTable.CHAINSAW:
+			_saw[i] = _draws + SAW_DRAWS
+			_specks.burst(x - side * 0.25, mid, 4, 0.12, 0.24, PI / 2.0 + side * 0.9, 0.9, 10.0, 0.05, SPARK, Particles.STREAK, 0.004, 0.9)
+			_specks.burst(x - side * 0.2, mid, 4, 0.03, 0.08, PI / 2.0, 1.3, 26.0, 0.06, SAWDUST, Particles.DOT, 0.006, 0.95)
+			_specks.burst(x, mid + 0.2, 2, 0.04, 0.09, PI / 2.0 + side * 0.5, 0.8, 30.0, 0.09, _color_of(i).lightened(0.15), Particles.SHARD, 0.005, 0.95)
+		WeaponTable.PLANK:
+			_specks.burst(x - side * 0.25, mid, 6, 0.06, 0.15, PI / 2.0 + side * 0.6, 0.9, 22.0, 0.07, SPLINTER, Particles.SHARD, 0.008, 0.95)
+			var snapped := by >= 0 and by < state.fighters.size() and state.fighters[by].weapon == WeaponTable.PLANK \
+				and state.fighters[by].weapon_supply <= 0
+			if snapped:
+				# Its last swing: it snaps in two. The far half spins away, with a spray of splinters.
+				var hx := Fx.to_float(state.fighters[by].pos_x) + 1.0 * state.fighters[by].facing
+				_specks.burst(hx, mid + 0.3, 12, 0.08, 0.2, PI / 2.0, 1.2, 30.0, 0.09, SPLINTER, Particles.SHARD, 0.008, 0.95, 0.0, true)
+				_specks.emit(hx, mid + 0.4, 0.1 * state.fighters[by].facing, 0.14, 40.0, 0.5, SPLINTER.darkened(0.2), Particles.SHARD, 0.01, 0.98, 0.0, true)
+				_push_fx({"kind": "word", "x": hx, "y": mid + 1.4, "age": 0, "life": 40, "text": "CRACK!", "color": SPLINTER.lightened(0.2), "size": 1.0})
+		WeaponTable.SNOWBALLS:
+			_specks.burst(x, mid + 0.2, 8, 0.02, 0.07, PI / 2.0, PI, 34.0, 0.06, SNOW, Particles.DOT, 0.0015, 0.95)
+		WeaponTable.HEALTH_LEECH:
+			if by >= 0 and by < state.fighters.size() and by != i:
+				_push_fx({"kind": "leech", "x": x, "y": mid, "age": 0, "life": 26, "to": by, "seed": state.frame + i})
+		WeaponTable.THUNDER_HAMMER:
+			# The wave (not the swing): a bolt comes down on them.
+			for p in state.props:
+				if p.kind == Weapons.PROP_SHOT and p.weapon == WeaponTable.THUNDER_WAVE and absf(Fx.to_float(p.pos_x) - x) < 2.0:
+					_push_fx({"kind": "bolt", "x": x, "y": y, "age": 0, "life": 14, "seed": state.frame * 7 + i})
+					_flash = maxf(_flash, 0.5)
+					break
+
+
+## The stuck-arrow strip's shaft runs from its point (the anchor) up and to the left: this angle.
+const ARROW_ART_SHAFT := -2.04
+
+
+## Marks drawn over a painted fighter: the arrows stuck in them, wobbling, and a swollen eye.
+func _draw_marks(painter: FighterPainter, f: Fighter, i: int, px: float, body: Vector2) -> void:
+	var list: Array = _arrows.get(i, [])
+	if not list.is_empty():
+		var mid := body + Vector2(0.0, -88.0 * px)
+		var w := maxf(2.0, 6.0 * px)
+		var arrow_w := FxSprites.metres("stuck-arrow") * ART_PX_PER_M * px
+		var k := 0
+		while k < list.size():
+			var left := int(list[k]) - _draws
+			if left <= 0:
+				k += 3
+				continue
+			var seed := int(list[k + 1])
+			var out := float(-int(list[k + 2])) # the shaft sticks out back the way it came
+			var fade := clampf(left / 20.0, 0.0, 1.0)
+			var since := ARROW_DRAWS - left
+			var wob := 0.35 * sin(since * 0.9 + seed) * exp(-since / 14.0) + 0.04 * sin(since * 0.2 + seed)
+			# Low on the belly, under the mouth, on the side it came from: never in the face.
+			var tip := mid + Vector2(out * (18.0 + _rand01(seed, 1) * 22.0), 48.0 + _rand01(seed, 2) * 14.0) * px
+			var a := (-0.25 + 0.5 * _rand01(seed, 3)) + wob
+			var dir := Vector2(cos(a) * out, sin(a))
+			# fx strip: the arrow, its hidden point at the tip, turned so its shaft runs out along dir.
+			if _fx_sprite("stuck-arrow", 0, tip, arrow_w, 1.0, dir.angle() - ARROW_ART_SHAFT, fade):
+				k += 3
+				continue
+			var tail := tip + dir * 95.0 * px
+			draw_line(tip, tail, Color(OUTLINE, 0.75 * fade), w * 1.8)
+			draw_line(tip, tail, Color(ARROW.lightened(0.25), fade), w)
+			var back := Vector2(-dir.y, dir.x) * 12.0 * px
+			draw_line(tail, tail - dir * 22.0 * px + back, Color(1.0, 0.3, 0.3, fade), w)
+			draw_line(tail, tail - dir * 22.0 * px - back, Color(1, 1, 1, fade), w)
+			k += 3
+	if int(_eye.get(i, 0)) > _draws and painter.head_valid:
+		var left := int(_eye[i]) - _draws
+		var puff := 1.0 + 0.08 * sin(_draws * 0.25)
+		var eye := painter.head_position + Vector2(36.0 * f.facing * px, -4.0 * px)
+		var shrink := clampf(left / 30.0, 0.0, 1.0)
+		# fx strip: the swollen eye, centred on it, going down as it wears off.
+		if _fx_sprite("shiner", 0, eye, FxSprites.metres("shiner") * ART_PX_PER_M * px * puff * shrink, float(f.facing)):
+			return
+		var r := 15.0 * px * puff * shrink
+		DiscArt.fill(self, eye, r * 1.25, Color(SWOLLEN.darkened(0.35), 0.9))
+		DiscArt.fill(self, eye, r, SWOLLEN)
+		DiscArt.fill(self, eye + Vector2(-0.3, -0.35) * r, r * 0.3, Color(1, 1, 1, 0.6))
+		draw_line(eye + Vector2(-r * 0.7, 0.1 * r), eye + Vector2(r * 0.7, 0.1 * r), Color(0.15, 0.05, 0.15), maxf(1.5, 3.0 * px))
+
+
+## Burning all over from the Flamethrower: flames up the whole body and a glow, not just a few at
+## the feet. The triangle is one reused array.
+func _draw_whole_burn(body: Rect2, tick: float, k: float) -> void:
+	_soft(body.get_center(), body.size.x * 0.85, Color(1.0, 0.45, 0.1, 0.35))
+	# fx strip: a ring of flame round the whole body, open in the middle so the face shows (drawn
+	# FLAME_ART_GROW over its own size, so the opening is round the face and not the feet).
+	if _fx_sprite("flame-loop", int(tick) / 2 % 4, Vector2(body.get_center().x, body.end.y), _fx_on_body("flame-loop", body) * FLAME_ART_GROW):
+		return
+	for n in 8:
+		var t := fmod(tick / 20.0 + n * 0.37, 1.0)
+		var x := body.position.x + body.size.x * (0.12 + 0.76 * fmod(n * 0.61, 1.0))
+		var y := body.end.y - body.size.y * (0.1 + 0.75 * t)
+		var h := (16.0 + 6.0 * sin(tick * 0.7 + n)) * k * (1.0 - t * 0.6)
+		_tri[0] = Vector2(x - h * 0.5, y)
+		_tri[1] = Vector2(x + h * 0.15 * sin(tick * 0.5 + n), y - h * 1.9)
+		_tri[2] = Vector2(x + h * 0.5, y)
+		draw_colored_polygon(_tri, Color(FLAME, 0.85 * (1.0 - t * 0.5)))
+		_tri[0] = Vector2(x - h * 0.25, y)
+		_tri[1] = Vector2(x, y - h * 1.1)
+		_tri[2] = Vector2(x + h * 0.25, y)
+		draw_colored_polygon(_tri, Color(1.0, 0.92, 0.4, 0.9 * (1.0 - t * 0.5)))
+
+
+## Bound by a Chakram: the ring clamped round the middle, its back half behind, a glint running round.
+## With the fx strip, its front half here; a painted fighter's back half is drawn behind them
+## (_draw_behind: _draw_chakram_back), and a plain one's here too.
+func _draw_chakram_ring(body: Rect2, tick: float, k: float, painted := false) -> void:
+	var at := Vector2(body.get_center().x, body.position.y + body.size.y * 0.55)
+	var r := body.size.x * 0.62
+	var squeeze := 1.0 + 0.04 * sin(tick * 0.8)
+	var art := _fx_on_body("chakram-clamp", body)
+	if FxSprites.has("chakram-clamp"):
+		if not painted:
+			_fx_sprite("chakram-clamp", 0, at, art, 1.0, 0.0, 1.0, Vector2(squeeze, 1.0))
+		_fx_sprite("chakram-clamp", 1, at, art, 1.0, 0.0, 1.0, Vector2(squeeze, 1.0))
+		return
+	draw_set_transform(at, 0.0, Vector2(squeeze, 0.32))
+	draw_arc(Vector2.ZERO, r, PI, TAU, 20, Color(0.55, 0.5, 0.35, 0.9), 7.0 * k, true)
+	draw_arc(Vector2.ZERO, r, 0.0, PI, 20, OUTLINE, 11.0 * k, true)
+	draw_arc(Vector2.ZERO, r, 0.0, PI, 20, Color("e8c45a"), 7.0 * k, true)
+	var g := fmod(tick * 0.12, TAU)
+	DiscArt.fill(self, Vector2.from_angle(g) * r, 4.0 * k, Color(1, 1, 1, 0.9 if sin(g) > 0.0 else 0.35))
+	draw_set_transform_matrix(Transform2D.IDENTITY)
+
+
+## Stunned by a snowball: snowflakes going round the head instead of sparks.
+func _draw_snowflakes(body: Rect2, tick: float, k: float) -> void:
+	if _fx_sprite("snowflakes", int(tick) / 2 % 4, Vector2(body.get_center().x, body.position.y), _fx_on_body("snowflakes", body)):
+		return
+	for n in 4:
+		var a := tick * 0.12 + n * TAU / 4.0
+		var c := Vector2(body.get_center().x, body.position.y) + Vector2(cos(a) * body.size.x * 0.75, sin(a) * 8.0 * k - 6.0 * k)
+		var r := (7.0 + 2.0 * sin(a)) * k
+		for arm in 3:
+			var d := Vector2.from_angle(arm * PI / 3.0 + tick * 0.05) * r
+			draw_line(c - d, c + d, SNOW, 2.0 * k)
+		DiscArt.fill(self, c, 2.0 * k, Color(0.75, 0.9, 1.0))
+
+
+## Under someone the Sledgehammer flattened: a dent and cracks in the floor (drawn behind them).
+func _draw_floor_crack(feet: Vector2, px: float) -> void:
+	if _fx_sprite("floor-crack", 0, feet, FxSprites.metres("floor-crack") * ART_PX_PER_M * px):
+		return
+	draw_set_transform(feet, 0.0, Vector2(1.0, 0.25))
+	DiscArt.fill(self, Vector2.ZERO, 110.0 * px, Color(0.05, 0.04, 0.06, 0.45))
+	draw_set_transform_matrix(Transform2D.IDENTITY)
+	var w := maxf(1.5, 4.0 * px)
+	for n in 6:
+		var side := -1.0 if n % 2 == 0 else 1.0
+		var a := Vector2(side * (30.0 + 18.0 * n) * px, (n % 3 - 1) * 4.0 * px)
+		var b := a + Vector2(side * 45.0 * px, ((n * 7) % 5 - 2) * 5.0 * px)
+		var c := b + Vector2(side * 30.0 * px, ((n * 3) % 5 - 2) * 4.0 * px)
+		draw_line(feet + Vector2(side * 12.0 * px, 0.0), feet + a, Color(0.08, 0.06, 0.08, 0.85), w)
+		draw_line(feet + a, feet + b, Color(0.08, 0.06, 0.08, 0.8), w)
+		draw_line(feet + b, feet + c, Color(0.08, 0.06, 0.08, 0.6), w * 0.7)
+
+
+## One piece of a Tiffin toss: a different food for each piece (a roti, a laddoo, a samosa, a
+## jalebi, an idli), spinning.
+func _draw_food(centre: Vector2, kind: int, tick: float, dir: int) -> void:
+	var turn := tick * 0.35 * dir
+	if _fx_sprite("tiffin-food", kind % 5, centre, _fx_px("tiffin-food"), 1.0, turn): # the same five, in the same order
+		return
+	var r := maxf(6.0, _ppm * 0.17)
+	match kind % 5:
+		0: # a roti: a flat round with brown spots
+			draw_set_transform(centre, turn, Vector2(1.0, 0.7))
+			DiscArt.fill(self, Vector2.ZERO, r * 1.2, OUTLINE)
+			DiscArt.fill(self, Vector2.ZERO, r * 1.05, Color("e8c48a"))
+			for n in 3:
+				DiscArt.fill(self, Vector2.from_angle(n * 2.1) * r * 0.5, r * 0.18, Color("9a6a32"))
+			draw_set_transform_matrix(Transform2D.IDENTITY)
+		1: # a laddoo: an orange ball with dots
+			DiscArt.fill(self, centre, r * 0.95, OUTLINE)
+			DiscArt.fill(self, centre, r * 0.8, Color("ffa62b"))
+			for n in 4:
+				DiscArt.fill(self, centre + Vector2.from_angle(turn + n * 1.6) * r * 0.4, r * 0.1, Color("fff0a0"))
+		2: # a samosa: a golden triangle
+			for n in 3:
+				_tri[n] = centre + Vector2.from_angle(turn + n * TAU / 3.0) * r * 1.2
+			draw_colored_polygon(_tri, Color("d99a3a"))
+			for n in 3:
+				draw_line(_tri[n], _tri[(n + 1) % 3], OUTLINE, maxf(1.5, r * 0.15))
+		3: # a jalebi: an orange swirl
+			draw_arc(centre, r * 0.9, turn, turn + TAU * 0.85, 12, OUTLINE, r * 0.5)
+			draw_arc(centre, r * 0.9, turn, turn + TAU * 0.85, 12, Color("ff8c1a"), r * 0.32)
+			draw_arc(centre, r * 0.4, turn + PI, turn + PI + TAU * 0.7, 8, Color("ff8c1a"), r * 0.3)
+		_: # an idli: a white dome
+			draw_set_transform(centre, turn * 0.3, Vector2(1.0, 0.75))
+			DiscArt.fill(self, Vector2.ZERO, r * 1.1, OUTLINE)
+			DiscArt.fill(self, Vector2.ZERO, r * 0.95, Color("f4f1e6"))
+			draw_set_transform_matrix(Transform2D.IDENTITY)
+
+
+## The Cannon's ball: a big iron ball the size of its box, a shine, and smoke puffing behind. With
+## the fx strips: the ball, and for its first CANNON_SMOKE_FRAMES a blast of smoke at the muzzle,
+## where it was fired from (worked back from its flight so far: nothing kept between frames).
+const CANNON_SMOKE_FRAMES := 8
+
+
+func _draw_cannonball(p: Prop, r: Rect2, centre: Vector2, dir: int) -> void:
+	if p.age < CANNON_SMOKE_FRAMES and FxSprites.has("cannon-smoke"):
+		var row := WeaponTable.ROWS[Weapons.shot_row(p)]
+		var t := float(p.age)
+		var back := Vector2(Fx.to_float(p.vel_x) * t, -(Fx.to_float(p.vel_y) * t + 0.5 * Fx.to_float(row[WeaponTable.C_GRAV]) * t * t)) * _ppm
+		_fx_sprite("cannon-smoke", FxSprites.frame_at("cannon-smoke", p.age), centre - back, _fx_px("cannon-smoke"), dir)
+	if _fx_sprite("cannonball", 0, centre, r.size.x):
+		return
+	var rad := r.size.x * 0.5
+	for n in 3:
+		var back := centre - Vector2(dir * rad * (1.3 + 0.9 * n), -rad * 0.1 * n)
+		DiscArt.fill(self, back, rad * (0.55 + 0.15 * n), Color(0.6, 0.6, 0.62, 0.35 - 0.1 * n))
+	DiscArt.fill(self, centre, rad + maxf(1.5, _ppm * 0.04), OUTLINE)
+	DiscArt.fill(self, centre, rad, IRON)
+	DiscArt.fill(self, centre + Vector2(-0.35, -0.35) * rad, rad * 0.28, Color(1, 1, 1, 0.35))
+
+
+const FLAME_ART_GROW := 1.3
+const RAY_WARM := Color("ffb43a") # the Ray Gun's beam and glow with the warm fx strips
+const BOLT_ART_STRETCH := 2.5 # the lightning strip (about 3 m) drawn about 7.5 m tall
+
+
+## The Ray Gun's blast: while it charges (its 1 s startup), a ball of light swelling at the muzzle
+## with specks drawn into it and a flickering line where it will fire; then a thick straight laser
+## to the end of its 14 m box (through everyone), fading.
+func _draw_ray_gun(f: Fighter, m: MoveData, muzzle: Vector2, far: Vector2) -> void:
+	var k := _ppm / 50.0
+	# With the fx strips the Ray Gun is warm (yellow and orange), the Freeze Ray's icy blue its own.
+	var art := FxSprites.has("raygun-charge")
+	var beam := RAY_WARM if art else BOLT
+	if f.action_frame < m.startup:
+		var c := float(f.action_frame) / m.startup
+		_light(muzzle, _ppm * (0.4 + 1.2 * c), Color(beam, 0.35 + 0.4 * c))
+		if art:
+			# The build-up at the muzzle, holding its last frame until it fires.
+			_fx_sprite("raygun-charge", mini(3, int(4.0 * c)), muzzle, _fx_px("raygun-charge"), float(f.facing))
+			if c > 0.7 and f.action_frame % 4 < 2:
+				draw_line(muzzle, far, Color(beam, 0.25 * c), maxf(1.5, _ppm * 0.03))
+			return
+		DiscArt.fill(self, muzzle, _ppm * (0.06 + 0.26 * c), Color(BOLT, 0.8))
+		DiscArt.fill(self, muzzle, _ppm * (0.03 + 0.14 * c), Color.WHITE)
+		for n in 6:
+			var t := fmod(state.frame / 14.0 + n / 6.0, 1.0)
+			var at := muzzle + Vector2.from_angle(n * TAU / 6.0 + state.frame * 0.05) * _ppm * 1.1 * (1.0 - t)
+			DiscArt.fill(self, at, maxf(1.5, 3.0 * k * t + k), Color(BOLT.lightened(0.4), 0.9 * t))
+		if c > 0.7 and f.action_frame % 4 < 2:
+			draw_line(muzzle, far, Color(BOLT, 0.25 * c), maxf(1.5, _ppm * 0.03))
+		return
+	var age := f.action_frame - m.startup
+	var lasts := m.active + FLASH_FRAMES + 6
+	if age >= lasts:
+		return
+	var fade := 1.0 - float(age) / lasts
+	var thick := _ppm * (0.5 + 0.08 * sin(state.frame * 1.7)) * (0.4 + 0.6 * fade)
+	draw_line(muzzle, far, Color(beam, 0.35 * fade), thick * 1.8)
+	draw_line(muzzle, far, Color(beam, 0.8 * fade), thick)
+	draw_line(muzzle, far, Color(1, 1, 1, fade), thick * 0.35)
+	for n in 5: # bright knots running down the beam
+		var t := fmod(state.frame / 6.0 + n / 5.0, 1.0)
+		DiscArt.fill(self, muzzle.lerp(far, t), thick * 0.45, Color(1, 1, 1, 0.6 * fade))
+	DiscArt.fill(self, muzzle, thick * 0.9, Color(1, 1, 1, 0.9 * fade))
+	# The beam's end (fx strip), as thick as the beam, else a bright dot.
+	if not _fx_sprite("raygun-beam-cap", 0, far, _fx_px("raygun-beam-cap") * maxf(0.6, thick * 1.8 / (_ppm * 0.8)), float(f.facing), 0.0, fade):
+		DiscArt.fill(self, far, thick * 0.7, Color(beam.lightened(0.5), 0.8 * fade))
+
+
+## A plank that has snapped on its last swing: only its handle half, with a jagged broken end.
+func _draw_broken_plank(at: Vector2, length: float, angle: float, facing: int, alpha: float, turn: float) -> void:
+	# fx strip: the handle half with its jagged end, pinned at the grip (0.68 of the whole plank's length).
+	if _fx_sprite("plank-broken", 0, at, length * 0.68 * _ppm, float(facing), angle * facing + turn, alpha):
+		return
+	var art := _art_of(WeaponTable.PLANK)
+	var tex := ArtLibrary.weapon_texture(art)
+	if tex == null:
+		return
+	var k := length * _ppm / tex.get_width()
+	var size := Vector2(tex.get_size())
+	var grip := ArtLibrary.weapon_grip(art) * size
+	var w := size.x * 0.5
+	draw_set_transform(at, angle * facing + turn, Vector2(k * facing, k))
+	draw_texture_rect_region(tex, Rect2(-grip, Vector2(w, size.y)), Rect2(Vector2.ZERO, Vector2(w, size.y)), Color(1, 1, 1, alpha))
+	if _zig.size() != 7:
+		_zig.resize(7)
+	for n in 7:
+		_zig[n] = Vector2(-grip.x + w + (size.x * 0.06 if n % 2 == 0 else -size.x * 0.03), -grip.y + size.y * (0.2 + 0.6 * n / 6.0))
+	draw_polyline(_zig, Color(SPLINTER.darkened(0.4), alpha), maxf(2.0, size.y * 0.08))
+	draw_set_transform_matrix(Transform2D.IDENTITY)
+
+
+## A Health Leech's drain: glowing orbs (green and pink, never red) flowing from the victim to the
+## wielder's hand, wherever the wielder has moved to.
+func _draw_leech_fx(fx: Dictionary, at: Vector2, t: float) -> void:
+	var to := int(fx["to"])
+	if to < 0 or to >= state.fighters.size() or not state.fighters[to].is_active():
+		return
+	var w := state.fighters[to]
+	var hand := _screen_point(w.pos_x + Fx.ratio(45, 100) * w.facing, w.pos_y + Fx.ONE)
+	var seed := int(fx["seed"])
+	for n in 3:
+		var u := clampf(t * 1.3 - n * 0.14, 0.0, 1.0)
+		if u <= 0.0 or u >= 1.0:
+			continue
+		var p := at.lerp(hand, ease_in(u)) + Vector2(0.0, -sin(u * PI) * _ppm * (0.5 + 0.3 * _rand01(seed, n)))
+		var c := ORB_GREEN if (seed + n) % 2 == 0 else ORB_PINK
+		_light(p, _ppm * 0.35, Color(c, 0.45))
+		DiscArt.fill(self, p, _ppm * 0.11, c)
+		DiscArt.fill(self, p, _ppm * 0.05, Color.WHITE)
+
+
+## The thunder wave's bolt: a jagged line from high above down onto the fighter, white inside,
+## changing shape on twos, with a flash where it lands.
+func _draw_bolt_fx(fx: Dictionary, at: Vector2, t: float) -> void:
+	# fx strip: the bolt striking from above, stretched to come from high up (BOLT_ART_STRETCH), its
+	# last frame holding and fading.
+	if FxSprites.has("lightning-bolt"):
+		var gone := 1.0 - clampf((t - 0.5) / 0.5, 0.0, 1.0)
+		_fx_sprite("lightning-bolt", FxSprites.frame_at("lightning-bolt", int(fx["age"])), at, _fx_px("lightning-bolt"), 1.0, 0.0, gone, Vector2(1.0, BOLT_ART_STRETCH))
+		_light(at, _ppm * 1.6, Color(BOLT.lightened(0.4), 0.7 * (1.0 - t)))
+		return
+	var seed := int(fx["seed"]) + int(fx["age"]) / 2 * 5
+	if _zig.size() != 7:
+		_zig.resize(7)
+	var top := at + Vector2(0.0, -_ppm * 9.0)
+	for n in 7:
+		var u := n / 6.0
+		var jag := 0.0 if n == 0 or n == 6 else (_rand01(seed, n) - 0.5) * _ppm * 1.2
+		_zig[n] = top.lerp(at, u) + Vector2(jag, 0.0)
+	var fade := 1.0 - t
+	draw_polyline(_zig, Color(BOLT, 0.45 * fade), maxf(6.0, _ppm * 0.3))
+	draw_polyline(_zig, Color(1, 1, 1, fade), maxf(2.0, _ppm * 0.09))
+	_light(at, _ppm * 1.6, Color(BOLT.lightened(0.4), 0.7 * fade))
+
+
 ## Fighter i was knocked out at (x, y) metres with `josh` taken, by `killer` (or -1). Off an edge:
 ## a streak back into the arena from where they left, confetti in their colour and a hard shake
 ## that way. Where they stood (health gone, or the ring): the blow that did it is shown there (the
@@ -3832,6 +4742,12 @@ func _watch_bursts() -> void:
 		var x := float(b[0])
 		var y := float(b[1]) + 0.25
 		var blast := maxf(0.6, float(b[3]))
+		if bool(b[6]):
+			_cancelled_hole(x, y, blast)
+			continue
+		if bool(b[5]):
+			_feathers(x, y, blast)
+			continue
 		_push_fx({"kind": "blast", "x": x, "y": y, "age": 0, "life": 26, "size": blast, "opens": opens,
 			"color": Color("b070ff") if big else (Color("d8e8d0") if opens else Color("ffb020"))})
 		if opens:
@@ -3862,6 +4778,36 @@ func _watch_bursts() -> void:
 
 ## A burn on the floor under a burst at (x, y) metres, if the floor is close below: a dark ellipse
 ## that fades over SCORCH_FRAMES. At most SCORCH_MOST are kept (the oldest goes).
+## A black hole Dark Energy put out (owner pass v2, batch 3): no burst, no fire, no scorch. It
+## collapses: two rings racing in to its middle, a white flash, a few violet sparks thrown out (at
+## most 10 specks) and "CANCELLED!".
+func _cancelled_hole(x: float, y: float, size: float) -> void:
+	if FxSprites.has("black-hole-implode"): # the collapse (fx strip), its dark middle as big as the hole was
+		_push_sprite("black-hole-implode", x, y, clampf(size * 0.5, 0.6, 2.0) * 2.0 / HOLE_ART_CORE)
+	else:
+		_push_fx({"kind": "implode", "x": x, "y": y, "age": 0, "life": 20, "size": size * 1.3, "color": Color(1, 1, 1, 0.9)})
+		_push_fx({"kind": "implode", "x": x, "y": y, "age": -5, "life": 20, "size": size, "color": Color(HOLE_GLOW, 0.9)})
+	_push_fx({"kind": "ring", "x": x, "y": y, "age": 0, "life": 14, "color": Color(1, 1, 1, 0.8), "size": 0.8, "light": true})
+	_specks.burst(x, y, 10, 0.06, 0.18, PI / 2.0, PI, 22.0, 0.1, HOLE_GLOW.lightened(0.3), Particles.STREAK, 0.0, 0.9)
+	_push_fx({"kind": "word", "x": x, "y": y + 1.6, "age": 0, "life": 60, "text": "CANCELLED!", "color": HOLE_GLOW, "size": SHOUT_SIZE})
+	_shake_to(6.0, Vector2.ZERO)
+
+
+## The Chicken popping (owner pass v2): no fire, no smoke, no scorch. A soft white ring, a puff, and
+## feathers drifting down, at most 14 specks.
+func _feathers(x: float, y: float, blast: float) -> void:
+	# The pop (fx strip), as wide as its blast, and then fewer feathers: the strip has its own.
+	var art := FxSprites.has("chicken-poof")
+	if art:
+		_push_sprite("chicken-poof", x, y, maxf(FxSprites.metres("chicken-poof"), blast))
+	else:
+		_push_fx({"kind": "ring", "x": x, "y": y, "age": 0, "life": 16, "color": Color(1, 1, 1, 0.9), "size": blast * 0.6})
+	_specks.burst(x, y, 6 if art else 10, 0.03, 0.11, PI / 2.0, PI, 60.0, 0.26, FEATHER, Particles.SHARD, 0.0012, 0.93)
+	_specks.burst(x, y, 2 if art else 4, 0.02, 0.08, PI / 2.0, PI, 50.0, 0.2, FEATHER.darkened(0.25), Particles.SHARD, 0.001, 0.93)
+	_push_fx({"kind": "word", "x": x, "y": y + 1.6, "age": 0, "life": 45, "text": "POOF!", "color": FEATHER, "size": 1.3})
+	_shake_to(4.0, Vector2.ZERO)
+
+
 func _scorch(x: float, y: float, blast: float) -> void:
 	var below := _surface_below(int(x * Fx.ONE), int((y + 0.3) * Fx.ONE))
 	if below == NO_SURFACE or y - Fx.to_float(below) > blast + 1.5: # (a bomb that hit someone bursts at their middle)
@@ -3909,7 +4855,6 @@ func _clang(i: int, x: float, y: float) -> void:
 ## vignette), and specks streaking in to it from 10 to 20 m out, six every four frames.
 func _watch_holes() -> void:
 	_hole_pull = 0.0
-	_hole_owner = -1
 	for p in state.props:
 		if p.kind != Weapons.PROP_SHOT or p.shot != Weapons.SHOT_HOLE:
 			continue
@@ -3918,12 +4863,11 @@ func _watch_holes() -> void:
 		if p.timer > frames:
 			continue
 		var progress := clampf(1.0 - float(p.timer) / frames, 0.0, 1.0)
-		var at := Vector2(Fx.to_float(p.pos_x), Fx.to_float(p.pos_y + row[WeaponTable.C_SIZE]))
+		var at := Vector2(Fx.to_float(p.pos_x), Fx.to_float(p.pos_y + Weapons.shot_half(p))) # its middle, as it rises and grows
 		if progress > _hole_pull or _hole_pull == 0.0:
 			_hole_pull = maxf(progress, 0.001)
 			_hole_at = at
 			_hole_reach = Fx.to_float(row[WeaponTable.C_REACH])
-			_hole_owner = p.owner
 		if state.frame % 4 != 0:
 			continue
 		for k in 6:
@@ -4020,6 +4964,12 @@ func final_ko_beat(at_world: Vector2, winner_index: int) -> void:
 	_specks.burst(at_world.x, at_world.y, 18, 0.3, 0.7, 0.0, PI, 16.0, 0.09, Color.WHITE, Particles.STREAK, 0.0, 0.9, 0.0, true)
 
 
+## Starts a one-shot effect strip (FxSprites) at (x, y) metres, `metres` across: it plays once on
+## twos and is gone, under FX_CAP like any effect.
+func _push_sprite(key: String, x: float, y: float, metres: float, flip := 1.0) -> void:
+	_push_fx({"kind": "sprite", "x": x, "y": y, "age": 0, "life": maxi(2, FxSprites.frames(key) * 2), "key": key, "size": metres, "dir": flip})
+
+
 ## Starts an effect, keeping the list at FX_CAP: the oldest goes first, but never a KO burst, a
 ## knocked-out fighter's rise or a word still being read while there is anything else to drop.
 func _push_fx(fx: Dictionary) -> void:
@@ -4100,8 +5050,22 @@ func _draw_fx(font: Font) -> void:
 					word_size = maxi(24, int(34.0 * float(fx["size"]) * pop / 8.0) * 8)
 				# Kept whole on screen: its measured width 20 px inside the sides (rooms v1, fix 30).
 				var half := font.get_string_size(word, HORIZONTAL_ALIGNMENT_LEFT, -1, word_size).x / 2.0
-				var wx := clampf(at.x, 20.0 + half, maxf(20.0 + half, size.x - 20.0 - half))
-				_text(font, word, wx, at.y - t * _ppm * 0.9, word_size, Color(c, fade))
+				# A shout with a comic stamp (fx strip) is the stamp (most are two lines), at STAMP_SCALE
+				# of its own size but never under STAMP_MIN_PX; it swells, rises and fades the same.
+				var stamp := FxSprites.word_key(word)
+				var stamp_half := maxf(FxSprites.metres(stamp) * _ppm * STAMP_SCALE, STAMP_MIN_PX) * pop * 0.5 if FxSprites.has(stamp) else 0.0
+				var stamped := false
+				if stamp_half > 0.0:
+					var sx := clampf(at.x, 20.0 + stamp_half, maxf(20.0 + stamp_half, size.x - 20.0 - stamp_half))
+					stamped = _fx_sprite(stamp, 0, Vector2(sx, at.y - t * _ppm * 0.9 - word_size * 0.35), stamp_half * 2.0, 1.0, 0.0, fade)
+				if not stamped:
+					var wx := clampf(at.x, 20.0 + half, maxf(20.0 + half, size.x - 20.0 - half))
+					_text(font, word, wx, at.y - t * _ppm * 0.9, word_size, Color(c, fade))
+			"sprite":
+				# A one-shot effect strip (_push_sprite), fading over its last frames.
+				if age >= 0:
+					var key := str(fx["key"])
+					_fx_sprite(key, FxSprites.frame_at(key, age), at, float(fx["size"]) * _ppm, float(fx["dir"]), 0.0, 1.0 - clampf((t - 0.7) / 0.3, 0.0, 1.0))
 			"blast":
 				# A burst as wide as its blast: a light, a flash, a ring racing out with a second
 				# one after it, and rays.
@@ -4110,7 +5074,7 @@ func _draw_fx(font: Font) -> void:
 				if not bool(fx.get("opens", false)):
 					_light(at, float(fx["size"]) * _ppm * 2.6, Color(c.lerp(Color.WHITE, 0.4), 0.75 * (1.0 - t) * (1.0 - t)))
 					_soft(at, reach * 1.5, Color(0.05, 0.04, 0.06, 0.3 * (1.0 - t)))
-				draw_circle(at, reach * (1.0 - 0.5 * t), Color(1.0, 0.95, 0.8, 0.75 * (1.0 - t)))
+				DiscArt.fill(self, at, reach * (1.0 - 0.5 * t), Color(1.0, 0.95, 0.8, 0.75 * (1.0 - t)))
 				draw_circle(at, reach, Color(c, fade), false, maxf(4.0, _ppm * 0.12), true)
 				if t > 0.25:
 					var second := (t - 0.25) / 0.75
@@ -4146,6 +5110,10 @@ func _draw_fx(font: Font) -> void:
 				pass # the scorch is drawn under the fighters, the banner after the name tags
 			"impact":
 				_draw_impact(fx, at, t, true)
+			"leech":
+				_draw_leech_fx(fx, at, t)
+			"bolt":
+				_draw_bolt_fx(fx, at, t)
 			"dmg":
 				pass # drawn after the name tags (_draw_numbers), so no tag sits on a number
 			"soul":
@@ -4155,9 +5123,9 @@ func _draw_fx(font: Font) -> void:
 				var c: Color = fx["color"]
 				var reach := maxf(1.5 * _ppm, SPAWN_MIN_PX) * (0.35 + 0.65 * ease_in(t * 1.6))
 				var gone := 1.0 - t
-				draw_circle(at, reach * 0.8, Color(c.lightened(0.35), 0.45 * gone * gone))
+				DiscArt.fill(self, at, reach * 0.8, Color(c.lightened(0.35), 0.45 * gone * gone))
 				if t < 0.3:
-					draw_circle(at, reach * 0.45, Color(1, 1, 1, 0.7 * (1.0 - t / 0.3)))
+					DiscArt.fill(self, at, reach * 0.45, Color(1, 1, 1, 0.7 * (1.0 - t / 0.3)))
 				draw_circle(at, reach, Color(c, gone), false, maxf(4.0, _ppm * 0.1), true)
 				draw_circle(at, reach, Color(0, 0, 0, 0.35 * gone), false, 1.5, true)
 			"youring":
@@ -4185,6 +5153,12 @@ func _draw_fx(font: Font) -> void:
 				draw_circle(Vector2.ZERO, _ppm * (0.35 + 0.75 * ease_out(t)), Color(c, 0.9 * gone), false, maxf(3.0, _ppm * 0.09 * gone), true)
 				draw_circle(Vector2.ZERO, _ppm * (0.2 + 0.45 * ease_out(t)), Color(1, 1, 1, 0.5 * gone), false, maxf(2.0, _ppm * 0.05 * gone), true)
 				draw_set_transform_matrix(Transform2D.IDENTITY)
+			"implode":
+				# A ring racing in to its middle (a cancelled black hole); it waits while its age is below 0.
+				if t >= 0.0:
+					var c: Color = fx["color"]
+					var rad := float(fx["size"]) * _ppm * (1.0 - ease_out(t))
+					draw_circle(at, maxf(1.0, rad), Color(c, c.a * (0.4 + 0.6 * t)), false, maxf(2.5, _ppm * 0.1 * (1.0 - 0.5 * t)), true)
 			"ring":
 				# A plain ring racing out (flat on the ground when asked), with a light when asked.
 				var c: Color = fx["color"]
@@ -4319,6 +5293,9 @@ func _draw_banner(font: Font, size: Vector2, fx: Dictionary) -> void:
 	var width := font.get_string_size(text, HORIZONTAL_ALIGNMENT_LEFT, -1, font_size).x
 	var at := Vector2(size.x * 0.5, _bar_bottom + (size.y - _bar_bottom) * 0.3)
 	var plate := Vector2(width + font_size * 0.6, font_size * 1.1)
+	# Its comic stamp (fx strip), when the shout has one, as wide as the plate would be.
+	if _fx_sprite(FxSprites.word_key(text), 0, at, minf(plate.x * 0.8, size.x - 40.0), 1.0, 0.05, fade):
+		return
 	draw_set_transform(at + Vector2(0.0, -font_size * 0.09), 0.05, Vector2.ONE)
 	draw_style_box(_ko_plate(GOLD, fade), Rect2(-plate * 0.5, plate))
 	draw_set_transform_matrix(Transform2D.IDENTITY)
@@ -4465,16 +5442,46 @@ func _draw_backdrop(arena: Dictionary, size: Vector2) -> void:
 	_draw_ambient(size)
 
 
-## The platforms and the posts under them, drawn into _ci at the present camera.
+## The platforms and the posts under them, drawn into _ci at the present camera: gathered into one
+## triangle array for the supports and one per picture (StageMesh), not a command a tile.
 func _draw_stage(arena: Dictionary) -> void:
-	_draw_platform_supports(arena)
+	_add_platform_supports(_stage_mesh, arena)
+	_stage_mesh.flush(_ci)
+	# The platforms' pictures, by texture. They don't overlap, so their order doesn't show; one that
+	# touches a platform before it starts a new round, to stay on top.
+	var by_texture := {}
+	var taken: Array[Rect2] = []
 	for i in rules.stage.platforms.size():
 		var platform: FxRect = rules.stage.platforms[i]
-		if not arena.is_empty() and _draw_platform_art(arena, i, platform):
-			continue
+		var tiles := _platform_tiles(arena, i, platform)
 		var r := _screen_rect(platform)
-		_ci.draw_rect(r, PLATFORM_COLOR)
-		_ci.draw_line(r.position, r.position + Vector2(r.size.x, 0), PLATFORM_EDGE, 3.0)
+		var over := r if tiles.is_empty() else Rect2(r.position, Vector2(r.size.x, (tiles[0][1] as Rect2).size.y))
+		for o in taken:
+			if o.intersects(over):
+				_flush_tiles(by_texture)
+				taken.clear()
+				break
+		taken.append(over)
+		if tiles.is_empty():
+			_ci.draw_rect(r, PLATFORM_COLOR)
+			_ci.draw_line(r.position, r.position + Vector2(r.size.x, 0), PLATFORM_EDGE, 3.0)
+			continue
+		for tile: Array in tiles:
+			if not by_texture.has(tile[0]):
+				by_texture[tile[0]] = []
+			(by_texture[tile[0]] as Array).append(tile)
+	_flush_tiles(by_texture)
+
+
+var _stage_mesh := StageMesh.new()
+
+
+func _flush_tiles(by_texture: Dictionary) -> void:
+	for tex: Texture2D in by_texture:
+		for tile: Array in by_texture[tex]:
+			_stage_mesh.picture(tile[1], tile[2])
+		_stage_mesh.flush(_ci, tex)
+	by_texture.clear()
 
 
 func _paint_backdrop() -> void:
@@ -4519,6 +5526,8 @@ func _start_layers() -> void:
 		_stage.show_behind_parent = true
 		add_child(_stage)
 		_stage.draw.connect(_paint_stage)
+		_chip_layer = Node2D.new() # over all this node draws, under the lights as before
+		add_child(_chip_layer)
 		_glow = Node2D.new()
 		var add := CanvasItemMaterial.new()
 		add.blend_mode = CanvasItemMaterial.BLEND_MODE_ADD
@@ -4536,12 +5545,14 @@ func _start_layers() -> void:
 	_layers_drawn = not _white_jobs.is_empty() or not _glow_jobs.is_empty()
 	_white_jobs.clear()
 	_glow_jobs.clear()
+	_chips_shown = 0
 
 
 ## Has the layers draw this frame's work (or wipe last frame's).
 func _end_layers() -> void:
 	if _white == null:
 		return
+	_hide_chips(_chips_shown) # those no HUD strip asked for this frame
 	if _layers_drawn or not _white_jobs.is_empty():
 		_white.queue_redraw()
 	if _layers_drawn or not _glow_jobs.is_empty():
@@ -4549,19 +5560,23 @@ func _end_layers() -> void:
 
 
 func _draw_white() -> void:
+	var from := Time.get_ticks_usec()
 	# One texel off screen every time, so the shader is built before the first hit needs it.
 	_white.draw_texture_rect(soft_texture(), Rect2(-8.0, -8.0, 1.0, 1.0), false)
 	for job: Array in _white_jobs:
 		var painter: FighterPainter = job[0]
 		painter.draw(_white, job[1], job[2], job[3], job[4], job[5], job[6], Color.WHITE, job[7], job[8], job[9])
+	_add_time("hit whites", Time.get_ticks_usec() - from)
 
 
 func _draw_glow() -> void:
+	var from := Time.get_ticks_usec()
 	var tex := soft_texture()
 	for k in range(0, _glow_jobs.size(), 3):
 		var at: Vector2 = _glow_jobs[k]
 		var radius: float = _glow_jobs[k + 1]
 		_glow.draw_texture_rect(tex, Rect2(at.x - radius, at.y - radius, radius * 2.0, radius * 2.0), false, _glow_jobs[k + 2])
+	_add_time("lights", Time.get_ticks_usec() - from)
 
 
 # ---- the arena's mood: the danger at its sides, and what drifts in its air ----
@@ -4882,6 +5897,8 @@ func _draw_burst(at: Vector2, reach: float, rays: int, color: Color, width: floa
 ## runs down the right side under the scene's top-right buttons (hud_top_inset), on a light plate,
 ## and a line goes faint while a fighter is behind it (review of rooms v1).
 func _draw_feed(font: Font, size: Vector2) -> void:
+	if _feed.is_empty():
+		return
 	var band := TouchControls.free_band(size) if touch_layout else Rect2()
 	var in_band := touch_layout and band.size.x >= 160.0
 	var y := (band.position.y + 40.0) if in_band else maxf(_bar_bottom, hud_top_inset) + 34.0
@@ -4919,7 +5936,7 @@ func _draw_feed(font: Font, size: Vector2) -> void:
 		for part: Array in parts:
 			var c: Color = part[1]
 			draw_string(font, Vector2(x, y), str(part[0]), HORIZONTAL_ALIGNMENT_LEFT, -1, font_size, Color(c, alpha))
-			x += font.get_string_size(str(part[0]), HORIZONTAL_ALIGNMENT_LEFT, -1, font_size).x
+			x += text_width(font, str(part[0]), font_size)
 		y += 38.0
 		e["age"] = age + 1
 		if age + 1 < 240:
@@ -4964,7 +5981,7 @@ static func _cut_names(parts: Array, most: int) -> Array:
 static func _parts_width(font: Font, parts: Array, font_size: int) -> float:
 	var width := 0.0
 	for part: Array in parts:
-		width += font.get_string_size(str(part[0]), HORIZONTAL_ALIGNMENT_LEFT, -1, font_size).x
+		width += text_width(font, str(part[0]), font_size)
 	return width
 
 
@@ -5074,17 +6091,17 @@ func _draw_health_bar(r: Rect2, i: int, f: Fighter, alpha: float) -> void:
 	var total := float(rules.health)
 	var left := float(health_left(f)) / total
 	var was := clampf((total - float(_hp_lag.get(i, f.josh))) / total, 0.0, 1.0)
-	draw_rect(r.grow(1.5), Color(0, 0, 0, 0.75 * alpha))
-	draw_rect(r, Color(0.16, 0.13, 0.18, 0.95 * alpha))
+	_ci.draw_rect(r.grow(1.5), Color(0, 0, 0, 0.75 * alpha))
+	_ci.draw_rect(r, Color(0.16, 0.13, 0.18, 0.95 * alpha))
 	if was > left:
-		draw_rect(Rect2(r.position.x + r.size.x * left, r.position.y, r.size.x * (was - left), r.size.y), Color(1.0, 0.93, 0.8, 0.9 * alpha))
+		_ci.draw_rect(Rect2(r.position.x + r.size.x * left, r.position.y, r.size.x * (was - left), r.size.y), Color(1.0, 0.93, 0.8, 0.9 * alpha))
 	if left > 0.0:
 		var c := health_color(left)
 		if left <= 0.25:
 			c = c.lerp(Color.WHITE, 0.35 * (0.5 + 0.5 * sin(_draws * 0.35)))
 		var fill := Rect2(r.position, Vector2(r.size.x * left, r.size.y))
-		draw_rect(fill, Color(c, alpha))
-		draw_rect(Rect2(fill.position, Vector2(fill.size.x, maxf(1.0, fill.size.y * 0.35))), Color(1, 1, 1, 0.3 * alpha))
+		_ci.draw_rect(fill, Color(c, alpha))
+		_ci.draw_rect(Rect2(fill.position, Vector2(fill.size.x, maxf(1.0, fill.size.y * 0.35))), Color(1, 1, 1, 0.3 * alpha))
 
 
 ## One match frame of the health bars' pale part: it holds after a hit, then drains to the real
@@ -5124,6 +6141,7 @@ const HIT_SHAKE_MOST := 18.0   # a blow's shake, at most (pixels)
 const SHOUT_SHAKE := 14.0      # a sweet spot's shout
 const SHOUT_SIZE := 2.0        # a shout word's size (34 px a unit at its peak, in 8 px steps)
 const CLANG := Color("ffd23f")
+const FEATHER := Color("fff6e6") # the Chicken's pop
 const BUCKET_FLY_FRAMES := 30  # the kicked-off bucket's spin trail (the real one is the loose item)
 const BANNER_FRAMES := 75      # HOME RUN!
 const TWINKLE_FRAMES := 40     # the star where a batted fighter left the screen
@@ -5274,8 +6292,8 @@ func _draw_soul(fx: Dictionary, at: Vector2, t: float) -> void:
 	if glow > 0.01:
 		var half := _ppm * (0.55 + 0.35 * up)
 		var pale := c.lerp(Color.WHITE, 0.6)
-		draw_polygon(PackedVector2Array([Vector2(at.x - half, at.y), Vector2(at.x + half, at.y), Vector2(at.x + half * 0.4, -50.0), Vector2(at.x - half * 0.4, -50.0)]),
-			PackedColorArray([Color(pale, 0.34 * glow), Color(pale, 0.34 * glow), Color(pale, 0.0), Color(pale, 0.0)]))
+		_grad_quad(Vector2(at.x - half, at.y), Vector2(at.x + half, at.y), Vector2(at.x + half * 0.4, -50.0), Vector2(at.x - half * 0.4, -50.0),
+			Color(pale, 0.34 * glow), Color(pale, 0.34 * glow), Color(pale, 0.0), Color(pale, 0.0))
 	# A ring on the ground where they fell.
 	if t < 0.45:
 		var ring := t / 0.45
@@ -5307,8 +6325,8 @@ func _draw_soul(fx: Dictionary, at: Vector2, t: float) -> void:
 		var drift := sin(w * 6.0 + k) * 0.25 * _ppm
 		var p := at + Vector2(ox + drift, -oy - lift - rise * 0.6)
 		var r := _ppm * (0.05 + 0.1 * _rand01(seed + 9, k)) * (1.0 - w * 0.6)
-		draw_circle(p, r * 2.2, Color(c.lerp(Color.WHITE, 0.5), 0.18 * (1.0 - w)))
-		draw_circle(p, r, Color(1, 1, 1, 0.85 * (1.0 - w)))
+		DiscArt.fill(self, p, r * 2.2, Color(c.lerp(Color.WHITE, 0.5), 0.18 * (1.0 - w)))
+		DiscArt.fill(self, p, r, Color(1, 1, 1, 0.85 * (1.0 - w)))
 
 
 ## A steady pseudo-random number in [0, 1) for (seed, k): the same every frame, so effects don't flicker.
@@ -5373,7 +6391,7 @@ func _support_colour(arena: Dictionary, index: int) -> Color:
 ## posts in the platform's own colours down to whatever is under them (the next platform, or the
 ## ground), with knee braces, so the platforms stand in the level instead of floating over it. A
 ## post with a long way down fades out into the scenery.
-func _draw_platform_supports(arena: Dictionary) -> void:
+func _add_platform_supports(mesh: StageMesh, arena: Dictionary) -> void:
 	var platforms := rules.stage.platforms
 	for i in platforms.size():
 		var p: FxRect = platforms[i]
@@ -5387,8 +6405,8 @@ func _draw_platform_supports(arena: Dictionary) -> void:
 		var light := base.lightened(0.18)
 		var under := r.position.y + maxf(r.size.y, 0.3 * _ppm)
 		var sh := PLATFORM_SHADOW * _ppm
-		_ci.draw_polygon(PackedVector2Array([Vector2(r.position.x + 4.0, under), Vector2(r.end.x - 4.0, under), Vector2(r.end.x - 4.0 - sh * 0.5, under + sh), Vector2(r.position.x + 4.0 + sh * 0.5, under + sh)]),
-			PackedColorArray([Color(0, 0, 0, 0.26), Color(0, 0, 0, 0.26), Color(0, 0, 0, 0.0), Color(0, 0, 0, 0.0)]))
+		mesh.quad(Vector2(r.position.x + 4.0, under), Vector2(r.end.x - 4.0, under), Vector2(r.end.x - 4.0 - sh * 0.5, under + sh), Vector2(r.position.x + 4.0 + sh * 0.5, under + sh),
+			Color(0, 0, 0, 0.26), Color(0, 0, 0, 0.26), Color(0, 0, 0, 0.0), Color(0, 0, 0, 0.0))
 		var left := Fx.to_float(p.min_x)
 		var width := Fx.to_float(p.max_x - p.min_x)
 		var xs: Array[float] = []
@@ -5409,38 +6427,35 @@ func _draw_platform_supports(arena: Dictionary) -> void:
 			var y0 := r.position.y + 2.0
 			var y1 := _origin.y - (top - reach) * _ppm
 			var yf := _origin.y - (top - reach + POST_FADE) * _ppm
-			_post(Rect2(sx - hw, y0, hw * 2.0, y1 - y0), yf, faded, body, rim, light)
+			_add_post(mesh, Rect2(sx - hw, y0, hw * 2.0, y1 - y0), yf, faded, body, rim, light)
 			# A knee brace from the post up to the platform's underside, towards its middle.
 			if xs.size() > 1 and reach > BRACE * 1.5 and absf(x - (left + width / 2.0)) > 0.5:
 				var inward := 1.0 if x < left + width / 2.0 else -1.0
 				var from := Vector2(sx, under + BRACE * _ppm * 0.9)
 				var to := Vector2(sx + inward * BRACE * _ppm, under - 1.0)
-				_ci.draw_line(from, to, rim, maxf(3.0, POST_W * _ppm * 0.62), true)
-				_ci.draw_line(from, to, body, maxf(2.0, POST_W * _ppm * 0.42), true)
+				mesh.line(from, to, rim, maxf(3.0, POST_W * _ppm * 0.62))
+				mesh.line(from, to, body, maxf(2.0, POST_W * _ppm * 0.42))
 			# A small shadow where the post meets what it stands on.
 			if not faded:
-				_ci.draw_set_transform(Vector2(sx, y1), 0.0, Vector2(1.0, 0.3))
-				_ci.draw_circle(Vector2.ZERO, hw * 2.2, Color(0, 0, 0, 0.22))
-				_ci.draw_set_transform_matrix(Transform2D.IDENTITY)
+				mesh.disc(Vector2(sx, y1), hw * 2.2, hw * 2.2 * 0.3, Color(0, 0, 0, 0.22))
 
 
 ## One post down to rect's end: dark rim, body, a lit left edge; when `faded`, from fade_y down it
 ## fades out.
-func _post(rect: Rect2, fade_y: float, faded: bool, body: Color, rim: Color, light: Color) -> void:
+func _add_post(mesh: StageMesh, rect: Rect2, fade_y: float, faded: bool, body: Color, rim: Color, light: Color) -> void:
 	if rect.size.y <= 1.0:
 		return
 	if not faded:
-		_ci.draw_rect(rect.grow_individual(1.5, 0.0, 1.5, 0.0), rim)
-		_ci.draw_rect(rect, body)
-		_ci.draw_rect(Rect2(rect.position, Vector2(rect.size.x * 0.28, rect.size.y)), light)
+		mesh.rect(rect.grow_individual(1.5, 0.0, 1.5, 0.0), rim)
+		mesh.rect(rect, body)
+		mesh.rect(Rect2(rect.position, Vector2(rect.size.x * 0.28, rect.size.y)), light)
 		return
 	var solid := Rect2(rect.position, Vector2(rect.size.x, maxf(0.0, fade_y - rect.position.y)))
 	if solid.size.y > 1.0:
-		_post(solid, 0.0, false, body, rim, light)
+		_add_post(mesh, solid, 0.0, false, body, rim, light)
 	var a := Vector2(rect.position.x - 1.5, fade_y)
 	var b := Vector2(rect.end.x + 1.5, rect.end.y)
-	_ci.draw_polygon(PackedVector2Array([a, Vector2(b.x, a.y), b, Vector2(a.x, b.y)]),
-		PackedColorArray([body, body, Color(body, 0.0), Color(body, 0.0)]))
+	mesh.quad(a, Vector2(b.x, a.y), b, Vector2(a.x, b.y), body, body, Color(body, 0.0), Color(body, 0.0))
 
 
 ## The top (metres) of the highest thing under x below height y: another platform spanning x, or

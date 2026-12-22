@@ -71,3 +71,65 @@ func test_every_weapon_and_sound_is_ready_before_a_match_needs_it() -> void:
 	sound.warm_all()
 	check_eq(sound.warming(), 0, "naming them again adds nothing")
 	sound.queue_free()
+
+
+func test_an_image_made_early_on_the_main_thread_is_not_kept_twice() -> void:
+	var id := str(ArtLibrary.fighters()[11]["id"])
+	ArtLibrary.warm_fighter(id)
+	var parts: Dictionary = ArtLibrary.character(id)["parts"]
+	var file := str((parts["head"]["textures"] as Dictionary).values()[0])
+	check(ArtLibrary.character_texture(id, file) != null, "drawn at once, it is decoded on the spot")
+	check(_pump_until_warm(null), "the rest still finish")
+	OS.delay_msec(200) # the worker that was decoding the early one is done by now
+	ArtLibrary.pump(false)
+	ArtLibrary._mutex.lock()
+	var left := ArtLibrary._decoded.size()
+	ArtLibrary._mutex.unlock()
+	check_eq(left, 0, "no decoded image is left waiting for a texture that already exists")
+
+
+func test_while_a_match_waits_for_its_art_nothing_is_decoded_inside_a_draw() -> void:
+	if not ArtLibrary.threaded():
+		return
+	var id := str(ArtLibrary.fighters()[13]["id"])
+	var paths := ArtLibrary.warm_match(PackedStringArray([id]), "rooftops")
+	var parts: Dictionary = ArtLibrary.character(id)["parts"]
+	var file := str((parts["head"]["textures"] as Dictionary).values()[0])
+	ArtLibrary.defer = true
+	var before := ArtLibrary.sync_decodes
+	var was_ready := ArtLibrary._textures.has("%s/characters/%s/%s" % [ArtLibrary.ROOT, id, file])
+	var early := ArtLibrary.character_texture(id, file)
+	check(was_ready or early == null, "still warming: drawn without it for now")
+	check_eq(ArtLibrary.sync_decodes, before, "and not decoded on the main thread")
+	check(_pump_until_warm(null), "the warm-up hands everything over")
+	check_eq(ArtLibrary.pending(paths), 0, "nothing the match needs is left")
+	check(ArtLibrary.character_texture(id, file) != null, "then it is drawn")
+	ArtLibrary.defer = false
+
+
+func test_an_arenas_hazard_states_are_warmed_with_it() -> void:
+	var paths := ArtLibrary.arena_paths("rooftops")
+	for state in ["idle", "warning", "active", "cooldown"]:
+		check(paths.has("%s/arenas/rooftops/spring-%s.wbin" % [ArtLibrary.ROOT, state]), "the spring's %s picture is named" % state)
+	check(paths.has("%s/arenas/rooftops/far.wbin" % ArtLibrary.ROOT), "and the layers")
+	for path: String in paths:
+		check(FileAccess.file_exists(path), "%s exists" % path)
+
+
+func test_a_weapons_painted_area_is_measured_off_the_main_thread() -> void:
+	var crates := Weapons.crate_list()
+	var weapon: int = crates[crates.size() - 1]
+	var path := "%s/weapons/%d.wbin" % [ArtLibrary.ROOT, weapon]
+	# Afresh, whatever earlier tests loaded.
+	ArtLibrary._textures.erase(path)
+	ArtLibrary._used_rects.erase(weapon)
+	ArtLibrary._mutex.lock()
+	ArtLibrary._measured.erase(path)
+	ArtLibrary._mutex.unlock()
+	ArtLibrary.warm([path])
+	check(_pump_until_warm(null), "the weapon finishes")
+	ArtLibrary._mutex.lock()
+	var measured: Variant = ArtLibrary._measured.get(path, null)
+	ArtLibrary._mutex.unlock()
+	check(measured is Rect2 and (measured as Rect2).size.x > 0.0, "the worker measured weapon %d" % weapon)
+	check_eq(ArtLibrary.weapon_used_rect(weapon), measured, "and the drawing uses it")

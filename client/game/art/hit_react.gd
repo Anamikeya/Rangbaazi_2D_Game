@@ -314,8 +314,10 @@ static func _key(frame: int, e: Array, ease_index: int) -> Array:
 	return [frame, float(e[0]), float(e[1]), float(e[2]), float(e[3]) if e.size() > 3 else 1.0, float(e[4]) if e.size() > 4 else 1.0, 1.0, ease_index]
 
 
-static func _wrap(length: int, tracks: Dictionary) -> Dictionary:
-	return {"d": length, "loop": false, "mode": "replace", "pm": 1, "tracks": tracks, "tex": {}, "order": [[0, ORDER]]}
+## `face`: the head's texture slot for the whole clip (the pack's whole-head expressions: hurt for a
+## hit, effort for a swing). A rig without that slot keeps its own face (FighterPainter._plan).
+static func _wrap(length: int, tracks: Dictionary, face: String) -> Dictionary:
+	return {"d": length, "loop": false, "mode": "replace", "pm": 1, "tracks": tracks, "tex": {"head": [[0, face]]}, "order": [[0, ORDER]]}
 
 
 static func _react_clip(type: String, poses: Array, mirrored: bool) -> Dictionary:
@@ -338,7 +340,7 @@ static func _react_clip(type: String, poses: Array, mirrored: bool) -> Dictionar
 		keys.append(_key(21 + late, [float(flung[0]) * 0.22, minf(0.0, float(flung[1]) * 0.22) if n >= 3 else float(flung[1]) * 0.22, float(flung[2]) * 0.22], IN_OUT))
 		keys.append(_key(28 + late, REST[n], IN_OUT))
 		tracks[PARTS[n]] = keys
-	return _wrap(34, tracks)
+	return _wrap(34, tracks, "hurt")
 
 
 static func _swing_clip(poses: Array) -> Dictionary:
@@ -358,4 +360,4 @@ static func _swing_clip(poses: Array) -> Dictionary:
 			_key(29 + late, through, LINEAR),
 			_key(LENGTH - 1, REST[n], IN_OUT),
 		]
-	return _wrap(LENGTH, tracks)
+	return _wrap(LENGTH, tracks, "effort")

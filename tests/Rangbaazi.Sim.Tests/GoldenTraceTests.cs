@@ -76,13 +76,13 @@ public class GoldenTraceTests
         new("newer_weapons_bots_4p", 4, 17, 3600, true, new[] { CpuLevel.Hard, CpuLevel.Normal, CpuLevel.Hard, CpuLevel.Easy }, 0,
             Weapons: true, Signatures: SomeSignatures, ArmNewer: true),
         // 99 stocks: nobody is out before the end, so every weapon is played (Coverage checks it).
-        new("all_weapons_random_4p", 4, 41, AllWeaponsFrames, true, null, 50, Weapons: true, Signatures: SomeSignatures, ArmEvery: 90, HoldLight: 3,
+        new("all_weapons_random_4p", 4, 52, AllWeaponsFrames, true, null, 50, Weapons: true, Signatures: SomeSignatures, ArmEvery: 90, HoldLight: 3,
             Stocks: 99),
         new("all_weapons_bots_4p", 4, 43, AllWeaponsFrames, true, new[] { CpuLevel.Hard, CpuLevel.Normal, CpuLevel.Hard, CpuLevel.Easy }, 0,
             Weapons: true, Signatures: SomeSignatures, ArmEvery: 90, Stocks: 99),
         // Fifteen fighters under room rules, all firing: the placed limit of a big room (2), a full
         // prop table, shots that replace a bullet or their firer's own placed prop, and shots that fizzle.
-        new("big_room_props_15p", 15, 76, 1800, true, null, 61, TimeLimit: 1800, Weapons: true, ArmEvery: 30, HoldLight: 15,
+        new("big_room_props_15p", 15, 76, 1800, true, null, 63, TimeLimit: 1800, Weapons: true, ArmEvery: 30, HoldLight: 15,
             ArmLists: BigRoomLists, PressEvery: 6),
         new("all_weapons_room_6p", 6, 47, AllWeaponsFrames + 60, true,
             new[] { CpuLevel.Hard, CpuLevel.Hard, CpuLevel.Normal, CpuLevel.Normal, CpuLevel.Easy, CpuLevel.Hard }, 0, TimeLimit: AllWeaponsFrames,

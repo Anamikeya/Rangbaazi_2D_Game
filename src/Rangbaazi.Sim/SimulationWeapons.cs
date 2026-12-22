@@ -14,16 +14,18 @@ public static partial class Simulation
 {
     /// <summary>
     /// A prop's box: <see cref="Prop.Position"/> is its bottom centre. A zone or a wall is as wide
-    /// and as tall as its row says; every other prop is a square.
+    /// and as tall as its row says, and so is a pad whose row gives it a width (the Trampoline,
+    /// owner pass v2); every other prop is a square.
     /// </summary>
     public static FixRect PropBox(in Prop p)
     {
         if (p.Kind != PropKind.Shot)
             return new FixRect(p.Position.X - Weapons.BoxHalf, p.Position.Y, p.Position.X + Weapons.BoxHalf, p.Position.Y + Weapons.BoxHalf * 2);
-        if (p.Shot == ShotKind.Zone || p.Shot == ShotKind.Wall)
+        if (p.Shot == ShotKind.Zone || p.Shot == ShotKind.Wall || p.Shot == ShotKind.Pad)
         {
             WeaponRow row = Weapons.ShotRow(in p);
-            return new FixRect(p.Position.X - row.ZoneW / 2, p.Position.Y, p.Position.X + row.ZoneW / 2, p.Position.Y + row.ZoneH);
+            if (p.Shot != ShotKind.Pad || row.ZoneW > Fix.Zero)
+                return new FixRect(p.Position.X - row.ZoneW / 2, p.Position.Y, p.Position.X + row.ZoneW / 2, p.Position.Y + row.ZoneH);
         }
         Fix h = Weapons.ShotHalf(in p);
         return new FixRect(p.Position.X - h, p.Position.Y, p.Position.X + h, p.Position.Y + h * 2);
@@ -49,17 +51,25 @@ public static partial class Simulation
             if (row == null)
             {
                 // A weapon thrown as a hidden row (the Gas Cylinder, Charpai and Spear) fires that
-                // row's shot instead of a plain thrown prop.
+                // row's shot instead of a plain thrown prop; a row that rolls (the Bowling Ball's road
+                // roller) from the feet.
                 int thrownAs = WeaponTable.Rows[(int)f.Weapon].ThrownAs;
                 bool placed;
                 if (thrownAs > 0)
                 {
                     WeaponRow shot = WeaponTable.Rows[thrownAs];
-                    placed = AddShot(state, shot.Flight, (WeaponId)thrownAs, i, new FixVec2(hand.X, hand.Y - shot.ShotHalf),
-                        new FixVec2(shot.Vx * f.Facing, shot.Vy), false, shot.Fuse, 0);
+                    var from = shot.Feet ? new FixVec2(hand.X, f.Position.Y) : new FixVec2(hand.X, hand.Y - shot.ShotHalf);
+                    placed = AddShot(state, shot.Flight, (WeaponId)thrownAs, i, from,
+                        new FixVec2(shot.Vx * f.Facing, shot.Vy), shot.Feet && f.Grounded, shot.Fuse, 0, rules);
                 }
-                else placed = AddShot(state, ShotKind.Thrown, f.Weapon, i, new FixVec2(hand.X, hand.Y - Weapons.ThrownHalf),
-                        new FixVec2(Weapons.ThrowVx * f.Facing, Weapons.ThrowVy), false, 0, 0);
+                else
+                {
+                    // A rethrow weapon (the Belan) flies with its supply less one, and lands as a
+                    // pickup while it has any (EndShot): its last throw is gone.
+                    int carried = WeaponTable.Rows[(int)f.Weapon].Rethrow ? Math32.Max(0, f.WeaponSupply - 1) : 0;
+                    placed = AddShot(state, ShotKind.Thrown, f.Weapon, i, new FixVec2(hand.X, hand.Y - Weapons.ThrownHalf),
+                        new FixVec2(Weapons.ThrowVx * f.Facing, Weapons.ThrowVy), false, 0, carried, rules);
+                }
                 if (!placed) continue; // no room for it: it stays in the hand
                 f.Weapon = WeaponId.None;
                 f.WeaponSupply = 0;
@@ -89,7 +99,7 @@ public static partial class Simulation
                 // Hammer's wave), with that row's own numbers.
                 WeaponRow also = WeaponTable.Rows[row.Fires];
                 var at = also.Feet ? new FixVec2(hand.X, f.Position.Y) : new FixVec2(hand.X, hand.Y - also.ShotHalf);
-                AddShot(state, also.Flight, (WeaponId)row.Fires, i, at, new FixVec2(also.Vx * f.Facing, also.Vy), also.Feet && f.Grounded, also.Fuse, 0);
+                AddShot(state, also.Flight, (WeaponId)row.Fires, i, at, new FixVec2(also.Vx * f.Facing, also.Vy), also.Feet && f.Grounded, also.Fuse, 0, rules);
             }
         }
     }
@@ -119,8 +129,11 @@ public static partial class Simulation
         bool placed = false;
         for (int pellet = 0; pellet < row.Pellets; pellet++)
         {
-            Fix vy = row.Vy + Spread(row, shot, pellet, f.WeaponSupply);
-            placed |= AddShot(state, row.Flight, weapon, index, at, new FixVec2(row.Vx * f.Facing, vy), row.Feet && f.Grounded, Weapons.StartTimer(row), carried);
+            var velocity = new FixVec2(row.Vx * f.Facing, row.Vy);
+            if (row.Aim) AimAt(state, rules, index, new FixVec2(at.X, at.Y + row.ShotHalf), row.Vx, ref velocity);
+            velocity.Y += Spread(row, shot, pellet, f.WeaponSupply);
+            int target = row.Lock ? LockTarget(state, rules, index) : 0;
+            placed |= AddShot(state, row.Flight, weapon, index, at, velocity, row.Feet && f.Grounded, Weapons.StartTimer(row), carried, rules, target);
         }
         if (!placed) return;
         if (row.Leave)
@@ -129,6 +142,59 @@ public static partial class Simulation
             f.WeaponSupply = 0;
         }
         else if (row.Spend == WeaponSpend.Use && f.WeaponSupply > 0) f.WeaponSupply--;
+    }
+
+    /// <summary>
+    /// An aimed shot (a row with <c>aim</c>: the Ninja Stars, owner pass v2) flies straight at the
+    /// middle of an opponent picked at random from the match's stream: any active fighter not on the
+    /// shooter's side and not hidden in a cloud, in any direction, at the row's speed. With nobody to
+    /// aim at it keeps the velocity it has (straight ahead) and draws nothing from the stream.
+    /// </summary>
+    private static void AimAt(GameState state, MatchRules rules, int index, FixVec2 from, Fix speed, ref FixVec2 velocity)
+    {
+        Fighter[] fighters = state.Fighters;
+        int count = 0;
+        for (int d = 0; d < fighters.Length; d++)
+            if (AimTarget(state, rules, index, d)) count++;
+        if (count == 0) return;
+        int pick = state.Random.Range(0, count);
+        for (int d = 0; d < fighters.Length; d++)
+        {
+            if (!AimTarget(state, rules, index, d) || pick-- > 0) continue;
+            long dx = (fighters[d].Position.X - from.X).Raw;
+            long dy = (fighters[d].Position.Y + rules.Tuning.Height / 2 - from.Y).Raw;
+            long length = Math32.ISqrt(dx * dx + dy * dy);
+            if (length == 0) return;
+            velocity = new FixVec2(Fix.FromRaw(speed.Raw * dx / length), Fix.FromRaw(speed.Raw * dy / length));
+            return;
+        }
+    }
+
+    private static bool AimTarget(GameState state, MatchRules rules, int index, int d) =>
+        !Allies(rules, index, d) && state.Fighters[d].IsActive && !IsHidden(state, rules, d);
+
+    /// <summary>
+    /// The fighter a locked missile (the RPG, owner pass v2) steers at, as 1 + their index, or 0 with
+    /// nobody to aim at: of the opponents an aimed shot could pick (<see cref="AimTarget"/>), the one
+    /// left if there is one; with two or more, its own shooter 1 time in
+    /// <see cref="Weapons.LockSelfOdds"/>, else one of them, both drawn from the match's stream.
+    /// </summary>
+    private static int LockTarget(GameState state, MatchRules rules, int index)
+    {
+        Fighter[] fighters = state.Fighters;
+        int count = 0;
+        for (int d = 0; d < fighters.Length; d++)
+            if (AimTarget(state, rules, index, d)) count++;
+        if (count == 0) return 0;
+        int pick = 0;
+        if (count > 1)
+        {
+            if (state.Random.Range(0, Weapons.LockSelfOdds) == 0) return index + 1;
+            pick = state.Random.Range(0, count);
+        }
+        for (int d = 0; d < fighters.Length; d++)
+            if (AimTarget(state, rules, index, d) && pick-- == 0) return d + 1;
+        return 0;
     }
 
     /// <summary>
@@ -199,7 +265,7 @@ public static partial class Simulation
             burst = true;
         }
         if (!burst && !AddShot(state, ShotKind.Decoy, row.Id, index, new FixVec2(hand.X, f.Position.Y), FixVec2.Zero, f.Grounded,
-                row.Life, (int)Weapons.DecoyLooks(state)))
+                row.Life, (int)Weapons.DecoyLooks(state), rules))
             return;
         if (f.WeaponSupply > 0) f.WeaponSupply--;
     }
@@ -338,6 +404,12 @@ public static partial class Simulation
             if (frozen[a]) continue;
             WeaponRow? row = Weapons.RowOfMove(f.Move);
             if (row == null || row.Use != WeaponUse.Spray || !TryGetActiveHitbox(in f, t, out FixRect box)) continue;
+            if (row.GrowTicks > 0 && !row.Both)
+            {
+                // A stream that grows (the Pichkari, owner pass v2) reaches only as far as it has grown.
+                box = new FixRect(f.Position.X + row.BoxNear * f.Facing, box.MinY,
+                    f.Position.X + Weapons.SprayFar(row, f.BurstShots) * f.Facing, box.MaxY);
+            }
             who[count] = a;
             boxes[count] = box;
             xs[count] = f.Position.X;
@@ -381,6 +453,7 @@ public static partial class Simulation
                     if (!def.Grounded)
                     {
                         Fix cap = t.AirSpeed * Weapons.AirDriftPercent / 100;
+                        if (def.SlowFrames > 0) cap = cap / 2; // owner pass v2: slowed, the cap is on their halved speed, so they can still fly back
                         step = Fix.Clamp(step, -cap, cap);
                     }
                     def.Position.X += DriftBy((def.Position.X - ax) * facing, step) * facing;
@@ -467,17 +540,20 @@ public static partial class Simulation
     /// <summary>
     /// Puts a shot on the stage. False when there is no slot for it (it fizzles). A placed prop
     /// first makes room under its owner's limits: a second speaker removes the first, a third gate
-    /// closes the oldest, and at the placed limit their oldest placed prop vanishes without bursting.
+    /// closes the oldest, and at the placed limit their oldest placed prop goes (<see cref="MakePlacedRoom"/>).
+    /// Only one black hole is ever on the stage (owner pass v2, batch 3): while one is out, another
+    /// fizzles, so nothing is spent and the bomb stays in the hand.
     /// </summary>
-    private static bool AddShot(GameState state, ShotKind kind, WeaponId weapon, int owner, FixVec2 at, FixVec2 velocity, bool grounded, int timer, int supply)
+    private static bool AddShot(GameState state, ShotKind kind, WeaponId weapon, int owner, FixVec2 at, FixVec2 velocity, bool grounded, int timer, int supply, MatchRules rules, int target = 0)
     {
+        if (kind == ShotKind.Hole && HoleOut(state)) return false;
         if (WeaponTable.Placed(kind))
         {
             int own = Weapons.FlightLimit(kind);
             if (own > 0)
                 for (int oldest = OldestPlaced(state, owner, out int count, kind); count >= own; oldest = OldestPlaced(state, owner, out count, kind))
                     state.Props[oldest] = default;
-            MakePlacedRoom(state, owner);
+            MakePlacedRoom(state, owner, rules);
         }
         int slot = FreeSlot(state, forShot: true, owner);
         if (slot < 0) return false;
@@ -492,16 +568,33 @@ public static partial class Simulation
             Velocity = velocity,
             Grounded = grounded,
             Timer = timer, // a fuse, a mine's arming, a pad's life
+            Target = target,
         };
         return true;
     }
 
-    /// <summary>Under a fighter's placed-prop limit, room for one more: at the limit, their oldest vanishes without bursting.</summary>
-    private static void MakePlacedRoom(GameState state, int owner)
+    /// <summary>Whether a black hole is on the stage, flying or open.</summary>
+    public static bool HoleOut(GameState state)
+    {
+        Prop[] props = state.Props;
+        for (int i = 0; i < props.Length; i++)
+            if (props[i].Kind == PropKind.Shot && props[i].Shot == ShotKind.Hole) return true;
+        return false;
+    }
+
+    /// <summary>
+    /// Under a fighter's placed-prop limit, room for one more: at the limit, their oldest vanishes
+    /// without bursting, except a mine with a blast, which bursts where it lies (owner pass v2).
+    /// </summary>
+    private static void MakePlacedRoom(GameState state, int owner, MatchRules rules)
     {
         int limit = Weapons.PlacedLimit(state.Fighters.Length);
         for (int oldest = OldestPlaced(state, owner, out int count); count >= limit; oldest = OldestPlaced(state, owner, out count))
-            state.Props[oldest] = default;
+        {
+            ref Prop p = ref state.Props[oldest];
+            if (p.Shot == ShotKind.Mine && Weapons.ShotRow(in p).BlastHalf > Fix.Zero) Explode(state, oldest, -1, rules);
+            else p = default;
+        }
     }
 
     /// <summary>
@@ -677,6 +770,11 @@ public static partial class Simulation
                 if (row.Rehit > 0 && p.Age % row.Rehit == 0) p.HitMask = 0; // every so often it forgets who it has hit (the Chicken)
                 if (p.Age >= row.Life)
                 {
+                    if (row.BlastHalf > Fix.Zero)
+                    {
+                        Explode(state, index, -1, rules); // it pops at the end of its run (the Chicken)
+                        return;
+                    }
                     if (!row.Rest)
                     {
                         p = default;
@@ -706,6 +804,11 @@ public static partial class Simulation
             case ShotKind.Bomb:
             case ShotKind.Hole:
             {
+                if (p.Shot == ShotKind.Hole && p.Timer <= row.PullFrames)
+                {
+                    HoverHole(ref p, row);
+                    break;
+                }
                 p.Timer--;
                 bool flying = !p.Grounded;
                 Fix down = Fix.Max(p.Velocity.Y - row.Gravity, -Weapons.MaxFall); // the speed it comes down with
@@ -719,6 +822,7 @@ public static partial class Simulation
                 }
                 else if (p.Grounded) p.Velocity.X = Fix.MoveToward(p.Velocity.X, Fix.Zero, Weapons.GroundBrake);
                 if (p.Grounded && row.Land) p.Timer = 0; // it bursts where it comes down (the Chakla)
+                if (p.Grounded && p.Shot == ShotKind.Hole) p.Timer = Math32.Min(p.Timer, row.PullFrames); // a black hole opens where it comes down
                 break;
             }
             case ShotKind.Lob:
@@ -770,7 +874,21 @@ public static partial class Simulation
                 break;
             case ShotKind.Drop:
                 // It hangs for its fuse, then falls under its own gravity through everyone, and is
-                // gone when it lands.
+                // gone when it lands. One that flattened someone (owner pass v2) sits on them, kept
+                // in IgnoreFighter (an anvil never breaks, so it holds no wear), until they are free
+                // of that hold, and then it is gone.
+                if (p.IgnoreFighter > 0)
+                {
+                    ref Fighter under = ref state.Fighters[p.IgnoreFighter - 1];
+                    if (!under.IsActive || under.Action != FighterAction.Stunned || under.StunWeapon != (int)Weapons.CreditOf(in p))
+                    {
+                        p = default;
+                        return;
+                    }
+                    p.Position = new FixVec2(under.Position.X, under.Position.Y + rules.Tuning.Height / 4);
+                    p.Velocity = FixVec2.Zero;
+                    break;
+                }
                 if (p.Timer > 0)
                 {
                     p.Timer--;
@@ -809,6 +927,24 @@ public static partial class Simulation
                 p = new Prop { Kind = PropKind.PendingBox, Weapon = p.Weapon, Supply = p.Supply, Owner = -1, Timer = Weapons.ReturnFrames }; // a flung weapon comes back in a box
             else p = default;
         }
+    }
+
+    /// <summary>
+    /// An open black hole (owner pass v2, batch 3) hangs in the air where it opened, whatever moved
+    /// it before: no gravity, no speed. Its middle rises <see cref="Weapons.HoleRiseStep"/> a frame
+    /// for its first <see cref="Weapons.HoleRiseFrames"/> open frames (3 m), and it grows evenly about
+    /// that middle (<see cref="Weapons.ShotHalf"/>): its foot, which is its position, goes down by
+    /// what its half size grew. Its fuse counts down through the pull.
+    /// </summary>
+    private static void HoverHole(ref Prop p, WeaponRow row)
+    {
+        int open = Weapons.HoleOpen(in p, row);
+        Fix before = Weapons.ShotHalf(in p);
+        p.Timer--;
+        Fix rise = open < Weapons.HoleRiseFrames ? Weapons.HoleRiseStep : Fix.Zero;
+        p.Position.Y += rise - (Weapons.ShotHalf(in p) - before);
+        p.Velocity = FixVec2.Zero;
+        p.Grounded = false;
     }
 
     /// <summary>
@@ -901,8 +1037,10 @@ public static partial class Simulation
 
     /// <summary>
     /// The missile turns a little each frame towards the nearest fighter who isn't its owner (on a
-    /// tie, the lower index); with nobody to chase it flies on. A row with no turn (the RPG) is a
-    /// rocket: it flies straight.
+    /// tie, the lower index); with nobody to chase it flies on. A row with no turn is a rocket: it
+    /// flies straight. A locked missile (the RPG, owner pass v2) turns only towards the fighter it
+    /// locked on to at launch (<see cref="Prop.Target"/>), its own shooter included, wherever they
+    /// hide; once they are out, or with no lock, it flies on.
     /// </summary>
     private static void SteerMissile(GameState state, ref Prop p, WeaponRow row, MatchRules rules)
     {
@@ -911,7 +1049,11 @@ public static partial class Simulation
         Fix cy = p.Position.Y + row.ShotHalf;
         int target = -1;
         Fix best = Fix.Zero;
-        for (int d = 0; d < fighters.Length; d++)
+        if (row.Lock)
+        {
+            if (p.Target > 0 && p.Target <= fighters.Length && fighters[p.Target - 1].IsActive) target = p.Target - 1;
+        }
+        else for (int d = 0; d < fighters.Length; d++)
         {
             if ((p.Owner >= 0 && Allies(rules, p.Owner, d)) || !fighters[d].IsActive) continue; // never its owner or their team
             if (IsHidden(state, rules, d)) continue; // nor anyone it can't see in a cloud
@@ -1000,10 +1142,22 @@ public static partial class Simulation
             }
             if (p.Shot == ShotKind.Drop)
             {
-                if (p.Timer == 0) DropOn(state, i, row, box, rules);
+                if (p.Timer == 0 && p.IgnoreFighter == 0) DropOn(state, i, row, box, rules);
                 continue;
             }
             if (!WeaponTable.Flies(p.Shot)) continue; // nothing else acts on a shot that doesn't fly
+
+            // An open black hole (owner pass v2, batch 3) is out of everyone's reach: nothing bats,
+            // breaks or walls it. It pulls and bites until its fuse is out, then bursts.
+            if (p.Shot == ShotKind.Hole && p.Timer <= row.PullFrames)
+            {
+                if (p.Timer <= 0) Explode(state, i, -1, rules);
+                else Pull(state, i, row, rules);
+                continue;
+            }
+
+            // A shot that quenches (Dark Energy) cancels a black hole it touches: both are gone, no burst.
+            if (row.Quench && Quench(state, i, box)) continue;
 
             // A breaking swing (the Lathi) knocks a shot of someone else's side out of the air.
             if (Broken(state, frozen, in p, box, rules))
@@ -1030,6 +1184,7 @@ public static partial class Simulation
                 }
                 if (batter.WeaponSupply < swung.BatCost) continue;
                 batter.WeaponSupply -= swung.BatCost;
+                if (p.Target > 0) p.Target = p.Owner >= 0 ? p.Owner + 1 : 0; // a locked missile batted back goes for whoever fired it
                 p.Owner = b;
                 p.OwnerClear = false;
                 p.HitMask = 0;
@@ -1048,12 +1203,7 @@ public static partial class Simulation
                 Explode(state, i, -1, rules);
                 continue;
             }
-            if (p.Shot == ShotKind.Hole)
-            {
-                // It doesn't burst on touch: for the end of its fuse it pulls everyone near it in.
-                if (p.Timer <= row.PullFrames) Pull(state, in p, row, rules);
-                continue;
-            }
+            if (p.Shot == ShotKind.Hole) continue; // flying, it doesn't burst on touch: it opens where it lands
 
             for (int d = 0; d < fighters.Length; d++)
             {
@@ -1088,7 +1238,7 @@ public static partial class Simulation
                 }
                 if (p.Shot == ShotKind.Bomb || p.Shot == ShotKind.Missile)
                 {
-                    if (!row.Touch || d == p.Owner) continue; // it bursts on touching anyone but its thrower
+                    if (!row.Touch || (d == p.Owner && p.Target != d + 1)) continue; // it bursts on touching anyone but its thrower (unless it locked on to them)
                     Explode(state, i, d, rules);
                     break;
                 }
@@ -1101,6 +1251,11 @@ public static partial class Simulation
                 if (IsIntangible(in def, t)) continue; // dodged: it flies on
 
                 p.HitMask |= 1 << d;
+                if (row.Ride > 0 && def.StuckFrames == 0 && p.Velocity.X != Fix.Zero)
+                {
+                    Scoop(state, i, d, row, rules); // a rolling ball scoops them up to ride on it (the Bowling Ball)
+                    continue;
+                }
                 ShotHit(state, i, d, row, rules);
                 p.Hits++;
                 if (p.Shot == ShotKind.Bullet || p.Shot == ShotKind.Thrown || ((p.Shot == ShotKind.Arrow || p.Shot == ShotKind.Lob) && !row.Pierce))
@@ -1115,6 +1270,139 @@ public static partial class Simulation
                 }
             }
         }
+    }
+
+    /// <summary>
+    /// A rolling ball with <c>ride</c> (the Bowling Ball, owner pass v2, batch 4) scoops up a fighter
+    /// it touches who has nothing stuck to them: out of any hold, they ride on top of it (in hitstun,
+    /// moved by <see cref="Stuck"/>) for the row's ride frames, credited to its owner for a ring-out.
+    /// </summary>
+    private static void Scoop(GameState state, int index, int target, WeaponRow row, MatchRules rules)
+    {
+        ref Prop p = ref state.Props[index];
+        ref Fighter def = ref state.Fighters[target];
+        EndHold(ref def);
+        Stick(ref def, row.Ride, p.Weapon, -(index + 1));
+        if (p.Owner >= 0 && p.Owner != target)
+        {
+            def.LastHitBy = p.Owner + 1;
+            def.LastHitTimer = rules.KoCreditFrames;
+            def.LastHitWeapon = WeaponTable.Rows[(int)p.Weapon].Credit;
+            def.LastHitSweet = false;
+        }
+        Ride(ref def, in p);
+    }
+
+    /// <summary>A rider on top of their ball, going its way at its speed, in hitstun.</summary>
+    private static void Ride(ref Fighter f, in Prop ball)
+    {
+        f.Position = new FixVec2(ball.Position.X, ball.Position.Y + Weapons.ShotHalf(in ball) * 2);
+        f.Velocity = ball.Velocity;
+        f.Grounded = false;
+        f.Action = FighterAction.Hitstun;
+        f.Move = MoveId.None;
+        f.FlurryNext = MoveId.None;
+        f.ActionFrame = 0;
+        f.HitstunFrames = Math32.Max(f.HitstunFrames, 2);
+    }
+
+    /// <summary>
+    /// Stuck fighters, after the props have moved (owner pass v2, batch 4). A rider stays on top of
+    /// their ball while it rolls, counting down their ride (not while frozen in hit-stop); at its end,
+    /// or when the ball stops, breaks or is gone, they are flung off with the ball's hit, the way it
+    /// rolls, credited to its owner (or to whoever last hit them). A glued fighter is kept at most
+    /// <see cref="Weapons.GlueRope"/> sideways from the one they are glued to: each is moved half the
+    /// way back, and whoever moves away from the other is slowed to half that speed. The strand snaps
+    /// when the other is out, unglued or glued anew.
+    /// </summary>
+    private static void Stuck(GameState state, ReadOnlySpan<bool> frozen, MatchRules rules)
+    {
+        Fighter[] fighters = state.Fighters;
+        for (int i = 0; i < fighters.Length; i++)
+        {
+            ref Fighter f = ref fighters[i];
+            if (f.StuckFrames <= 0 || !f.IsActive) continue;
+            if (f.StuckTo < 0)
+            {
+                ref Prop ball = ref state.Props[-f.StuckTo - 1];
+                bool rolling = ball.Kind == PropKind.Shot && ball.Shot == ShotKind.Roll && Weapons.ShotRow(in ball).Ride > 0;
+                if (rolling && (frozen[i] || --f.StuckFrames > 0))
+                {
+                    Ride(ref f, in ball);
+                    continue;
+                }
+                int owner = rolling ? ball.Owner : f.LastHitBy - 1;
+                int side = rolling ? (ball.Velocity.X < Fix.Zero ? -1 : 1) : (f.Velocity.X < Fix.Zero ? -1 : 1);
+                WeaponRow row = WeaponTable.Rows[f.StuckWeapon];
+                Unstick(ref f);
+                if (owner < 0) owner = i;
+                var hit = new Hit(row.MoveData);
+                hit.Flags(row);
+                hit.Weapon = row.Credit;
+                if (rules.SignatureOf(owner) == hit.Weapon) hit.Percent = hit.Percent * Weapons.SignaturePercent / 100;
+                LandHit(state, owner, i, in hit, side, freezeAttacker: false, rules);
+                continue;
+            }
+            if (f.StuckTo == 0 || WeaponTable.Rows[f.StuckWeapon].Effect != WeaponEffect.Glue) continue;
+            ref Fighter g = ref fighters[f.StuckTo - 1];
+            if (!g.IsActive || g.StuckFrames <= 0 || g.StuckWeapon != f.StuckWeapon || g.StuckTo < 0)
+            {
+                f.StuckTo = 0; // the strand snaps
+                continue;
+            }
+            Fix gap = g.Position.X - f.Position.X;
+            Fix excess = Fix.Abs(gap) - Weapons.GlueRope;
+            if (excess <= Fix.Zero) continue;
+            int dir = gap > Fix.Zero ? 1 : -1;
+            Fix half = excess / 2;
+            f.Position.X += half * dir;
+            g.Position.X -= half * dir;
+            if (f.Velocity.X * dir < Fix.Zero) f.Velocity.X = f.Velocity.X / 2;
+            if (g.Velocity.X * dir > Fix.Zero) g.Velocity.X = g.Velocity.X / 2;
+        }
+    }
+
+    /// <summary>
+    /// A glue hit (the Glue Gun, owner pass v2, batch 4) sticks its target to the nearest one or two
+    /// active, undodging opponents of the shooter within <see cref="Weapons.GlueReach"/> each way who
+    /// have nothing stuck to them (nearest by sideways plus up-and-down distance, the lower index on
+    /// a tie), slowing them too: the target is glued to the nearest, the others to the target. With
+    /// nobody near enough the target is only slowed.
+    /// </summary>
+    private static void Glue(GameState state, int attacker, int target, int n, WeaponId weapon, MatchRules rules)
+    {
+        Fighter[] fighters = state.Fighters;
+        ref Fighter t = ref fighters[target];
+        int first = -1, second = -1;
+        Fix firstGap = Fix.Zero, secondGap = Fix.Zero;
+        for (int d = 0; d < fighters.Length; d++)
+        {
+            ref Fighter o = ref fighters[d];
+            if (d == target || Allies(rules, attacker, d) || !o.IsActive || o.StuckFrames != 0 || IsIntangible(in o, rules.Tuning)) continue;
+            Fix dx = Fix.Abs(o.Position.X - t.Position.X);
+            Fix dy = Fix.Abs(o.Position.Y - t.Position.Y);
+            if (dx > Weapons.GlueReach || dy > Weapons.GlueReach) continue;
+            Fix gap = dx + dy;
+            if (first < 0 || gap < firstGap)
+            {
+                second = first;
+                secondGap = firstGap;
+                first = d;
+                firstGap = gap;
+            }
+            else if (second < 0 || gap < secondGap)
+            {
+                second = d;
+                secondGap = gap;
+            }
+        }
+        if (first < 0) return;
+        Stick(ref t, n, weapon, first + 1);
+        Stick(ref fighters[first], n, weapon, target + 1);
+        fighters[first].SlowFrames = Math32.Max(fighters[first].SlowFrames, n);
+        if (second < 0) return;
+        Stick(ref fighters[second], n, weapon, target + 1);
+        fighters[second].SlowFrames = Math32.Max(fighters[second].SlowFrames, n);
     }
 
     /// <summary>
@@ -1257,6 +1545,13 @@ public static partial class Simulation
             p.HitMask |= 1 << d;
             ShotHit(state, index, d, row, rules);
             p.Hits++;
+            if (f.Action == FighterAction.Stunned && f.StunWeapon == (int)Weapons.CreditOf(in p))
+            {
+                // It flattened them: it stops on them and sits there (MoveShot).
+                p.IgnoreFighter = d + 1;
+                p.Velocity = FixVec2.Zero;
+                return;
+            }
         }
     }
 
@@ -1305,30 +1600,72 @@ public static partial class Simulation
     }
 
     /// <summary>
-    /// The black hole drags everyone within reach towards it (fun pass v1): sideways, and up or down
-    /// too for anyone in the air. Strongest at its centre, falling off evenly to nothing at its reach,
-    /// measured as the larger of the two distances. Never its thrower or their team.
+    /// An open black hole drags everyone within reach towards its middle (fun pass v1; owner pass v2,
+    /// batch 3: everyone, its thrower and their team too): sideways, and up or down too for anyone in
+    /// the air. Strongest at its middle, falling off evenly to nothing at its reach, measured as the
+    /// larger of the two distances, and stronger the longer it is open (<see cref="Weapons.HolePull"/>),
+    /// so only someone far enough away can run from it. Within its half size and
+    /// <see cref="Weapons.HoleLift"/> of its middle it lifts them off their feet and holds them (no
+    /// falling out of it). Whoever touches its box loses <see cref="Weapons.HoleBiteDamage"/> every
+    /// <see cref="Weapons.HoleBiteFrames"/> frames, with no knockback or hitstun (<see cref="Drain"/>),
+    /// credited to its thrower unless it is their own or a teammate's.
     /// </summary>
-    private static void Pull(GameState state, in Prop p, WeaponRow row, MatchRules rules)
+    private static void Pull(GameState state, int index, WeaponRow row, MatchRules rules)
     {
+        ref Prop p = ref state.Props[index];
         Fighter[] fighters = state.Fighters;
-        Fix cy = p.Position.Y + row.ShotHalf;
+        FighterTuning t = rules.Tuning;
+        Fix half = Weapons.ShotHalf(in p);
+        Fix cy = p.Position.Y + half;
         Fix reach = row.Reach;
+        Fix strength = Weapons.HolePull(in p, row);
+        Fix lift = half + Weapons.HoleLift;
+        FixRect core = PropBox(in p);
+        bool bite = state.Frame % Weapons.HoleBiteFrames == 0;
+        int credit = (int)Weapons.CreditOf(in p);
         for (int d = 0; d < fighters.Length; d++)
         {
             ref Fighter f = ref fighters[d];
-            if (!f.IsActive || IsIntangible(in f, rules.Tuning)) continue;
-            if (p.Owner >= 0 && Allies(rules, p.Owner, d)) continue; // never its thrower or their team
+            if (!f.IsActive || IsIntangible(in f, t)) continue;
             Fix dx = p.Position.X - f.Position.X;
-            Fix dy = cy - (f.Position.Y + rules.Tuning.Height / 2);
+            Fix dy = cy - (f.Position.Y + t.Height / 2);
             Fix dist = Fix.Max(Fix.Abs(dx), Fix.Abs(dy));
             if (dist >= reach) continue;
-            Fix s = row.Pull * (reach - dist) / reach;
+            Fix s = strength * (reach - dist) / reach;
             f.Position.X += Fix.Clamp(dx, -s, s);
-            // In the air, up or down too: feet to the hole's own foot, never past it, so a fighter
-            // pulled down lands on the floor the hole lies on instead of sinking through it.
-            if (!f.Grounded) f.Position.Y += Fix.Clamp(p.Position.Y - f.Position.Y, -s, s);
+            if (dy > Fix.Zero ? Fix.Abs(dx) < lift : dist < lift && !f.Grounded)
+            {
+                // Under it (however far below its risen middle) or near it in the air: lifted towards
+                // its middle and held there, never pulled down through a floor.
+                f.Position.Y += Fix.Clamp(dy, -s, s);
+                if (f.Velocity.Y < Fix.Zero) f.Velocity.Y = Fix.Zero;
+                f.Grounded = false;
+            }
+            // Further off, in the air: feet towards its own foot, never past it.
+            else if (!f.Grounded) f.Position.Y += Fix.Clamp(p.Position.Y - f.Position.Y, -s, s);
+            if (bite && core.Overlaps(Hurtbox(in f, t)))
+            {
+                int by = p.Owner >= 0 && p.Owner != d && !Allies(rules, p.Owner, d) ? p.Owner + 1 : 0;
+                Drain(state, ref f, d, Weapons.HoleBiteDamage, by, credit, rules);
+            }
         }
+    }
+
+    /// <summary>
+    /// A shot that quenches (Dark Energy, owner pass v2, batch 3) touching a black hole, flying or
+    /// open, whoever's it is: both are gone, with no burst. True when it did.
+    /// </summary>
+    private static bool Quench(GameState state, int index, FixRect box)
+    {
+        Prop[] props = state.Props;
+        for (int j = 0; j < props.Length; j++)
+        {
+            if (props[j].Kind != PropKind.Shot || props[j].Shot != ShotKind.Hole || !box.Overlaps(PropBox(in props[j]))) continue;
+            props[j] = default;
+            props[index] = default;
+            return true;
+        }
+        return false;
     }
 
     /// <summary>
@@ -1382,13 +1719,14 @@ public static partial class Simulation
         if (rules.SignatureOf(owner) == credit) hit.Percent = hit.Percent * Weapons.SignaturePercent / 100;
         hit.Weapon = credit;
         int side = p.Velocity.X < Fix.Zero ? -1 : 1;
-        if (p.Shot == ShotKind.Drop) side = fighters[target].Position.X >= p.Position.X ? 1 : -1; // it falls straight: away from its middle
+        if (p.Shot == ShotKind.Drop || row.Apart) side = fighters[target].Position.X >= p.Position.X ? 1 : -1; // it falls straight, or pushes apart (Dark Energy): away from its middle
         LandHit(state, owner, target, in hit, side, freezeAttacker: false, rules);
     }
 
     /// <summary>
     /// A bomb, mine, missile or black hole bursts: a box as wide as its row's blast that hits
-    /// everyone in it, its thrower too, launching them away from its centre. A fighter it burst on
+    /// everyone in it but its thrower's team, its thrower too (a black hole's takes their team as
+    /// well, owner pass v2), launching them away from its centre. A fighter it burst on
     /// is a direct hit (a sweet spot, for a row that has it). A guard whose front faces the centre
     /// takes nothing. A row with no damage (the cloud capsule, the thrown charpai) only opens.
     /// The burst breaks every breakable prop it covers that isn't its side's (walls ignore bursts,
@@ -1402,7 +1740,7 @@ public static partial class Simulation
         Fighter[] fighters = state.Fighters;
         WeaponRow row = Weapons.ShotRow(in p);
         WeaponId credit = WeaponTable.Rows[(int)p.Weapon].Credit;
-        Fix cy = p.Position.Y + row.ShotHalf;
+        Fix cy = p.Position.Y + Weapons.ShotHalf(in p); // its middle (a grown Chicken's is higher)
         Fix half = row.BlastHalf;
         var blast = new FixRect(p.Position.X - half, cy - half, p.Position.X + half, cy + half);
         int owner = p.Owner;
@@ -1410,15 +1748,15 @@ public static partial class Simulation
         {
             ref Fighter def = ref fighters[d];
             if (!def.IsActive || IsIntangible(in def, rules.Tuning)) continue;
-            if (d != owner && owner >= 0 && Allies(rules, owner, d)) continue; // it hurts its thrower, never their team
-            if (d == owner && p.Shot == ShotKind.Hole) continue; // a black hole never takes its own thrower
+            if (d != owner && owner >= 0 && Allies(rules, owner, d) && p.Shot != ShotKind.Hole) continue; // it hurts its thrower, never their team (a black hole hurts everyone)
+            if (d == owner && row.NoSelf) continue; // nor a row that never hits its thrower (the Chicken's pop)
             if (!blast.Overlaps(Hurtbox(in def, rules.Tuning))) continue;
             if (Guarding(in def) && FacesToward(in def, p.Position.X))
             {
                 GuardCost(ref def); // a burst in front of a guard doesn't hit it
                 continue;
             }
-            int from = owner >= 0 ? owner : d;
+            int from = owner < 0 || (d != owner && Allies(rules, owner, d)) ? d : owner; // a teammate a black hole takes is hurt as by themselves
             var hit = new Hit(row.MoveData);
             hit.Flags(row);
             if (row.Sweet == WeaponSweet.Direct && d == direct && from != d) hit.Sweeten();
@@ -1441,7 +1779,7 @@ public static partial class Simulation
 
         ShotKind left = Weapons.LeftFlight(row);
         if (left == ShotKind.None) return;
-        if (WeaponTable.Placed(left) && owner >= 0) MakePlacedRoom(state, owner);
+        if (WeaponTable.Placed(left) && owner >= 0) MakePlacedRoom(state, owner, rules);
         state.Props[index] = p;
         Become(ref state.Props[index], left, row);
     }
@@ -1549,6 +1887,9 @@ public static partial class Simulation
                 case WeaponEffect.Slow:
                     f.SlowFrames = Math32.Max(f.SlowFrames, n);
                     break;
+                case WeaponEffect.Glue:
+                    f.SlowFrames = Math32.Max(f.SlowFrames, Weapons.GlueZoneSlow); // a glue patch only slows
+                    break;
                 case WeaponEffect.Poison:
                 case WeaponEffect.Burn:
                     f.DotFrames = Math32.Max(f.DotFrames, n);
@@ -1611,8 +1952,8 @@ public static partial class Simulation
             for (int d = 0; d < fighters.Length; d++)
             {
                 ref Fighter f = ref fighters[d];
-                if (!f.IsActive || f.Action == FighterAction.Attack || p.IgnoreFighter == d + 1 || f.BucketFrames > 0) continue;
-                if (!box.Overlaps(Hurtbox(in f, rules.Tuning))) continue;
+                if (!box.Overlaps(Hurtbox(in f, rules.Tuning))) continue; // the touch first: it rules most out
+                if (!f.IsActive || f.Action == FighterAction.Attack || p.IgnoreFighter == d + 1 || f.BucketFrames > 0 || HandsTied(in f)) continue;
                 Fix dist = Fix.Abs(f.Position.X - p.Position.X) + Fix.Abs(f.Position.Y + rules.Tuning.Height / 2 - cy);
                 if (best < 0 || dist < bestDist)
                 {

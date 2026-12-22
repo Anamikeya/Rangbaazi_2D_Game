@@ -75,21 +75,22 @@ static func size_for(players: int) -> int:
 	return SIZE_BIG if players >= BIG_FROM_PLAYERS else SIZE_NORMAL
 
 
-## The big level (StageScaling.Big, rooms v1 section 2.3): x stretched by 3/2 (truncated toward
-## zero), heights kept; hazards as wide as before on a centre moved out by 3/2; 15 spawn points 2.8 m
-## apart at y = 2, the end ones 5.6 m inside the blast zone's sides at +-25.2 m.
+## The big level (StageScaling.Big, rooms v1 section 2.3): x stretched by 5/4 (truncated toward
+## zero), heights kept; hazards as wide as before on a centre moved out by 5/4; 15 spawn points 2.2 m
+## apart at y = 2, the end ones 5.8 m inside the blast zone's sides at +-21.2 m.
+## It was 3/2 until 2026-12-22: a 40 m floor draws everyone bigger on a phone.
 static func big(base: StageDefinition) -> StageDefinition:
 	var s := StageDefinition.new()
 	s.id = base.id
 	s.size = SIZE_BIG
 	var platforms: Array[FxRect] = []
 	for p in base.platforms:
-		platforms.append(FxRect.new(p.min_x * 3 / 2, p.min_y, p.max_x * 3 / 2, p.max_y))
+		platforms.append(FxRect.new(p.min_x * 5 / 4, p.min_y, p.max_x * 5 / 4, p.max_y))
 	s.platforms = platforms
 	var zones: Array[FxRect] = []
 	for k in base.hazard_kinds.size():
 		var z := base.hazard_zones[k]
-		var c := (z.min_x + z.max_x) / 2 * 3 / 2
+		var c := (z.min_x + z.max_x) / 2 * 5 / 4
 		var half := (z.max_x - z.min_x) / 2
 		zones.append(FxRect.new(c - half, z.min_y, c + half, z.max_y))
 	s.hazard_kinds = base.hazard_kinds.duplicate()
@@ -98,11 +99,11 @@ static func big(base: StageDefinition) -> StageDefinition:
 	var xs := PackedInt64Array()
 	var ys := PackedInt64Array()
 	for k: int in BIG_SPAWN_ORDER:
-		xs.append(Fx.ratio(-98 + 14 * k, 5)) # -19.6 + 2.8 k
+		xs.append(Fx.ratio(-77 + 11 * k, 5)) # -15.4 + 2.2 k
 		ys.append(Fx.from_int(2))
 	s.spawn_x = xs
 	s.spawn_y = ys
-	s.blast_zone = FxRect.new(Fx.ratio(-126, 5), Fx.from_int(-10), Fx.ratio(126, 5), Fx.from_int(22))
+	s.blast_zone = FxRect.new(Fx.ratio(-106, 5), Fx.from_int(-10), Fx.ratio(106, 5), Fx.from_int(22))
 	return s
 
 

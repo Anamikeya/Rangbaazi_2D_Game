@@ -55,6 +55,13 @@ var stun_immune := 0     # frames in which a stun, slip, root or freeze can't ta
 var stun_weapon := 0     # the weapon whose hold (root, stun, slip, freeze) the fighter is in now, or 0
 var bucket_frames := 0   # frames left with a bucket over the head (the Balti)
 var bucket_by := 0       # 1 + who put it on, or 0
+# Stuck to someone or something (owner pass v2, batch 4): frames left (above 0), or, below 0, frames
+# left in which nothing can stick (counting up to 0); the weapon that stuck them (its row's effect
+# says how: tie the Badminton shuttle, glue the Glue Gun, or the Bowling Ball's ride); and what to:
+# 1 + the fighter they are glued to (or who tied them), or -(1 + the prop slot) of the ball they ride, or 0.
+var stuck_frames := 0
+var stuck_weapon := 0
+var stuck_to := 0
 
 
 func is_active() -> bool:
@@ -109,6 +116,9 @@ func copy_from(o: Fighter) -> void:
 	stun_weapon = o.stun_weapon
 	bucket_frames = o.bucket_frames
 	bucket_by = o.bucket_by
+	stuck_frames = o.stuck_frames
+	stuck_weapon = o.stuck_weapon
+	stuck_to = o.stuck_to
 
 
 ## Clears every status: on a spawn, and when the fighter is knocked out.
@@ -123,6 +133,9 @@ func clear_statuses() -> void:
 	stun_weapon = 0
 	bucket_frames = 0
 	bucket_by = 0
+	stuck_frames = 0
+	stuck_weapon = 0
+	stuck_to = 0
 
 
 func add_to(h: StateHasher) -> void:
@@ -173,3 +186,6 @@ func add_to(h: StateHasher) -> void:
 	h.add_int(stun_weapon)
 	h.add_int(bucket_frames)
 	h.add_int(bucket_by)
+	h.add_int(stuck_frames)
+	h.add_int(stuck_weapon)
+	h.add_int(stuck_to)

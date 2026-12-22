@@ -110,6 +110,45 @@ func test_a_detonated_decoy_bursts_with_the_detonators_blast() -> void:
 		check_eq(out[0][3], Fx.to_float(WeaponTable.ROWS[WeaponTable.CRATE_DETONATOR][WeaponTable.C_BLAST]), "the Detonator's blast")
 
 
+## Owner pass v2: the Chicken pops in feathers (a roll with a blast); a bowling ball rolls on.
+func test_a_chicken_that_is_gone_popped_in_feathers() -> void:
+	var state := _state()
+	var chicken := _put(state, WeaponTable.CHICKEN, Weapons.SHOT_ROLL, 0, 2)
+	_put(state, WeaponTable.BOWLING_BALL, Weapons.SHOT_ROLL, 1, -2)
+	var before := BurstWatch.snapshot(state)
+	check_eq(before.size(), 1, "only the chicken can burst")
+	chicken.clear()
+	var out := BurstWatch.bursts(before, state)
+	if check_eq(out.size(), 1, "one pop"):
+		check(bool(out[0][5]), "in feathers")
+		check(not bool(out[0][4]), "it hurts: not a cloud opening")
+
+
+## Owner pass v2, batch 3: a black hole gone with a Dark Energy orb beside it was cancelled, not burst;
+## one gone alone burst; an orb gone alone is nothing.
+func test_a_hole_put_out_by_dark_energy_is_cancelled_not_burst() -> void:
+	var state := _state()
+	var hole := _put(state, WeaponTable.BLACK_HOLE_BOMB, Weapons.SHOT_HOLE, 0, 2)
+	hole.timer = 100
+	var orb := _put(state, WeaponTable.DARK_ENERGY, Weapons.SHOT_ARROW, 1, 1)
+	var before := BurstWatch.snapshot(state)
+	check_eq(before.size(), 2, "the orb is watched too")
+	orb.clear()
+	check_eq(BurstWatch.bursts(before, state).size(), 0, "an orb gone alone never bursts")
+	hole.clear()
+	var out := BurstWatch.bursts(before, state)
+	if check_eq(out.size(), 1, "one entry"):
+		check(bool(out[0][2]) and bool(out[0][6]), "the hole, cancelled")
+
+	var alone := _state()
+	var h := _put(alone, WeaponTable.BLACK_HOLE_BOMB, Weapons.SHOT_HOLE, 0, 2)
+	var was := BurstWatch.snapshot(alone)
+	h.clear()
+	var burst := BurstWatch.bursts(was, alone)
+	if check_eq(burst.size(), 1, "one burst"):
+		check(bool(burst[0][2]) and not bool(burst[0][6]), "a hole that burst")
+
+
 func test_a_capsule_that_becomes_its_cloud_opens() -> void:
 	var state := _state()
 	var p := _put(state, WeaponTable.STINK_CLOUD_CAPSULE, Weapons.SHOT_BOMB, 0, 1)

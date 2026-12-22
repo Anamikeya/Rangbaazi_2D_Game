@@ -215,7 +215,7 @@ public class WeaponRulesTests
     }
 
     [Fact]
-    public void AFighterKeepsFourPlacedPropsAndAFifthRemovesTheOldestWithoutBursting()
+    public void AFighterKeepsFourPlacedPropsAndAFifthBurstsTheOldestMine()
     {
         GameState s = Standing(0, 100_000);
         Arm(s, 0, WeaponId.Mines, 9);
@@ -228,8 +228,8 @@ public class WeaponRulesTests
         PlaceAt(s, Rules, 4000);
         Assert.Equal(4, Count(s, ShotKind.Mine, owner: 0));
         Assert.DoesNotContain(s.Props, p => p.Kind == PropKind.Shot && p.Position.X == first);
-        Assert.Equal(0, s.Fighters[1].Josh);      // it vanished: no burst
-        Assert.Equal(0, s.Fighters[1].HitCount);
+        Assert.Equal(12, s.Fighters[1].Josh);     // owner pass v2: a mine pushed out bursts where it lies
+        Assert.Equal(1, s.Fighters[1].HitCount);
         Assert.Equal(4, s.Fighters[0].WeaponSupply); // the fifth still cost one
     }
 
@@ -395,9 +395,9 @@ public class WeaponRulesTests
             Position = new FixVec2(Fix.Zero, Fix.Zero), Grounded = true, Timer = 1,
         };
         Step(s, rules);
-        Assert.Equal(12, s.Fighters[0].Josh); // a fighter's own bomb still hurts that fighter
+        Assert.Equal(8, s.Fighters[0].Josh); // a fighter's own bomb still hurts that fighter (owner pass v2: 8)
         Assert.Equal(0, s.Fighters[1].Josh);
-        Assert.Equal(12, s.Fighters[2].Josh);
+        Assert.Equal(8, s.Fighters[2].Josh);
     }
 
     [Fact]
@@ -417,7 +417,7 @@ public class WeaponRulesTests
         s.Fighters[2].Position = new FixVec2(Cm(1000), Fix.Zero); // the enemy steps on it: it bursts, on the enemy only
         Step(s, rules);
         Assert.Equal(0, Count(s, ShotKind.Mine));
-        Assert.Equal(16 * Weapons.SweetPercent / 100, s.Fighters[2].Josh);
+        Assert.Equal(12 * Weapons.SweetPercent / 100, s.Fighters[2].Josh);
         Assert.Equal(0, s.Fighters[1].Josh);
 
         // A cherry bomb in the air touching a teammate flies on.

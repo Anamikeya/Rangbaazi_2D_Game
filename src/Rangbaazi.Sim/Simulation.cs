@@ -241,8 +241,14 @@ public static partial class Simulation
     /// pays out after 2 s, the big level's spawns start in the middle, and the CPU finishes with heavies.
     /// 12: fun pass v1: the Balti's bucket, hammers that flatten, the bats' crowd hits and one supply a
     /// swing, a black hole that pulls over the whole map but never its thrower's side.
+    /// 13: owner pass v2 (combat spec v0.4, section 14): new weapon numbers, the Balti's daze, the
+    /// batch 2 rules, and the black hole that rises, grows and takes everyone, Dark Energy that
+    /// cancels it, and the RPG's lock (Prop.Target); batch 4: stuck to someone or something
+    /// (Fighter.StuckFrames, StuckWeapon, StuckTo): the Badminton shuttle, the Glue Gun, the Bowling
+    /// Ball's riders and its road roller.
+    /// 14: the big level is 40 m wide (5/4 of the normal one), not 48.
     /// </summary>
-    public const int SimVersion = 12;
+    public const int SimVersion = 14;
 
     /// <summary>Most fighters in one match: online rooms hold up to 15 players (one spare slot).</summary>
     public const int MaxFighters = 16;
@@ -279,13 +285,16 @@ public static partial class Simulation
             ResolveHits(state, frozen, rules);
             if (rules.Weapons) Sprays(state, frozen, rules);
             if (rules.Weapons) UpdateProps(state, frozen, rules);
+            if (rules.Weapons) Stuck(state, frozen, rules);
             if (rules.Hazards) ApplyHazards(state, rules);
+            Fix ring = RingHalf(rules, state.Frame); // the same for everyone this frame
             for (int i = 0; i < fighters.Length; i++)
             {
-                EndPlungeOnLanding(ref fighters[i], rules.Tuning);
-                FreeIfAirborne(ref fighters[i]);
-                if (rules.Weapons) ReturnOnFall(state, i, rules);
-                CheckBlastZone(state, i, rules);
+                // Each call below does nothing for a fighter its guard rules out: asked here first.
+                if (fighters[i].Action == FighterAction.Attack && fighters[i].Grounded) EndPlungeOnLanding(ref fighters[i], rules.Tuning);
+                if (fighters[i].StunWeapon != 0) FreeIfAirborne(ref fighters[i]);
+                if (rules.Weapons && fighters[i].Weapon != WeaponId.None) ReturnOnFall(state, i, rules);
+                CheckBlastZone(state, i, rules, ring);
             }
             CheckMatchOver(state, rules);
         }
@@ -384,6 +393,15 @@ public static partial class Simulation
             f.BucketFrames = Math32.Max(0, f.BucketFrames - Weapons.BucketPressFrames);
             if (f.BucketFrames == 0) DropBucket(state, index, f.Facing, Weapons.BucketDropVx, Fix.Zero, rules);
         }
+        // Owner pass v2: a stun hold whose weapon has mash (the Anvil, the Freeze Ray's ice, the
+        // Banana Peel) is cut that much by each fresh press of an attack button or jump. It ends on
+        // the next count down, as any stun does.
+        if (f.Action == FighterAction.Stunned && f.StunWeapon != 0 && f.RootFrames == 0
+            && (pressed & (Buttons.Light | Buttons.Heavy | Buttons.Jump)) != 0)
+        {
+            int mash = WeaponTable.Rows[(int)f.StunWeapon].Mash;
+            if (mash > 0) f.HitstunFrames = Math32.Max(1, f.HitstunFrames - mash);
+        }
 
         bool gravity = true;
         switch (f.Action)
@@ -450,9 +468,13 @@ public static partial class Simulation
         if (f.StunImmune > 0) f.StunImmune--;
         if (f.RootFrames > 0 && --f.RootFrames == 0) f.StunWeapon = 0;
         if (f.BucketFrames > 0 && --f.BucketFrames == 0) DropBucket(state, index, f.Facing, Weapons.BucketDropVx, Fix.Zero, rules);
+        // Stuck (owner pass v2, batch 4): counts down, then can't be stuck again until it has counted
+        // back up to 0. A rider's ride counts in Stuck, which flings them off at its end.
+        if (f.StuckFrames < 0) f.StuckFrames++;
+        else if (f.StuckFrames > 0 && f.StuckTo >= 0 && --f.StuckFrames == 0) Unstick(ref f);
         if (f.DotFrames > 0)
         {
-            if ((state.Frame + index) % WeaponTable.Rows[f.DotWeapon].DotEvery == 0) DotTick(state, ref f, index, rules);
+            if ((state.Frame + index) % DotEvery(in f, rules) == 0) DotTick(state, ref f, index, rules);
             if (--f.DotFrames == 0)
             {
                 f.DotBy = 0;
@@ -462,29 +484,51 @@ public static partial class Simulation
     }
 
     /// <summary>
+    /// How often a fighter's poison or burn ticks: its row's <c>dotEvery</c>, or, for a row with a
+    /// <c>dotFloor</c> (the Blow Darts), its slower <c>dotSlowEvery</c> once the fighter has less
+    /// than that percent of their health left (owner pass v2). It never stops, so it can still
+    /// knock out.
+    /// </summary>
+    private static int DotEvery(in Fighter f, MatchRules rules)
+    {
+        WeaponRow row = WeaponTable.Rows[f.DotWeapon];
+        int ko = rules.KoJosh();
+        if (row.DotFloor > 0 && (ko - f.Josh) * 100 < row.DotFloor * ko) return row.DotSlowEvery;
+        return row.DotEvery;
+    }
+
+    /// <summary>
     /// One poison or burn tick: 1 damage, and nothing else a hit does (no knockback, hitstun,
     /// hit-stop, rage, mark or hit count). It goes through the hidden second wind, can trigger Guts,
     /// and goes into the poisoner's record. It takes the KO credit only when nobody else holds it,
     /// so poison never steals a ring-out from whoever launched the victim; a fighter's own poison
     /// never takes it.
     /// </summary>
-    private static void DotTick(GameState state, ref Fighter f, int index, MatchRules rules)
+    private static void DotTick(GameState state, ref Fighter f, int index, MatchRules rules) =>
+        Drain(state, ref f, index, Weapons.DotDamage, f.DotBy, f.DotWeapon, rules);
+
+    /// <summary>
+    /// Damage with nothing else a hit does, as a poison tick or a black hole's bite (owner pass v2,
+    /// batch 3) takes: through the hidden second wind, maybe triggering Guts, into the record of
+    /// <paramref name="by"/> (1 + a fighter, or 0 for nobody), who takes the KO credit only when
+    /// nobody else holds it. A fighter's own never takes it.
+    /// </summary>
+    private static void Drain(GameState state, ref Fighter f, int index, int damage, int by1, int weapon, MatchRules rules)
     {
-        int damage = Weapons.DotDamage;
         int absorbed = Math32.Min(f.Shield, damage);
         f.Shield -= absorbed;
         f.Josh = Math32.Min(rules.MaxJosh, f.Josh + damage - absorbed);
-        int by = f.DotBy - 1;
+        int by = by1 - 1;
         if (by >= 0 && by != index)
         {
-            if (f.LastHitTimer == 0 || f.LastHitBy == 0 || f.LastHitBy == f.DotBy || f.LastHitBy == index + 1)
+            if (f.LastHitTimer == 0 || f.LastHitBy == 0 || f.LastHitBy == by1 || f.LastHitBy == index + 1)
             {
-                f.LastHitBy = f.DotBy;
+                f.LastHitBy = by1;
                 f.LastHitTimer = rules.KoCreditFrames;
-                f.LastHitWeapon = (WeaponId)f.DotWeapon;
+                f.LastHitWeapon = (WeaponId)weapon;
                 f.LastHitSweet = false;
             }
-            RecordHit(state, by, (WeaponId)f.DotWeapon, damage, false);
+            RecordHit(state, by, (WeaponId)weapon, damage, false);
         }
         if (rules.Guts && !f.GutsUsed && f.Josh >= rules.GutsJosh)
         {
@@ -550,6 +594,12 @@ public static partial class Simulation
         {
             // Blind: no attacks, throws or pickups. Only the recovery, to get back from off a ledge.
             if ((pressed & Buttons.Heavy) != 0 && (input & Buttons.Up) != 0 && !f.Grounded) move = HeavyFor(in f, input, dir);
+        }
+        else if (HandsTied(in f))
+        {
+            // Hands tied (the Badminton shuttle, owner pass v2): no attacks, throws or pickups. Any
+            // heavy is a headbutt, the fists' up heavy (also the recovery, so once in the air).
+            if ((pressed & Buttons.Heavy) != 0) move = HeavyFor(in f, Buttons.Up, 0);
         }
         else if (f.Weapon != WeaponId.None) move = ArmedMove(in f, input, pressed);
         else if (rules.Flurry && (pressed & both) == both && (input & Buttons.Up) == 0)
@@ -872,7 +922,7 @@ public static partial class Simulation
             {
                 for (int i = 0; i < props.Length; i++)
                 {
-                    if (!Weapons.Breakable(in props[i]) || (props[i].Owner >= 0 && Allies(rules, a, props[i].Owner))) continue;
+                    if (props[i].Kind != PropKind.Shot || !Weapons.Breakable(in props[i]) || (props[i].Owner >= 0 && Allies(rules, a, props[i].Owner))) continue;
                     if (!hitbox.Overlaps(PropBox(in props[i]))) continue;
                     contactAttacker[contacts] = a;
                     contactTarget[contacts] = i;
@@ -890,8 +940,8 @@ public static partial class Simulation
             for (int d = 0; d < n; d++)
             {
                 ref Fighter def = ref fighters[d];
-                if (Allies(rules, a, d) || !def.IsActive) continue; // nobody hits a teammate, fists included
                 if (!hitbox.Overlaps(Hurtbox(in def, t))) continue;
+                if (Allies(rules, a, d) || !def.IsActive) continue; // nobody hits a teammate, fists included
 
                 bool parried = InParryWindow(in def, t);
                 if (!parried && IsIntangible(in def, t)) continue; // dodged: the attack can still hit later
@@ -1207,7 +1257,14 @@ public static partial class Simulation
             weapon = atk.Weapon;
             hit.Flags(row);
             MeleeWeaponHit(ref atk, in def, row, ref hit, spend, rules);
-            if (crowd && !hit.Sweet) SweetHit(row, ref hit);
+            if (crowd && row.CrowdKnockback != Fix.Zero)
+            {
+                // Owner pass v2 (the Baseball Bat): in a crowd only a sweet-spot hit is the home run,
+                // with the row's bigger launch; the rest are a push at half damage.
+                if (hit.Sweet) hit.BaseKnockback = row.CrowdKnockback;
+                else hit.Damage = hit.Damage * Weapons.CrowdPushPercent / 100;
+            }
+            else if (crowd && !hit.Sweet) SweetHit(row, ref hit);
         }
         if (def.BucketFrames > 0 && weapon != WeaponId.Balti)
         {
@@ -1313,6 +1370,7 @@ public static partial class Simulation
         if (def.Action == FighterAction.Dodge) def.DodgeCooldown = rules.Tuning.DodgeCooldownFrames;
         def.RootFrames = 0; // a hit with knockback ends any hold
         def.StunWeapon = 0;
+        if (def.StuckFrames > 0 && def.StuckTo < 0) Unstick(ref def); // and knocks a rider off their ball
         if (hit.Effect == WeaponEffect.Reel) side = -side; // reeled in: launched towards the attacker
 
         Fix kb = hit.BaseKnockback + hit.KnockbackGrowth * def.Josh;
@@ -1406,7 +1464,13 @@ public static partial class Simulation
                     swinger.StreakTarget = 0;
                 }
                 if (!def.Grounded) return false;
-                if (def.Action == FighterAction.Attack)
+                if (canHold)
+                {
+                    // Owner pass v2: dazed (a stun hold) for the bucket's first 0.75 s.
+                    Stun(ref def, Weapons.BucketDazeFrames, hit.Weapon, rules);
+                    def.StunImmune = Weapons.BucketDazeFrames + Weapons.HoldImmuneFrames;
+                }
+                else if (def.Action == FighterAction.Attack)
                 {
                     def.Action = FighterAction.Idle; // the bucket cuts their swing short
                     def.Move = MoveId.None;
@@ -1415,6 +1479,16 @@ public static partial class Simulation
                 }
                 return true;
             }
+            case WeaponEffect.Tie:
+                // The Badminton shuttle sticks on the head (owner pass v2, batch 4): hands tied for n
+                // frames, but they still move, jump and headbutt. Only on someone nothing is stuck to.
+                if (def.StuckFrames == 0 && attacker != target) Stick(ref def, n, hit.Weapon, attacker + 1);
+                return false;
+            case WeaponEffect.Glue:
+                // Slowed, and glued to the nearest opponents of the shooter (owner pass v2, batch 4).
+                def.SlowFrames = Math32.Max(def.SlowFrames, n);
+                if (def.StuckFrames == 0 && attacker != target) Glue(state, attacker, target, n, hit.Weapon, rules);
+                return false;
             case WeaponEffect.Flatten:
                 // A hammer on someone standing flattens them: a stun hold, no knockback. In the air,
                 // or still stun-immune from the last one, it is an ordinary launch.
@@ -1425,6 +1499,26 @@ public static partial class Simulation
         }
         return false;
     }
+
+    /// <summary>Stuck by <paramref name="weapon"/> for <paramref name="frames"/>, to <paramref name="to"/> (see <see cref="Fighter.StuckTo"/>).</summary>
+    private static void Stick(ref Fighter f, int frames, WeaponId weapon, int to)
+    {
+        f.StuckFrames = frames;
+        f.StuckWeapon = (int)weapon;
+        f.StuckTo = to;
+    }
+
+    /// <summary>No longer stuck, and nothing sticks for <see cref="Weapons.HoldImmuneFrames"/> (StuckFrames counts up from below 0).</summary>
+    private static void Unstick(ref Fighter f)
+    {
+        f.StuckFrames = -Weapons.HoldImmuneFrames;
+        f.StuckWeapon = 0;
+        f.StuckTo = 0;
+    }
+
+    /// <summary>Hands tied: stuck by a row whose effect is <c>tie</c> (the Badminton shuttle on the head).</summary>
+    public static bool HandsTied(in Fighter f) =>
+        f.StuckFrames > 0 && WeaponTable.Rows[f.StuckWeapon].Effect == WeaponEffect.Tie;
 
     /// <summary>
     /// The bucket comes off: a loose Balti flying off at (vx * side, vy), which the wearer can't
@@ -1477,12 +1571,15 @@ public static partial class Simulation
 
     /// <summary>
     /// A slip: a stun hold, sliding the way the fighter faces at 0.3 m a frame, which ground
-    /// friction brings to a stop in about 2.3 m. Off a ledge the hold ends (FreeIfAirborne).
+    /// friction brings to a stop in about 2.3 m, and faster by 1.5x the speed they were moving at
+    /// (owner pass v2: someone running slides much further). Off a ledge the hold ends
+    /// (FreeIfAirborne).
     /// </summary>
     private static void Slip(ref Fighter f, int frames, WeaponId weapon, MatchRules rules)
     {
+        Fix moving = Fix.Abs(f.Velocity.X);
         Stun(ref f, frames, weapon, rules);
-        f.Velocity.X = Weapons.SlipSpeed * f.Facing;
+        f.Velocity.X = (Weapons.SlipSpeed + moving * Weapons.SlipRunPercent / 100) * f.Facing;
     }
 
     /// <summary>
@@ -1531,7 +1628,7 @@ public static partial class Simulation
         f.StunWeapon = (int)weapon;
     }
 
-    private static void CheckBlastZone(GameState state, int index, MatchRules rules)
+    private static void CheckBlastZone(GameState state, int index, MatchRules rules, Fix ring)
     {
         Fighter[] fighters = state.Fighters;
         ref Fighter f = ref fighters[index];
@@ -1542,7 +1639,7 @@ public static partial class Simulation
         {
             // The ring (battle royale): outside it Josh rises, and at the most it can be (KoJosh) the
             // fighter is rung out as if they had left the blast zone. A dodge is no protection.
-            if (rules.RingCloseFrames <= 0 || Fix.Abs(f.Position.X) <= RingHalf(rules, state.Frame)) return;
+            if (rules.RingCloseFrames <= 0 || Fix.Abs(f.Position.X) <= ring) return;
             if (state.Frame % rules.RingTickFrames == 0 && f.Josh < rules.KoJosh()) f.Josh++;
             if (f.Josh < rules.KoJosh()) return;
         }
@@ -1724,8 +1821,8 @@ public static partial class Simulation
             for (int i = 0; i < fighters.Length; i++)
             {
                 ref Fighter f = ref fighters[i];
-                if (!f.IsActive || IsIntangible(in f, rules.Tuning)) continue;
                 if (!h.Zone.Overlaps(Hurtbox(in f, rules.Tuning))) continue;
+                if (!f.IsActive || IsIntangible(in f, rules.Tuning)) continue;
                 switch (h.Kind)
                 {
                     case HazardKind.Launch:
@@ -1861,6 +1958,26 @@ public static partial class Simulation
 /// <summary>Integer helpers (System.Math is banned in the sim to keep floats out).</summary>
 public static class Math32
 {
+    /// <summary>The floor of the square root of a non-negative long, bit by bit (no floats).</summary>
+    public static long ISqrt(long n)
+    {
+        if (n <= 0) return 0;
+        long result = 0;
+        long bit = 1L << 62;
+        while (bit > n) bit >>= 2;
+        while (bit != 0)
+        {
+            if (n >= result + bit)
+            {
+                n -= result + bit;
+                result = (result >> 1) + bit;
+            }
+            else result >>= 1;
+            bit >>= 2;
+        }
+        return result;
+    }
+
     public static int Min(int a, int b) => a < b ? a : b;
     public static int Max(int a, int b) => a > b ? a : b;
     public static int Clamp(int v, int min, int max) => v < min ? min : (v > max ? max : v);

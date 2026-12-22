@@ -21,7 +21,7 @@ const KEYS := [
 	"w079", "w080", "w081", "w082", "w083", "w084", "w085", "w086",
 	"w087", "w088", "w089", "w090", "w091", "w092", "w093", "w094",
 	"w095", "w096", "w097", "w099", "w100", "w096", "w096", "w096",
-	"w099", "w026", "w030", "w048",
+	"w099", "w026", "w030", "w048", "w036", "w049", "w006",
 ]
 
 const NAMES := [
@@ -38,7 +38,7 @@ const NAMES := [
 	"Minigun", "Flamethrower", "Pichkari", "Colour Powder Pouch", "Dhol", "Snowballs", "Confetti Cannon", "Decoy Crate",
 	"Crate Detonator", "Banana Peel", "Glue Gun", "Spring Glove Launcher", "Teleporter", "Dark Energy", "Sonic Speaker", "Gravity Gun",
 	"Portal Disc", "Jugaad Gauntlet", "Swap Ray", "Thunder Hammer", "Rubber Chicken Launcher", "Gauntlet pull", "Gauntlet punch", "Gauntlet bolt",
-	"Thunder wave", "Thrown gas cylinder", "Thrown charpai", "Thrown spear",
+	"Thunder wave", "Thrown gas cylinder", "Thrown charpai", "Thrown spear", "Thrown pitchfork", "Thrown trident", "Bowled ball",
 ]
 
 const VERBS := [
@@ -55,13 +55,13 @@ const VERBS := [
 	"Spin", "Burn", "Spray", "Puff", "Beat", "Throw", "Pop", "Place",
 	"Detonate", "Drop", "Squirt", "Punch", "Blink", "Cast", "Place", "Lift",
 	"Open", "Jugaad", "Swap", "Smash", "Launch", "Jugaad", "Jugaad", "Jugaad",
-	"Smash", "Swing", "Shove", "Thrust",
+	"Smash", "Swing", "Shove", "Thrust", "Poke", "Poke", "Roll",
 ]
 
 const SHOUTS := [
 	"", "BONK!", "HOME RUN!", "STRIKE!", "POINT BLANK!", "ON TARGET!", "DIRECT HIT!", "LONG SHOT!",
 	"COMEBACK!", "", "STEPPED ON IT!", "DIRECT HIT!", "SPAGHETTIFIED!", "COUNTER!", "BULLSEYE!", "TIMBER!",
-	"", "", "", "", "CLANG!", "DISARMED!", "DIRECT HIT!", "COMEBACK!",
+	"", "", "", "", "CLANG!", "DISARMED!", "DIRECT HIT!", "",
 	"", "CLANG!", "TRICK SHOT!", "", "TRICK SHOT!", "", "RICOCHET!", "",
 	"DIRECT HIT!", "", "", "", "", "", "LOFTED!", "",
 	"HOWZAT!", "", "", "", "", "", "", "",
@@ -72,7 +72,7 @@ const SHOUTS := [
 	"ON TARGET!", "", "", "", "INTERRUPTED!", "", "", "",
 	"", "", "", "", "", "", "", "",
 	"", "", "", "", "", "", "", "",
-	"", "DIRECT HIT!", "", "LONG SHOT!",
+	"", "DIRECT HIT!", "", "LONG SHOT!", "", "PRONGED!", "STRIKE!",
 ]
 
 const CLIPS := [
@@ -89,24 +89,24 @@ const CLIPS := [
 	"jab", "jab", "jab", "jab", "down_heavy", "neutral_heavy", "jab", "down_heavy",
 	"jab", "down_heavy", "jab", "jab", "jab", "neutral_heavy", "down_heavy", "jab",
 	"jab", "jab", "jab", "neutral_heavy", "jab", "jab", "jab", "jab",
-	"neutral_heavy", "side_heavy", "side_heavy", "jab",
+	"neutral_heavy", "side_heavy", "side_heavy", "jab", "jab", "jab", "down_heavy",
 ]
 
 const SHOTS := [
 	"", "", "", "", "", "", "", "",
 	"", "", "", "", "", "", "pebble", "",
-	"spin", "", "", "spin", "", "", "", "",
+	"spin", "", "", "spin", "", "", "", "spin",
 	"", "", "", "", "", "", "", "",
 	"", "", "", "", "", "", "", "",
 	"", "", "", "", "", "", "", "",
 	"", "", "", "", "", "", "", "",
 	"", "", "", "", "", "", "", "",
 	"", "", "", "", "", "rocket", "", "",
-	"", "", "", "", "", "bolt", "", "",
+	"", "", "", "", "", "", "", "",
 	"", "", "", "", "", "", "", "",
 	"", "", "", "", "", "orb", "", "",
 	"", "", "", "", "", "", "", "",
-	"wave", "", "", "",
+	"wave", "", "", "", "", "", "",
 ]
 
 const IMPACTS := [
@@ -123,19 +123,20 @@ const IMPACTS := [
 	"pop", "burn", "splat", "splat", "blast", "freeze", "blast", "blast",
 	"blast", "splat", "splat", "slam", "", "blast", "blast", "snare",
 	"", "", "shock", "crush", "slam", "snare", "slam", "shock",
-	"shock", "blast", "slam", "pierce",
+	"shock", "blast", "slam", "pierce", "pierce", "pierce", "crush",
 ]
 
 const LENGTHS := [
-	0.0, 0.95, 1.3, 0.6, 1.15, 0.75, 0.55, 0.95, 0.85, 1.0, 0.6, 1.25,
+	0.0, 1.9, 2.0, 1.4, 1.15, 0.75, 0.55, 0.95, 0.85, 1.0, 0.6, 1.25,
 	0.65, 0.575, 0.875, 1.3, 0.575, 0.575, 0.575, 0.7, 0.875, 0.875, 0.875, 0.7,
-	1.3, 0.875, 0.575, 0.575, 0.575, 0.875, 0.575, 0.875, 0.875, 0.65, 0.775, 0.875,
+	1.3, 0.875, 0.575, 0.575, 0.575, 0.875, 0.575, 0.875, 0.875, 1.3, 0.775, 0.875,
 	0.875, 1.3, 1.0, 1.3, 0.575, 0.875, 1.3, 1.3, 0.875, 0.875, 0.875, 1.3,
 	1.3, 1.3, 0.575, 0.575, 1.3, 1.3, 1.3, 1.3, 1.3, 1.15, 0.575, 1.15,
-	0.875, 1.3, 0.875, 0.775, 1.15, 1.15, 1.15, 1.075, 1.15, 1.15, 1.05, 1.15,
+	0.875, 1.3, 0.875, 0.775, 1.15, 1.15, 1.15, 1.075, 1.15, 1.15, 1.05, 1.4,
 	1.15, 1.15, 1.15, 0.575, 0.575, 1.15, 1.15, 0.875, 1.15, 1.15, 1.0, 0.575,
 	0.875, 0.575, 1.15, 0.875, 0.575, 0.575, 1.15, 1.15, 0.575, 0.575, 0.875, 1.15,
-	0.575, 0.875, 1.15, 1.3, 1.15, 0.875, 0.875, 0.875, 1.3, 0.65, 1.3, 1.3,
+	0.575, 0.875, 1.15, 1.3, 1.15, 0.875, 0.875, 0.875, 1.3, 1.3, 1.3, 1.3,
+	1.3, 1.3, 1.4,
 ]
 
 const WORDS := [
@@ -247,6 +248,9 @@ const WORDS := [
 	["Cylinder", "Gas", "LPG", "Heavy"],
 	["Charpai", "Cot", "Khaat", "Shove"],
 	["Spear", "Bhala", "Javelin", "Skewer"],
+	["Pitchfork", "Prong", "Hay", "Farm"],
+	["Trident", "Fork", "Three-Point", "Tide"],
+	["Bowling", "Strike", "Gutter", "Ten-Pin"],
 ]
 
 

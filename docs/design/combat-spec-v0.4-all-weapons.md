@@ -1675,3 +1675,273 @@ Sim version 12, arena protocol 9 (the oldest let in is 9 too, timed rooms includ
 Measured (`tools/measure_weapons.gd -- 3 rooftops`, a crate, before → after): Baseball Bat 44.1 → 31.6, Cricket Bat 37.4 → 36.9, Plank 37.8 → 47.5, Balti 38.1 → 8.2 (one use now; the kick that follows is credited to the kicker), Sledgehammer 42.3 → 55.0, Gada 28.0 → 32.6, Sil-Batta 23.0 → 32.8, Thunder Hammer 37.5 → 63.3, Anvil 7.4 → 9.3, Black-Hole Bomb 34.1 → 62.2 (its thrower's self-hits 5.3 → 0), Bow 86.0 → 47.3, Ninja Stars 46.6 → 31.6, Net 6.1 → 16.1, Stick Grenades 20.8 → 20.1 (13.6 with the longer fuse alone, hence the bigger blast), Cherry Bombs and Grenade Launcher 39.5 and 41.4 (unchanged).
 
 Tests: `StatusWeaponTests` (the bucket, flatten), `WeaponTests` (crowd, the hole, the CPU and the hole), `DeterminismTests.RollbackThroughTheFunPassStatusesMatchesTheOriginalTimeline`, and their twins in `client/tests/test_fun_pass.gd`; the relay's bucket bit (`ArenaTests`) and the decode (`test_protocol.gd`). The input seed of `all_weapons_random_4p` is 50 (it was 37), the first that still plays every row, a blink ahead and upward, and a Charpai pad under these rules.
+
+## 14. Owner pass v2 (2026-12-20), batch 1
+
+The owner's notes on the weapons after playing the fun pass. Batch 1 is the numbers in `tools/weapons.json`, two small sim rules, and drawing and sound only. Sim version 13, arena protocol 10 (for the whole pass; an older game is turned away).
+
+### Numbers (`tools/weapons.json`)
+
+- **Belan (1):** drawn twice as long in hand (length 0.95 → 1.9 m). Its box is unchanged.
+- **Shotgun (4):** 36 up close, 18 far (2 or 3 shots kill a 100-health fighter up close); supply 3; startup 15, lunge at 15.
+- **Cherry Bombs (6):** 8 damage, thrown further (vx 0.28), blast 2.0 m, supply 5; the CPU uses them from 4 to 11 m.
+- **Bow (7):** arrows no longer pierce; they stick in the first fighter hit (drawn stuck in them for 3 s, wobbling, up to three at a time); supply 6.
+- **Boxing Gloves (13):** 9 damage, knockback 0.15 (growth 0.0024), sweet-spot hit-stun +14. Drawn: a swollen purple eye for 4 s.
+- **Plank (15):** 18 damage, its box reaches 0.4 m further (far 2.1 m). A crack sound on every hit and splinters; on its last swing it snaps: a louder, lower crack, a spray of splinters, "CRACK!", and the wielder holds only the broken half until it is used up.
+- **Stick Grenades (17):** 32 damage, blast 5.4 m.
+- **Mouse Trap (18):** no damage; holds for 5 s (300 frames).
+- **Chappal (23):** a straight throw that does not come back: 8 damage, supply 2, flies as an arrow (gravity 0.004, life 36), drawn spinning; its sweet spot, drag and shout are gone. The CPU throws it from up to 12 m.
+- **Balti (25):** keeps the 2.5 s bucket and adds a full stun for its first 0.75 s (45 frames; `Weapons.BucketDazeFrames`) when the target is grounded and can be held; immune for 45 + 90 frames after. Drawn with the stars going round (no net). In the air there is no daze.
+- **Tiffin Stack (28):** five pieces of food, 3 damage each, a little apart (spread -0.04 to 0.12), each burning for 1.5 s. Each piece drawn as a different food (roti, laddoo, samosa, jalebi, idli).
+- **Gas Cylinder (33):** bigger in hand (length 1.3 m, box far 1.9 m, carried at 65 %). The thrown cylinder's blast is 3.6 m (105).
+- **Pankha (36):** pushes harder (drift 0.18) and slows for 12 frames each tick.
+- **Charpai (37):** launches at 85°, knockback 0.2. **Cricket Bat (38):** knockback 0.18, growth 0.0027. **Hockey Stick (39):** 45°, knockback 0.14, growth 0.002.
+- **Talwar (49):** 13 damage.
+- **Chakram (50):** binds (root) for 1.5 s; drawn as the ring clamped round their middle.
+- **Chainsaw (60):** no blood. Drawn: sparks, sawdust and bits of the victim's cloth (their colour), and the body shakes.
+- **Sledgehammer (61):** pancakes for 1 s (60 frames); drawn with a dent and cracks in the floor under them.
+- **Cannon (71):** 28 damage, knockback 0.27, a bigger ball (size 0.9), longer barrel (length 1.4); the ball is drawn as an iron ball with smoke.
+- **Health Leech (72):** 4 damage. Drawn: green and pink orbs (never red) flowing from the victim to the wielder, and a "+N" heal every third of a second.
+- **Ray Gun (77):** now a charged laser: startup 1 s (60 frames) with a glow swelling at the muzzle, then a thick beam 14 m long that hits everyone in line (15 damage, knockback 0.12, growth 0.0016); supply 6; the CPU uses it up to 13 m.
+- **Freeze Ray (78):** 8 frames of slow a tick (it freezes after about 1.5 s of beam).
+- **Flamethrower (81):** a longer, taller flame (box 0.4 to 3.2 m, 0.1 to 2.6 m up); burns for 2.5 s, drawn as flames all over the body.
+- **Colour Powder Pouch (83):** 5 damage, and it hits both sides.
+- **Dhol (84):** 5 damage, knockback 0.26, growth 0.002, angle 15°, a wider box (0 to 4.0 m, up to 2.6 m).
+- **Snowballs (85):** stun for 1 s; supply 6. Drawn with snowflakes going round the head (not sparks).
+- **Thunder wave (104):** stuns for 40 frames; drawn with a lightning bolt coming down on them. Its stun is credited to the Thunder Hammer (99), so it is drawn with the hammer's pancake.
+
+### Sim rules
+
+- **Balti daze:** above.
+- **Slowed drift cap:** a spray's drift on an airborne target is capped at half the usual share of their air speed while they are slowed (`AirDriftPercent`), so a slowed fighter can still fly back against the Pankha or the Pichkari.
+
+### Measured (`tools/measure_weapons.gd -- 3 rooftops`, damage a crate)
+
+Belan 26.4, Shotgun 95.0, Cherry Bombs 25.8, Bow 50.3, Boxing Gloves 118.0, Plank 36.0, Stick Grenades 19.8, Mouse Trap 3.2, Chappal 17.0, Tiffin Stack 43.5, Gas Cylinder 24.8, Pankha 24.2, Charpai 26.0, Cricket Bat 32.3, Hockey Stick 27.1, Talwar 50.2, Chakram 83.6, Sledgehammer 47.4, Cannon 47.8, Health Leech 27.3, Ray Gun 26.3, Freeze Ray 16.6, Flamethrower 79.0, Colour Powder Pouch 38.5, Dhol 21.4, Snowballs 20.6.
+
+Left as the owner set them although outside 20 to 75: the Shotgun (95; the owner wants 2 or 3 shots up close), the Boxing Gloves (118; the owner's 9 damage, gloves are never used up), the Chakram (83.6, unchanged damage; the bind lets follow-ups land), the Flamethrower (79; the owner's longer burn), the Mouse Trap (3.2; no damage by design, it holds), the Chappal (17), the Freeze Ray (16.6) and Stick Grenades (19.8), which are near the floor and do their job by effect or the owner's numbers.
+
+### Tests and goldens
+
+`OwnerPassV2Tests` (C#) and `client/tests/test_owner_pass_v2.gd` (the chakram bind, the thunder wave stun, the tiffin and flamethrower burns, the freeze ray, the pankha, the slowed drift cap, the bucket daze, the table); the changed numbers in `WeaponTests`, `WeaponTableTests`, `WeaponRulesTests`, `PlainWeaponTests`, `StatusWeaponTests`, `GuardTrapWeaponTests`, `test_weapon_table.gd`, `test_fun_pass.gd`; the rollback scene of `test_rollback.gd` beams a little longer so the freeze still happens. The input seed of `big_room_props_15p` is 63 (it was 61): with 61 no shot fizzled any more.
+
+## 14b. Owner pass v2, batch 2 (2026-12-20)
+
+New rules in both sims, with the same sim version 13 and arena protocol 10 as batch 1. The new table columns are `rethrow`, `crowdKb`, `mash`, `dotFloor`, `dotSlowEvery`, `aim`, `grow` and `growTicks`. The generator also checks three things: `zoneW` and `zoneH` must come together, `dotFloor` needs `dotSlowEvery`, and `grow` needs a `life`. No new `Fighter`, `GameState` or `Prop` fields.
+
+### Weapons
+
+- **Belan (1):** swings never wear it out (spend `never`). It can be thrown 3 times (supply 3, `rethrow`). A throw does 9 and leaves the Belan lying where it lands holding one throw fewer; the last throw is gone. The HUD shows the throws left.
+- **Baseball Bat (2):** 10 damage (12 at the tip), 4 hits, 2.0 m long. A crowd swing launches only the fighters at the tip (`crowdKb` 0.34, the home run). Everyone else in the swing is pushed and takes half damage.
+- **Trampoline (9):** the pad is 2.4 m wide and 0.5 m high (`zoneW`/`zoneH`; the thrown Charpai's pad stays square). It is drawn as wide as the pad and at most about 0.6 m tall.
+- **Mines (10):** 8 a crate, 12 damage, a 3 m blast. A mine bursts when an opponent steps on it, or 5 s (300 frames) after it is planted. A fifth mine bursts the oldest instead of deleting it. The light blinks faster in the last 2.5 s and again in the last second.
+- **Ninja Stars (16):** each star flies straight at one opponent picked at random (state RNG, any direction, behind or above too) at the row's speed. The spread is added on top. Life 30, CPU range 14 m.
+- **Pitchfork (42) / Trident (55):** thrown as javelins: hidden rows 108 "Thrown pitchfork" (12 damage, stops in the first fighter) and 109 "Thrown trident" (15 damage, goes through everyone). Both are credited to their weapon and drawn as the weapon flying point first along its path, like the thrown spear (107).
+- **Chicken (44):** a wind-up chicken that grows as it walks: 0.6 m wide at first, up to 2.4 m (`grow` 0.9). It walks slower (vx 0.10) and lives for 2 s (120 frames). Then it pops in a 2.6 m burst with knockback 0.14, which never hurts its thrower (`noSelf`). The pop has no fire, smoke or scorch: a white ring, feathers and "POOF!", with the soft pop sound.
+- **Blow Darts (58):** poison: 25 damage over 5 s (a tick every 12 frames), 6 darts. Under 75 health a tick comes every 30 frames instead (`dotFloor`/`dotSlowEvery`). Poison can still knock out.
+- **Anvil (62):** stops on the first fighter it flattens and sits on them for up to 3 s (180 frames), until they are free; then it is gone. Mashing gets them out sooner (`mash` 12). It uses the existing `Prop.IgnoreFighter` field, so no new state was added.
+- **Freeze Ray (78):** frozen for 2 s (`FreezeFrames` 120, was 60). Mashing breaks out sooner (`mash` 10). The ice block is drawn melting: it sinks and fades with the hold, and drips fall.
+- **Pichkari (82):** the stream grows: its first tick reaches a third of the box, and it is full length (6 m) after six ticks (`growTicks` 6, `Weapons.SprayFar`). It pushes harder (drift 0.16). Supply 24, CPU range 3 m.
+- **Banana Peel (89):** the slip lasts 1.5 s (90 frames), and mashing gets out sooner (`mash` 10). The slide speed is the usual slide plus 150 % of the speed the fighter was moving at (`SlipRunPercent`), so someone running slides further.
+
+### Sim rules
+
+- **Mash to escape:** while a fighter is held (stunned by a weapon, not rooted), each fresh press of Light, Heavy or Jump takes the row's `mash` frames off the hold, down to at least 1 frame. This applies to the Anvil, the Freeze Ray's ice and the Banana. The Mouse Trap roots rather than stuns, and a root was already cut by each press of Light or Heavy (`RootPressFrames`, unchanged), so it keeps its 5 s and no damage from batch 1. Fighters held this way are drawn with two pumping chevrons over the head.
+- **Explosions respect `noSelf`:** `Explode` skips the owner when the row says so. The burst centre is now the middle of the shot (`ShotHalf`), so a grown chicken bursts from its own middle.
+- **Placed mines that are pushed out burst** where they lie, instead of vanishing (`MakePlacedRoom`).
+
+### Measured (`tools/measure_weapons.gd -- 3 rooftops`, damage a crate)
+
+Belan 26.4, Baseball Bat 19.8, Mines 49.0 (its planter took 140 of its own damage: the CPU stands on its mines until they burst), Ninja Stars 27.9, Chicken 22.6, Blow Darts 28.5, Pichkari 52.7, Banana Peel 7.0, Anvil 9.2, Freeze Ray 16.6.
+
+On Rooftops the Anvil lands on the first pass-through platform above its mark and is gone. That was already so before this pass, and it is why the Anvil measures low there. It is not changed here.
+
+### Tests and goldens
+
+- New tests: `OwnerPassV2RulesTests` (C#, 15 tests) and their twin `client/tests/test_owner_pass_v2_rules.gd`. They cover every rule above, plus a copy-and-replay check (by checksum) of an Anvil sitting on someone.
+- `test_presentation.gd`: a new test that the Chicken's pop is seen as a feather burst.
+- Tests updated for the new numbers: `WeaponTests`, `WeaponTableTests` (110 rows, 9 hidden), `WeaponRulesTests`, `GuardTrapWeaponTests`, `StatusWeaponTests` (the slow test now uses the Pankha), `MachineWeaponTests` (the Anvil sits on the first fighter), `HazardAndRecordTests`, `test_fun_pass.gd`, `test_weapon_rules.gd` and `tools/test_gen_weapons.py`.
+- The input seed of `all_weapons_random_4p` is now 45 (it was 41). With 41 the thrown trident (109) was never played.
+
+## 14c. Owner pass v2, batch 3 (2026-12-20): the set pieces
+
+The rules are in both sims, with the same sim version 13 and arena protocol 10 as batches 1 and 2. There are three new table columns:
+
+- `lock`: a missile locks on to one fighter. It needs a missile that turns.
+- `quench`: the shot cancels black holes. It needs a shot that flies.
+- `apart`: a hit pushes fighters away from the shot's middle.
+
+The generator also checks two more things: `grow` needs a `life` or a hole with `pullFrames`, and both new flags have the checks above. There is one new field, `Prop.Target` (GD `target`). It holds 1 + the fighter a locked missile steers at, or 0. It is in the copy, the checksum (after `IgnoreTimer`) and the room STATE, which is now 18 bytes a prop with the target at byte 17. P2P state is copied as raw struct memory, so it needs no codec change.
+
+### Black-Hole Bomb (12)
+
+- **Opens where it lands.** The fuse is 520 frames and the pull is 480 frames (8 s). Landing opens the hole at once (`Timer = min(Timer, PullFrames)`), and it bursts when the fuse runs out. An open hole hovers: no gravity, no velocity. Its middle rises `HoleRiseStep` (1/20 m) a frame for `HoleRiseFrames` (60), which is 3 m. It grows from a 0.25 m half to 0.25 + `grow` 3.5 × open/pull (about 3.75 m) by the end. It grows about its middle (`Weapons.HoleOpen`, `Weapons.ShotHalf`).
+- **Pulls everyone, its thrower and their team too.** The reach is 24 m. The strength (`Weapons.HolePull`) ramps from a third of `pull` 0.3 m a frame to the full pull at the end, scaled down linearly with distance. Anyone under it (horizontally within its half + `HoleLift` 1 m) or near it in the air is lifted towards its middle and held there. They are never pulled down through a floor. Anyone else in the air is pulled feet first towards its foot.
+- **Bites.** Every `HoleBiteFrames` (6) frames, anyone whose hurtbox overlaps the hole's box takes `HoleBiteDamage` (2), which is 20 a second. Through `Simulation.Drain` (split out of the poison tick), this damage can knock out, so about 5 s inside is a KO under 100 health. A bite on an opponent is credited to the thrower. A bite on the thrower or a teammate is credited to nobody (by 0).
+- **Burst.** The burst at the end (24, a 6 m blast) also hurts the thrower and their team. A teammate is hurt "by themselves".
+- **Escape.** The only way out is to be far away. In tests, a runner from 3 m is caught as the hole grows, and a runner from 6 m gets away.
+- **Only one at a time.** Simplest deterministic rule: if any black-hole shot (flying or open, anyone's) is on the stage, a new throw fizzles. `AddShot` refuses it, and the thrower keeps the weapon and its supply (`Simulation.HoleOut`).
+- **The CPU flees any hole**, its own and its team's too, flying or open. It runs when its run speed beats the pull where it stands. Otherwise it dodges out (`SparringBot`, escape distance from `HolePull`).
+- **Supply 1. CPU range 5 to 12 m.**
+- **Drawing.** The flying ball, then an open hole: a translucent core sized to its box, a dashed red escape ring at the distance where a run still beats the pull, spiral arms scaled to the core (one cached arm), a rim flash on each bite, and an implosion at the end. Everyone in it is stretched towards it, the thrower too.
+
+### Dark Energy (93)
+
+- 16 damage (was 12). Slows for 1 s (`effect` slow, 60 frames).
+- `apart`: each fighter it hits is pushed away from the orb's middle, so a crowd splits to both sides.
+- `quench`: an orb touching a black hole, flying or open, anyone's, removes both with no burst. The view shows a cancel: an implosion, a ring, specks, "CANCELLED!" and a shake. `BurstWatch` reports it as entry [6] (a hole that vanished with a quencher that vanished beside it), and `SoundDirector` plays it as a pop.
+
+### RPG (69)
+
+- `lock`, with turn 0.02 and a life of 100 frames. On firing, it locks on to one fighter picked from the same candidates as the homing aim, using state RNG:
+  - With two or more candidates, it locks on to the shooter 1 time in 16 (`LockSelfOdds`). Otherwise it picks a candidate at random.
+  - With exactly one opponent left, it locks on to them and draws nothing from the stream.
+  - With nobody to lock on to, it flies straight and bursts at the end of its flight.
+- A locked rocket steers only at its target, while that fighter is active. It can turn round and burst on its own shooter, because a locked missile's touch allows the owner when they are the target. A bat that bats it back re-locks it on to whoever fired it.
+- **Drawing:** a red reticle on the target. It is doubled and yellow when the target is the shooter.
+
+### Measured (`tools/measure_weapons.gd -- 8 rooftops`, damage a crate)
+
+Black-Hole Bomb 21.0 (selfdmg 9.0 a match), RPG 40.0, Dark Energy 40.5.
+
+### Tests and goldens
+
+- New tests: `OwnerPassV2SetPieceTests` (C#, 14 tests) and their twin `client/tests/test_owner_pass_v2_set_pieces.gd`. They cover:
+  - the hole: rising and growing, taking everyone, the KO, runners, the floor, standing under it, one at a time and the CPU;
+  - Dark Energy: the cancel, and the damage, slow and push apart;
+  - the RPG: the lock odds, one opponent, steering only at the target, and coming back on its shooter;
+  - a rollback replay through an open hole, a locked RPG and a cancel, plus a check that `Target` is in the copy and the checksum.
+- `test_presentation.gd`: a cancelled hole versus a hole that burst.
+- Replaced or removed: the old hole tests in `WeaponTests` and `test_fun_pass.gd` (they assumed the hole spared its thrower), and the two RPG tests in `PlainWeaponTests` (the RPG now locks). The C# and GD `PutHole` helpers put a hole whose timer is above its pull high in the air, as a flying hole.
+- Tests updated: `DeterminismTests` (the hole prop moved away from the held fighters), `WeaponTableTests`, `GuardTrapWeaponTests` (Dark Energy damage, `Target` in the prop check), `WeaponTests` (record array), `test_state_coverage.gd` (eighteen prop fields), and `ArenaTests` plus `test_protocol.gd` (the 18-byte prop, the new shared frame).
+- The input seed of `all_weapons_random_4p` is now 49 (it was 45). With 45, the Pichkari (82) and the thrown trident (109) were never played.
+
+## 14d. Owner pass v2, batch 4 (2026-12-20): stuck to someone or something
+
+This batch adds one new mechanic, being stuck, and three weapons use it. `SimVersion` stays 13 and the arena protocol stays 10, because batch 1 made the one bump for the whole pass.
+
+### The mechanic
+
+- Three new `Fighter` fields come after `BucketFrames`/`BucketBy`, in the same order in the copy, the checksum (`AddTo`), the codec and `ClearStatuses`:
+  - `StuckFrames`: above 0 is frames left stuck. Below 0 is immunity, counting up to 0.
+  - `StuckWeapon`: the row that stuck them.
+  - `StuckTo`: `1 + fighter` for a glue or tie partner, or `-(1 + prop slot)` for a rider's ball.
+- Coming unstuck sets `StuckFrames` to `-HoldImmuneFrames` (90). So nobody can be stuck again straight away, and no separate immunity field is needed.
+- What being stuck does depends on the row's `effect`:
+  - `tie` (new, 15): the Badminton shuttle.
+  - `glue` (new, 16): the Glue Gun.
+  - The new `ride` column on a roll row: the Bowling Ball.
+- `Simulation.HandsTied(f)` is the shared check for "can't attack, throw or pick up".
+- **The bucket keeps its own fields and behaviour.** It is not folded into the stuck fields: the bucket's drop and kick rules, its tests and its golden traces are unchanged.
+- **Room STATE.** The fighter status byte was full (bit 128 is the bucket), so the stuck state goes in two new bytes instead of a status bit. `FighterBytes` is now 36:
+  - byte 34: the stuck weapon, sent only while `StuckFrames > 0`.
+  - byte 35: `1 + partner` while `StuckTo > 0`, else 0.
+  
+  The client's `frame_ok` rejects out-of-range values.
+
+### Badminton Racket (41)
+
+- `effect` tie, `effectN` 120. Any racket hit sticks the shuttle on the victim's head for 2 s. It never sticks on someone already stuck, someone still immune, or the hitter.
+- While tied:
+  - The fighter can't attack, throw or pick up.
+  - They can move and jump.
+  - Any heavy is the fists' up heavy, which is the headbutt.
+- The timer pauses during hit-stop, like the other holds.
+- **Drawing:** a shuttle stuck cork-first in the top of the head, its feathers wobbling.
+
+### Glue Gun (90)
+
+- `effect` glue, `effectN` 120 (it was slow 45).
+- A glue hit sticks its target to the two nearest opponents of the shooter within 3 m on both axes (`GlueReach`), for 2 s. Only opponents are caught: never allies, and never the shooter. The nearest is the one with the smallest dx+dy, and the lower index wins ties.
+  - The target is stuck to the nearest one.
+  - The others are stuck to the target and slowed.
+- The pair is held by a rope 1.5 m long (`GlueRope`):
+  - Past that length, each partner is pulled back by half the excess.
+  - Whoever is moving away has their run speed halved.
+- The strand snaps (`StuckTo` becomes 0, but they stay slowed) when:
+  - the partner is knocked out or no longer active,
+  - the partner is unstuck, or
+  - the partner is stuck by something else.
+- With nobody else near, the target is only slowed.
+- The glue patch on the ground now slows for `GlueZoneSlow` (45).
+- **Drawing:**
+  - glue blobs with drips on the body;
+  - a sagging, swaying strand between partners, drawn once a pair. Its points reuse one `PackedVector2Array`, so nothing is allocated a frame.
+
+### Bowling Ball (3), and the hidden road roller (110)
+
+- The ball is now nearly player-sized:
+  - `size` 1.3 (it was 0.6);
+  - drawn `length` 1.4;
+  - `carry` 65 (it was 80).
+- **`ride` 45.** A rolling ball that runs into someone who isn't stuck scoops them up instead of hitting them:
+  - The rider sits on top of it and moves with it.
+  - The bowler is credited (`LastHitBy`).
+- The rider comes off in one of two ways:
+  - **The ball stops** or is no longer a moving roll: the rider is flung off in the ball's direction and takes the roll row's hit (14 damage).
+  - **A knockback hit** knocks them off, and that hit lands as usual.
+- A rider carried off the stage is the bowler's KO.
+- A ball that rolls into someone already stuck hits them as before.
+- **The THROW button** bowls hidden row 110, the "Bowled ball", which is the road roller:
+  - It starts at the feet and rolls fast (`vx` 0.42, life 75).
+  - It hits everyone in its path for 8 damage and flattens them for 60 frames (`effect` flatten).
+- Hits are credited to the Bowling Ball, so a flattened fighter's `stun_weapon` is 3. `FighterPainter.is_flat` therefore also treats a stun weapon as flat when its `thrownAs` row flattens.
+- **Drawing:**
+  - The ball is drawn as wide as its box. Its sprite has a margin, so it is scaled by `BALL_ART_FILL`.
+  - The roller has speed streaks behind it.
+  - A rider gets "WHEE!" and swirls.
+- `gen_weapons.py`:
+  - New column `ride` (the column count is now 113).
+  - New effects `tie` and `glue`.
+  - New check: "ride needs a shot that rolls".
+
+### Tests and goldens
+
+- **`OwnerPassV2StuckTests`** (C#, 11 tests) and its twin `client/tests/test_owner_pass_v2_stuck.gd` (12 tests). They cover:
+  - the shuttle sticking for 2 s;
+  - tied hands: no attack, throw or pickup, but move, jump and headbutt work;
+  - no re-sticking on someone stuck or immune;
+  - glue: the two nearest, the rope, opponents only, alone it only slows, and the strand snapping on a KO;
+  - riders: a hit knocks them off, the fling when the ball stops, and a ride off the stage counting as the bowler's KO;
+  - a ball rolling into a stuck fighter;
+  - the road roller;
+  - a rollback replay through a tie, a glue and a ride, which also checks that each new field is in the copy and the checksum.
+- **Updated:**
+  - `WeaponTests`: the roll test is now the scoop-and-fling test, the bullseye test uses the Sledgehammer, and the carry is 65.
+  - `GuardTrapWeaponTests`: the glue patch slow.
+  - `WeaponTableTests` and `test_weapon_table.gd`: 111 rows and ten hidden rows.
+  - `ArenaTests` and `test_protocol.gd`: the 36-byte fighter, the stuck bytes, and the new shared frame.
+  - `test_state_coverage.gd`: the three new statuses.
+  - `test_gen_weapons.py`: the new row count and a `ride` check.
+- **The input seed of `all_weapons_random_4p` is now 52** (it was 49):
+  - With 49, the Uzi (5) was never played.
+  - With 50, rows 103, 109 and 110 were never played.
+  - With 51, row 103 was never played.
+
+## 14e. Owner pass v2, review (2026-12-20)
+
+An adversarial review of batches 1 to 4. No sim rule changed, so the sim version stays 13, the arena protocol stays 10 and the goldens are as batch 4 left them.
+
+- **C# and GDScript.** Every changed sim function was compared side by side: the stun mash, the stuck timers, `Drain`, the tied headbutt, the Baseball Bat's crowd push, the Balti's daze, `Stick`/`Unstick`/`HandsTied`, the slip speed, the pad box, the thrown road roller and Belan, the aimed Ninja Stars and `ISqrt`, the RPG's lock, the growing Pichkari, the one-hole rule, mines bursting to make room, the Chicken's pop, the hovering and pulling hole, the sitting Anvil, `Quench`, `Scoop`/`Ride`/`Stuck`/`Glue`, the Dark Energy push apart and the burst rules. They match, including the order of random draws and integer division.
+- **State.** `Fighter.StuckFrames`, `StuckWeapon` and `StuckTo` are in the copy, the checksum and `ClearStatuses` after the bucket's fields, in both languages. `Prop.Target` is in the copy, the checksum (after `IgnoreTimer`) and `clear()`, and `Prop.FIELDS` is 18. No floats or other non-deterministic calls were added to either sim.
+- **Room STATE now carries what the new drawing reads.** These fields were drawn but not sent, so in a room:
+  - the Chicken was always drawn at its starting size, although it grows to 2.4 m;
+  - a mine's light never blinked faster towards its 5 s burst;
+  - the Pichkari's stream was always drawn a third long.
+
+  So each fighter gets a byte 36, the shots of the move so far (`BurstShots`, u8), and each prop gets bytes 18 and 19, its age (u16). A fighter is now 37 bytes and a prop 20. A full 15-fighter frame with 64 props is 1,848 bytes (was 1,675), and a 16-fighter one at most 1,885. The protocol stays 10, because batch 1 made the one bump for this pass and no frame of the new layout has shipped. The shared test frame was rewritten in `ArenaTests.cs` and `test_protocol.gd`, and there is a test each way for the new bytes. The relay README's STATE line now gives the 37 and 20 byte layout and the minimum protocol of 10.
+- **Still not sent:** a prop's vertical speed. In a room a thrown spear, pitchfork or trident is drawn level instead of tilted along its arc. This was already true of every arrow before the pass.
+- **Drawing performance.** The mash chevrons built a new three-point array every frame for each held fighter. They now reuse the view's `_tri`. The other new drawing reuses its arrays: `_zig`, `_strand`, the cached dashed circle and spiral arm, and particles capped at 400.
+  - Measured with `tools/shot_weapons.gd -- <folder> rooftops 8 --big --touch --size=2400x1080` on the same machine and day, best of three runs: HEAD before the pass took 2.68 ms of arena drawing a frame (2.68 to 3.92), and this tree 2.90 ms (2.90 to 4.76).
+  - The machine was slower than when the 2.3 ms reference was taken. Scaled to it, this tree is about 2.5 ms, under the 2.6 ms limit.
+  - Both runs made 383 draw calls and about 11,670 primitives.
+- **Checked and found sound:**
+  - Knock-outs and respawns while stuck, riding, bucketed, under an anvil or iced: `ClearStatuses` resets them, a sitting anvil goes once its victim is out or free, and a glue strand snaps when the partner is out.
+  - A rider carried off the stage is the bowler's ring-out.
+  - Only one black hole at a time: a second throw fizzles with the bomb and its supply kept, and Dark Energy removes a hole with no burst.
+  - The RPG: a target who is out leaves it flying straight, the target index is bounds-checked, and a missile batted back locks on to whoever fired it.
+  - Rollback: the new fields copy and hash.
+- **Left as they were**, noted in the batch reports:
+  - the CPU standing on its own timed mines;
+  - the Anvil on pass-through platforms;
+  - no measure run for rows 3, 41 and 90.

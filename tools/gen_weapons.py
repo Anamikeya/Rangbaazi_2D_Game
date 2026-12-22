@@ -42,7 +42,7 @@ NAMES = {
     "flight": ["none", "roll", "bullet", "bomb", "arrow", "thrown", "boomerang", "pad", "mine", "missile", "hole",
                "lob", "zone", "wall", "speaker", "gate", "drop", "decoy"],
     "effect": ["none", "slow", "chill", "root", "stun", "slip", "poison", "burn", "mark", "disarm", "reel", "leech", "swap",
-               "bucket", "flatten"],
+               "bucket", "flatten", "tie", "glue"],
     "sweet": ["none", "midattack", "tip", "pointblank", "strike", "streak", "direct", "longshot", "return",
               "airborne", "bounced", "back"],
     "defence": ["none", "bat", "break", "guard", "hold", "sweep"],
@@ -66,7 +66,7 @@ FLIGHT_DOCS = {
     "pad": "Lies on the stage: anyone touching it is bounced up. It never hits.",
     "mine": "Armed after a moment, it goes off on whoever touches it.",
     "missile": "Flies and steers at the nearest fighter who isn't its owner, and bursts.",
-    "hole": "Lands, pulls everyone near it in, then bursts.",
+    "hole": "Opens where it lands, rises, grows, pulls everyone in and hurts whoever is inside, then bursts.",
     "lob": "Arcs, lands on platforms, hits on touch, bounces if its row says so.",
     "zone": "An area on the ground that applies its row's effect to everyone in it.",
     "wall": "A solid block: pushes fighters out, stops shots, breaks.",
@@ -204,6 +204,35 @@ COLUMNS = [
     ("cpuBurst", "int", 0, "CpuBurst", "int"),
     # A swing that hits two or more fighters at once makes every one of those hits a sweet spot (the bat's home run).
     ("crowd", "bool", False, "Crowd", "bool"),
+    # Owner pass v2 (spec section 14).
+    # A thrown weapon that keeps its supply less one and lands as a pickup (the Belan's three throws).
+    ("rethrow", "bool", False, "Rethrow", "bool"),
+    # A crowd swing's home run: only its sweet-spot hits are sweet, with this base knockback; its other
+    # hits are a push at half damage (the Baseball Bat). 0: every crowd hit is sweet (spec 2.7).
+    ("crowdKb", "fix", 0, "CrowdKnockback", "Fix"),
+    # Each fresh press of an attack button or jump cuts a stun hold of this row's this many frames.
+    ("mash", "int", 0, "Mash", "int"),
+    # Poison under this percent of health left ticks only every dotSlowEvery frames.
+    ("dotFloor", "int", 0, "DotFloor", "int"),
+    ("dotSlowEvery", "int", 0, "DotSlowEvery", "int"),
+    # Each shot flies straight at an opponent picked at random, in any direction.
+    ("aim", "bool", False, "Aim", "bool"),
+    # A shot that grows: this much wider (and taller) by the end of its life, or a black hole's by the
+    # end of its pull (stored as half).
+    ("grow", "half", 0, "GrowHalf", "Fix"),
+    # A stream that grows: its box starts at a third of its length and is full after this many ticks.
+    ("growTicks", "int", 0, "GrowTicks", "int"),
+    # Owner pass v2, batch 3.
+    # A missile that locks on at launch to a fighter picked at random (Prop.Target) and steers only at them (the RPG).
+    ("lock", "bool", False, "Lock", "bool"),
+    # A shot that cancels any black hole it touches: both are gone, with no burst (Dark Energy).
+    ("quench", "bool", False, "Quench", "bool"),
+    # Its hits send each fighter away from the shot's middle, so a crowd is pushed apart to both sides.
+    ("apart", "bool", False, "Apart", "bool"),
+    # Owner pass v2, batch 4.
+    # A rolling shot that scoops up whoever it touches to ride on it for this many frames, then flings
+    # them off with its hit (the Bowling Ball).
+    ("ride", "int", 0, "Ride", "int"),
 ]
 
 # What a row in weapons.json may hold: the plain columns, plus the ones written in another form.
@@ -329,6 +358,18 @@ def validate(rows):
             raise Refused(f"{where}: leaves {leaves} needs zoneW, zoneH and zoneLife")
         if leaves == "pad" and not (r.get("size", 0) > 0 and r.get("zoneLife", 0) > 0):
             raise Refused(f"{where}: leaves pad needs size and zoneLife")
+        if ("zoneW" in r) != ("zoneH" in r):
+            raise Refused(f"{where}: zoneW and zoneH go together")
+        if r.get("dotFloor", 0) > 0 and r.get("dotSlowEvery", 0) <= 0:
+            raise Refused(f"{where}: dotFloor needs dotSlowEvery")
+        if r.get("grow", 0) > 0 and r.get("life", 0) <= 0 and not (r.get("flight") == "hole" and r.get("pullFrames", 0) > 0):
+            raise Refused(f"{where}: grow needs a life to grow over")
+        if r.get("lock") and not (r.get("flight") == "missile" and r.get("turn", 0) > 0):
+            raise Refused(f"{where}: lock needs a missile that turns")
+        if r.get("ride", 0) > 0 and r.get("flight") != "roll":
+            raise Refused(f"{where}: ride needs a shot that rolls")
+        if r.get("quench") and r.get("flight", "none") not in FLIES:
+            raise Refused(f"{where}: quench needs a shot that flies")
         if "ang" in r and not 0 <= r["ang"] <= 90:
             raise Refused(f"{where}: ang is 0 to 90 whole degrees")
         if "sweetAng" in r and not 0 <= r["sweetAng"] <= 90:

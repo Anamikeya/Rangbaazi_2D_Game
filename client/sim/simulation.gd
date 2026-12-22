@@ -20,7 +20,11 @@ const TICKS_PER_SECOND := 60
 ## finishes with heavies.
 ## 12: fun pass v1: the Balti's bucket, hammers that flatten, the bats' crowd hits and one supply a
 ## swing, a black hole that pulls over the whole map but never its thrower's side.
-const SIM_VERSION := 12
+## 13: owner pass v2 (combat spec v0.4, section 14): new weapon numbers, the Balti's daze, the
+## batch 2 rules, and the black hole that rises, grows and takes everyone, Dark Energy that cancels
+## it, and the RPG's lock (Prop.target).
+## 14: the big level is 40 m wide (5/4 of the normal one), not 48.
+const SIM_VERSION := 14
 
 ## Most fighters in one match: online rooms hold up to 15 players (one spare slot).
 const MAX_FIGHTERS := 16
@@ -63,14 +67,21 @@ static func advance(state: GameState, rules: MatchRules, inputs: PackedInt32Arra
 			_sprays(state, frozen, rules)
 		if rules.weapons:
 			_update_props(state, frozen, rules)
+		if rules.weapons:
+			_stuck(state, frozen, rules)
 		if rules.hazards:
 			_apply_hazards(state, rules)
+		var ring := ring_half(rules, state.frame) # the same for everyone this frame
 		for i in fighters.size():
-			_end_plunge_on_landing(fighters[i], rules.tuning)
-			_free_if_airborne(fighters[i])
-			if rules.weapons:
+			var f := fighters[i]
+			# Each call below does nothing for a fighter its guard rules out: asked here first.
+			if f.action == A_ATTACK and f.grounded:
+				_end_plunge_on_landing(f, rules.tuning)
+			if f.stun_weapon != 0:
+				_free_if_airborne(f)
+			if rules.weapons and f.weapon != Weapons.NONE:
 				_return_on_fall(state, i, rules)
-			_check_blast_zone(state, i, rules)
+			_check_blast_zone(state, i, rules, ring)
 		_check_match_over(state, rules)
 	state.frame += 1
 
@@ -122,6 +133,13 @@ static func hurtbox(f: Fighter, t: FighterTuning) -> FxRect:
 	return FxRect.new(f.pos_x - t.half_width, f.pos_y, f.pos_x + t.half_width, f.pos_y + t.height)
 
 
+## box.overlaps(hurtbox(f, t)) without making the hurtbox: the same integer comparisons.
+static func body_overlaps(box: FxRect, f: Fighter, t: FighterTuning) -> bool:
+	var x := f.pos_x
+	var y := f.pos_y
+	return box.min_x < x + t.half_width and x - t.half_width < box.max_x and box.min_y < y + t.height and y < box.max_y
+
+
 ## Steps one fighter. Returns true if it spent this frame frozen in hit-stop.
 static func _update_fighter(state: GameState, f: Fighter, index: int, input: int, rules: MatchRules) -> bool:
 	var t := rules.tuning
@@ -157,6 +175,14 @@ static func _update_fighter(state: GameState, f: Fighter, index: int, input: int
 		f.bucket_frames = maxi(0, f.bucket_frames - Weapons.BUCKET_PRESS_FRAMES)
 		if f.bucket_frames == 0:
 			_drop_bucket(state, index, f.facing, Weapons.BUCKET_DROP_VX, 0, rules)
+	# Owner pass v2: a stun hold whose weapon has mash (the Anvil, the Freeze Ray's ice, the Banana
+	# Peel) is cut that much by each fresh press of an attack button or jump. It ends on the next
+	# count down, as any stun does.
+	if f.action == A_STUNNED and f.stun_weapon != 0 and f.root_frames == 0 \
+			and (pressed & (Buttons.LIGHT | Buttons.HEAVY | Buttons.JUMP)) != 0:
+		var mash: int = WeaponTable.ROWS[f.stun_weapon][WeaponTable.C_MASH]
+		if mash > 0:
+			f.hitstun_frames = maxi(1, f.hitstun_frames - mash)
 
 	var gravity := true
 	match f.action:
@@ -217,8 +243,16 @@ static func _tick_timers(state: GameState, f: Fighter, index: int, rules: MatchR
 		f.bucket_frames -= 1
 		if f.bucket_frames == 0:
 			_drop_bucket(state, index, f.facing, Weapons.BUCKET_DROP_VX, 0, rules)
+	# Stuck (owner pass v2, batch 4): counts down, then can't be stuck again until it has counted back
+	# up to 0. A rider's ride counts in _stuck, which flings them off at its end.
+	if f.stuck_frames < 0:
+		f.stuck_frames += 1
+	elif f.stuck_frames > 0 and f.stuck_to >= 0:
+		f.stuck_frames -= 1
+		if f.stuck_frames == 0:
+			_unstick(f)
 	if f.dot_frames > 0:
-		if (state.frame + index) % WeaponTable.ROWS[f.dot_weapon][WeaponTable.C_DOT_EVERY] == 0:
+		if (state.frame + index) % _dot_every(f, rules) == 0:
 			_dot_tick(state, f, index, rules)
 		f.dot_frames -= 1
 		if f.dot_frames == 0:
@@ -226,23 +260,42 @@ static func _tick_timers(state: GameState, f: Fighter, index: int, rules: MatchR
 			f.dot_weapon = 0
 
 
+## How often a fighter's poison or burn ticks: its row's dotEvery, or, for a row with a dotFloor
+## (the Blow Darts), its slower dotSlowEvery once the fighter has less than that percent of their
+## health left (owner pass v2). It never stops, so it can still knock out.
+static func _dot_every(f: Fighter, rules: MatchRules) -> int:
+	var row := WeaponTable.ROWS[f.dot_weapon]
+	var floor_pct: int = row[WeaponTable.C_DOT_FLOOR]
+	var ko := rules.ko_josh()
+	if floor_pct > 0 and (ko - f.josh) * 100 < floor_pct * ko:
+		return row[WeaponTable.C_DOT_SLOW_EVERY]
+	return row[WeaponTable.C_DOT_EVERY]
+
+
 ## One poison or burn tick: 1 damage, and nothing else a hit does (no knockback, hitstun, hit-stop,
 ## rage, mark or hit count). It goes through the hidden second wind, can trigger Guts, and goes into
 ## the poisoner's record. It takes the KO credit only when nobody else holds it, so poison never
 ## steals a ring-out from whoever launched the victim; a fighter's own poison never takes it.
 static func _dot_tick(state: GameState, f: Fighter, index: int, rules: MatchRules) -> void:
-	var damage := Weapons.DOT_DAMAGE
+	_drain(state, f, index, Weapons.DOT_DAMAGE, f.dot_by, f.dot_weapon, rules)
+
+
+## Damage with nothing else a hit does, as a poison tick or a black hole's bite (owner pass v2, batch
+## 3) takes: through the hidden second wind, maybe triggering Guts, into the record of by1 (1 + a
+## fighter, or 0 for nobody), who takes the KO credit only when nobody else holds it. A fighter's own
+## never takes it.
+static func _drain(state: GameState, f: Fighter, index: int, damage: int, by1: int, weapon: int, rules: MatchRules) -> void:
 	var absorbed := mini(f.shield, damage)
 	f.shield -= absorbed
 	f.josh = mini(rules.max_josh, f.josh + damage - absorbed)
-	var by := f.dot_by - 1
+	var by := by1 - 1
 	if by >= 0 and by != index:
-		if f.last_hit_timer == 0 or f.last_hit_by == 0 or f.last_hit_by == f.dot_by or f.last_hit_by == index + 1:
-			f.last_hit_by = f.dot_by
+		if f.last_hit_timer == 0 or f.last_hit_by == 0 or f.last_hit_by == by1 or f.last_hit_by == index + 1:
+			f.last_hit_by = by1
 			f.last_hit_timer = rules.ko_credit_frames
-			f.last_hit_weapon = f.dot_weapon
+			f.last_hit_weapon = weapon
 			f.last_hit_sweet = false
-		_record_hit(state, by, f.dot_weapon, damage, false)
+		_record_hit(state, by, weapon, damage, false)
 	if rules.guts and not f.guts_used and f.josh >= rules.guts_josh:
 		f.guts_used = true
 		f.guts_timer = rules.guts_delay_frames
@@ -299,6 +352,11 @@ static func _handle_control(state: GameState, f: Fighter, input: int, pressed: i
 		# Blind: no attacks, throws or pickups. Only the recovery, to get back from off a ledge.
 		if (pressed & Buttons.HEAVY) != 0 and (input & Buttons.UP) != 0 and not f.grounded:
 			move = _heavy_for(f, input, dir)
+	elif hands_tied(f):
+		# Hands tied (the Badminton shuttle, owner pass v2): no attacks, throws or pickups. Any heavy
+		# is a headbutt, the fists' up heavy (also the recovery, so once in the air).
+		if (pressed & Buttons.HEAVY) != 0:
+			move = _heavy_for(f, Buttons.UP, 0)
 	elif f.weapon != Weapons.NONE:
 		move = _armed_move(f, input, pressed)
 	elif rules.flurry and (pressed & both) == both and (input & Buttons.UP) == 0:
@@ -576,7 +634,7 @@ static func _resolve_hits(state: GameState, frozen: Array[bool], rules: MatchRul
 		if not first:
 			for i in props.size():
 				var p := props[i]
-				if not Weapons.breakable(p) or (p.owner >= 0 and allies(rules, a, p.owner)):
+				if p.kind != Weapons.PROP_SHOT or not Weapons.breakable(p) or (p.owner >= 0 and allies(rules, a, p.owner)):
 					continue
 				if not hitbox.overlaps(prop_box(p)):
 					continue
@@ -592,10 +650,10 @@ static func _resolve_hits(state: GameState, frozen: Array[bool], rules: MatchRul
 		var first_dist := 0
 		for d in n:
 			var def := fighters[d]
+			if not body_overlaps(hitbox, def, t):
+				continue
 			if allies(rules, a, d) or not def.is_active():
 				continue # nobody hits a teammate, fists included
-			if not hitbox.overlaps(hurtbox(def, t)):
-				continue
 			var parried := in_parry_window(def, t)
 			if not parried and is_intangible(def, t):
 				continue # dodged: the attack can still hit later
@@ -741,6 +799,26 @@ static func is_hidden(state: GameState, rules: MatchRules, fighter: int) -> bool
 	return false
 
 
+## The props is_hidden looks at: the zones whose row hides (clouds), in slot order.
+static func hiding_clouds(state: GameState) -> Array[Prop]:
+	var out: Array[Prop] = []
+	for p in state.props:
+		if p.kind != Weapons.PROP_SHOT or p.shot != Weapons.SHOT_ZONE or WeaponTable.ROWS[Weapons.shot_row(p)][WeaponTable.C_HIDES] == 0:
+			continue
+		out.append(p)
+	return out
+
+
+## is_hidden for an active fighter, given hiding_clouds(state).
+static func hidden_in(clouds: Array[Prop], f: Fighter, rules: MatchRules) -> bool:
+	var mx := f.pos_x
+	var my := f.pos_y + rules.tuning.height / 2
+	for p in clouds:
+		if prop_box(p).contains(mx, my):
+			return true
+	return false
+
+
 ## A swing or blast blocked by a guard: the attacker's move has connected and it is pushed back, both
 ## freeze for the shortest hit-stop, and the guard's weapon loses one.
 static func _apply_block(atk: Fighter, def: Fighter, rules: MatchRules) -> void:
@@ -874,7 +952,15 @@ static func _apply_hit(state: GameState, attacker: int, target: int, move: int, 
 		weapon = atk.weapon
 		hit.flags(WeaponTable.ROWS[row_id])
 		_melee_weapon_hit(atk, def, WeaponTable.ROWS[row_id], hit, spend, rules)
-		if crowd and not hit.sweet:
+		var crowd_kb: int = WeaponTable.ROWS[row_id][WeaponTable.C_CROWD_KB]
+		if crowd and crowd_kb != 0:
+			# Owner pass v2 (the Baseball Bat): in a crowd only a sweet-spot hit is the home run,
+			# with the row's bigger launch; the rest are a push at half damage.
+			if hit.sweet:
+				hit.base_knockback = crowd_kb
+			else:
+				hit.damage = hit.damage * Weapons.CROWD_PUSH_PERCENT / 100
+		elif crowd and not hit.sweet:
 			_sweet_hit(WeaponTable.ROWS[row_id], hit)
 	if def.bucket_frames > 0 and weapon != WeaponTable.BALTI:
 		if not hit.sweet:
@@ -983,6 +1069,8 @@ static func _land_hit(state: GameState, attacker: int, target: int, hit: Hit, si
 		def.dodge_cooldown = rules.tuning.dodge_cooldown_frames
 	def.root_frames = 0 # a hit with knockback ends any hold
 	def.stun_weapon = 0
+	if def.stuck_frames > 0 and def.stuck_to < 0:
+		_unstick(def) # and knocks a rider off their ball
 	if hit.effect == WeaponTable.EFFECT_REEL:
 		side = -side # reeled in: launched towards the attacker
 
@@ -1069,12 +1157,28 @@ static func _apply_effect(state: GameState, attacker: int, target: int, hit: Hit
 				swinger.streak_target = 0
 			if not def.grounded:
 				return false
-			if def.action == A_ATTACK:
+			if can_hold:
+				# Owner pass v2: dazed (a stun hold) for the bucket's first 0.75 s.
+				_stun(def, Weapons.BUCKET_DAZE_FRAMES, hit.weapon, rules)
+				def.stun_immune = Weapons.BUCKET_DAZE_FRAMES + Weapons.HOLD_IMMUNE_FRAMES
+			elif def.action == A_ATTACK:
 				def.action = A_IDLE # the bucket cuts their swing short
 				def.move = MoveData.Id.NONE
 				def.flurry_next = MoveData.Id.NONE
 				def.action_frame = 0
 			return true
+		WeaponTable.EFFECT_TIE:
+			# The Badminton shuttle sticks on the head (owner pass v2, batch 4): hands tied for n frames,
+			# but they still move, jump and headbutt. Only on someone nothing is stuck to.
+			if def.stuck_frames == 0 and attacker != target:
+				_stick(def, n, hit.weapon, attacker + 1)
+			return false
+		WeaponTable.EFFECT_GLUE:
+			# Slowed, and glued to the nearest opponents of the shooter (owner pass v2, batch 4).
+			def.slow_frames = maxi(def.slow_frames, n)
+			if def.stuck_frames == 0 and attacker != target:
+				_glue(state, attacker, target, n, hit.weapon, rules)
+			return false
 		WeaponTable.EFFECT_FLATTEN:
 			# A hammer on someone standing flattens them: a stun hold, no knockback. In the air, or
 			# still stun-immune from the last one, it is an ordinary launch.
@@ -1084,6 +1188,25 @@ static func _apply_effect(state: GameState, attacker: int, target: int, hit: Hit
 			def.stun_immune = n + Weapons.HOLD_IMMUNE_FRAMES
 			return true
 	return false
+
+
+## Stuck by weapon for frames, to `to` (see Fighter.stuck_to).
+static func _stick(f: Fighter, frames: int, weapon: int, to: int) -> void:
+	f.stuck_frames = frames
+	f.stuck_weapon = weapon
+	f.stuck_to = to
+
+
+## No longer stuck, and nothing sticks for HOLD_IMMUNE_FRAMES (stuck_frames counts up from below 0).
+static func _unstick(f: Fighter) -> void:
+	f.stuck_frames = -Weapons.HOLD_IMMUNE_FRAMES
+	f.stuck_weapon = 0
+	f.stuck_to = 0
+
+
+## Hands tied: stuck by a row whose effect is tie (the Badminton shuttle on the head).
+static func hands_tied(f: Fighter) -> bool:
+	return f.stuck_frames > 0 and WeaponTable.ROWS[f.stuck_weapon][WeaponTable.C_EFFECT] == WeaponTable.EFFECT_TIE
 
 
 ## The bucket comes off: a loose Balti flying off at (vx * side, vy), which the wearer can't pick
@@ -1140,10 +1263,12 @@ static func _add_slow(f: Fighter, frames: int) -> void:
 
 
 ## A slip: a stun hold, sliding the way the fighter faces at 0.3 m a frame, which ground friction
-## brings to a stop in about 2.3 m. Off a ledge the hold ends (_free_if_airborne).
+## brings to a stop in about 2.3 m, and faster by 1.5x the speed they were moving at (owner pass v2:
+## someone running slides much further). Off a ledge the hold ends (_free_if_airborne).
 static func _slip(f: Fighter, frames: int, weapon: int, rules: MatchRules) -> void:
+	var moving := absi(f.vel_x)
 	_stun(f, frames, weapon, rules)
-	f.vel_x = Weapons.SLIP_SPEED * f.facing
+	f.vel_x = (Weapons.SLIP_SPEED + moving * Weapons.SLIP_RUN_PERCENT / 100) * f.facing
 
 
 ## The disarm: the target's weapon drops at its feet as a loose weapon with the supply it had,
@@ -1191,7 +1316,7 @@ static func _stun(f: Fighter, frames: int, weapon: int, rules: MatchRules) -> vo
 	f.stun_weapon = weapon
 
 
-static func _check_blast_zone(state: GameState, index: int, rules: MatchRules) -> void:
+static func _check_blast_zone(state: GameState, index: int, rules: MatchRules, ring: int) -> void:
 	var fighters := state.fighters
 	var f := fighters[index]
 	if not f.is_active():
@@ -1201,7 +1326,7 @@ static func _check_blast_zone(state: GameState, index: int, rules: MatchRules) -
 	if not spent and rules.stage.blast_zone.contains(f.pos_x, f.pos_y):
 		# The ring (battle royale): outside it Josh rises, and at the most it can be (ko_josh) the
 		# fighter is rung out as if they had left the blast zone. A dodge is no protection.
-		if rules.ring_close_frames <= 0 or absi(f.pos_x) <= ring_half(rules, state.frame):
+		if rules.ring_close_frames <= 0 or absi(f.pos_x) <= ring:
 			return
 		if state.frame % rules.ring_tick_frames == 0 and f.josh < rules.ko_josh():
 			f.josh += 1
@@ -1368,9 +1493,9 @@ static func _apply_hazards(state: GameState, rules: MatchRules) -> void:
 		var zone := stage.hazard_zones[k]
 		for i in fighters.size():
 			var f := fighters[i]
-			if not f.is_active() or is_intangible(f, rules.tuning):
+			if not body_overlaps(zone, f, rules.tuning):
 				continue
-			if not zone.overlaps(hurtbox(f, rules.tuning)):
+			if not f.is_active() or is_intangible(f, rules.tuning):
 				continue
 			match stage.hazard_kinds[k]:
 				Hazards.LAUNCH:
@@ -1494,14 +1619,16 @@ static func _spawn(f: Fighter, index: int, rules: MatchRules) -> void:
 
 
 ## A prop's box: its position is its bottom centre. A zone or a wall is as wide and as tall as its
-## row says; every other prop is a square.
+## row says, and so is a pad whose row gives it a width (the Trampoline, owner pass v2); every other
+## prop is a square.
 static func prop_box(p: Prop) -> FxRect:
 	if p.kind != Weapons.PROP_SHOT:
 		return FxRect.new(p.pos_x - Weapons.BOX_HALF, p.pos_y, p.pos_x + Weapons.BOX_HALF, p.pos_y + Weapons.BOX_HALF * 2)
-	if p.shot == Weapons.SHOT_ZONE or p.shot == Weapons.SHOT_WALL:
+	if p.shot == Weapons.SHOT_ZONE or p.shot == Weapons.SHOT_WALL or p.shot == Weapons.SHOT_PAD:
 		var row := WeaponTable.ROWS[Weapons.shot_row(p)]
-		var half_w: int = row[WeaponTable.C_ZONE_W] / 2
-		return FxRect.new(p.pos_x - half_w, p.pos_y, p.pos_x + half_w, p.pos_y + row[WeaponTable.C_ZONE_H])
+		if p.shot != Weapons.SHOT_PAD or row[WeaponTable.C_ZONE_W] > 0:
+			var half_w: int = row[WeaponTable.C_ZONE_W] / 2
+			return FxRect.new(p.pos_x - half_w, p.pos_y, p.pos_x + half_w, p.pos_y + row[WeaponTable.C_ZONE_H])
 	var h := Weapons.shot_half(p)
 	return FxRect.new(p.pos_x - h, p.pos_y, p.pos_x + h, p.pos_y + h * 2)
 
@@ -1531,16 +1658,22 @@ static func _fire_shots(state: GameState, frozen: Array[bool], rules: MatchRules
 		var hand_y := f.pos_y + Weapons.HAND_HEIGHT
 		if row_id == 0:
 			# A weapon thrown as a hidden row (the Gas Cylinder, Charpai and Spear) fires that row's
-			# shot instead of a plain thrown prop.
+			# shot instead of a plain thrown prop; a row that rolls (the Bowling Ball's road roller)
+			# from the feet.
 			var thrown_as: int = WeaponTable.ROWS[f.weapon][WeaponTable.C_THROWN_AS]
 			var placed := false
 			if thrown_as > 0:
 				var shot := WeaponTable.ROWS[thrown_as]
-				placed = _add_shot(state, shot[WeaponTable.C_FLIGHT], thrown_as, i, hand_x, hand_y - shot[WeaponTable.C_SIZE],
-						shot[WeaponTable.C_VX] * f.facing, shot[WeaponTable.C_VY], false, shot[WeaponTable.C_FUSE], 0)
+				var feet: bool = shot[WeaponTable.C_FEET] != 0
+				var from_y: int = f.pos_y if feet else hand_y - shot[WeaponTable.C_SIZE]
+				placed = _add_shot(state, shot[WeaponTable.C_FLIGHT], thrown_as, i, hand_x, from_y,
+						shot[WeaponTable.C_VX] * f.facing, shot[WeaponTable.C_VY], feet and f.grounded, shot[WeaponTable.C_FUSE], 0, rules)
 			else:
+				# A rethrow weapon (the Belan) flies with its supply less one, and lands as a pickup
+				# while it has any (_end_shot): its last throw is gone.
+				var carried := maxi(0, f.weapon_supply - 1) if WeaponTable.ROWS[f.weapon][WeaponTable.C_RETHROW] != 0 else 0
 				placed = _add_shot(state, Weapons.SHOT_THROWN, f.weapon, i, hand_x, hand_y - Weapons.THROWN_HALF,
-						Weapons.THROW_VX * f.facing, Weapons.THROW_VY, false, 0, 0)
+						Weapons.THROW_VX * f.facing, Weapons.THROW_VY, false, 0, carried, rules)
 			if not placed:
 				continue # no room for it: it stays in the hand
 			f.weapon = Weapons.NONE
@@ -1573,7 +1706,7 @@ static func _fire_shots(state: GameState, frozen: Array[bool], rules: MatchRules
 			var also_feet: bool = also[WeaponTable.C_FEET] != 0
 			var also_y: int = f.pos_y if also_feet else hand_y - also[WeaponTable.C_SIZE]
 			_add_shot(state, also[WeaponTable.C_FLIGHT], fires, i, hand_x, also_y, also[WeaponTable.C_VX] * f.facing, also[WeaponTable.C_VY],
-					also_feet and f.grounded, also[WeaponTable.C_FUSE], 0)
+					also_feet and f.grounded, also[WeaponTable.C_FUSE], 0, rules)
 
 
 ## Releases a row's shot: from the hand, or at the feet. A use fires the row's pellets (one, or the
@@ -1604,9 +1737,17 @@ static func _shoot(state: GameState, f: Fighter, index: int, row: PackedInt64Arr
 	var weapon: int = row[WeaponTable.C_ID] if row[WeaponTable.C_CREDIT] != row[WeaponTable.C_ID] else f.weapon
 	var placed := false
 	for pellet in row[WeaponTable.C_PELLETS]:
-		var vy: int = row[WeaponTable.C_VY] + _spread(row, shot, pellet, f.weapon_supply)
-		if _add_shot(state, flight, weapon, index, at[0], at[1], row[WeaponTable.C_VX] * f.facing, vy,
-				feet and f.grounded, Weapons.start_timer(row), carried):
+		var vx: int = row[WeaponTable.C_VX] * f.facing
+		var vy: int = row[WeaponTable.C_VY]
+		if row[WeaponTable.C_AIM] != 0:
+			var v := _aim_at(state, rules, index, at[0], at[1] + row[WeaponTable.C_SIZE], row[WeaponTable.C_VX])
+			if not v.is_empty():
+				vx = v[0]
+				vy = v[1]
+		vy += _spread(row, shot, pellet, f.weapon_supply)
+		var target := _lock_target(state, rules, index) if row[WeaponTable.C_LOCK] != 0 else 0
+		if _add_shot(state, flight, weapon, index, at[0], at[1], vx, vy,
+				feet and f.grounded, Weapons.start_timer(row), carried, rules, target):
 			placed = true
 	if not placed:
 		return
@@ -1615,6 +1756,82 @@ static func _shoot(state: GameState, f: Fighter, index: int, row: PackedInt64Arr
 		f.weapon_supply = 0
 	elif spend_use and f.weapon_supply > 0:
 		f.weapon_supply -= 1
+
+
+## An aimed shot (a row with aim: the Ninja Stars, owner pass v2) flies straight at the middle of
+## an opponent picked at random from the match's stream: any active fighter not on the shooter's side
+## and not hidden in a cloud, in any direction, at the row's speed. [vx, vy], or empty with nobody to
+## aim at (it flies straight ahead and draws nothing from the stream).
+static func _aim_at(state: GameState, rules: MatchRules, index: int, from_x: int, from_y: int, speed: int) -> PackedInt64Array:
+	var fighters := state.fighters
+	var count := 0
+	for d in fighters.size():
+		if _aim_target(state, rules, index, d):
+			count += 1
+	if count == 0:
+		return PackedInt64Array()
+	var pick := _rand_range(state, 0, count)
+	for d in fighters.size():
+		if not _aim_target(state, rules, index, d):
+			continue
+		if pick > 0:
+			pick -= 1
+			continue
+		var dx := fighters[d].pos_x - from_x
+		var dy := fighters[d].pos_y + rules.tuning.height / 2 - from_y
+		var length := isqrt(dx * dx + dy * dy)
+		if length == 0:
+			return PackedInt64Array()
+		return PackedInt64Array([speed * dx / length, speed * dy / length])
+	return PackedInt64Array()
+
+
+static func _aim_target(state: GameState, rules: MatchRules, index: int, d: int) -> bool:
+	return not allies(rules, index, d) and state.fighters[d].is_active() and not is_hidden(state, rules, d)
+
+
+## The fighter a locked missile (the RPG, owner pass v2) steers at, as 1 + their index, or 0 with
+## nobody to aim at: of the opponents an aimed shot could pick (_aim_target), the one left if there is
+## one; with two or more, its own shooter 1 time in Weapons.LOCK_SELF_ODDS, else one of them, both
+## drawn from the match's stream.
+static func _lock_target(state: GameState, rules: MatchRules, index: int) -> int:
+	var fighters := state.fighters
+	var count := 0
+	for d in fighters.size():
+		if _aim_target(state, rules, index, d):
+			count += 1
+	if count == 0:
+		return 0
+	var pick := 0
+	if count > 1:
+		if _rand_range(state, 0, Weapons.LOCK_SELF_ODDS) == 0:
+			return index + 1
+		pick = _rand_range(state, 0, count)
+	for d in fighters.size():
+		if not _aim_target(state, rules, index, d):
+			continue
+		if pick == 0:
+			return d + 1
+		pick -= 1
+	return 0
+
+
+## The floor of the square root of a non-negative int, bit by bit (Math32.ISqrt; no floats).
+static func isqrt(n: int) -> int:
+	if n <= 0:
+		return 0
+	var result := 0
+	var bit := 1 << 62
+	while bit > n:
+		bit >>= 2
+	while bit != 0:
+		if n >= result + bit:
+			n -= result + bit
+			result = (result >> 1) + bit
+		else:
+			result >>= 1
+		bit >>= 2
+	return result
 
 
 ## Where a row's shot starts, [x, y]: from the hand, or at the feet for a row that rolls or is put
@@ -1675,7 +1892,7 @@ static func _detonate(state: GameState, f: Fighter, index: int, row: PackedInt64
 		_explode(state, k, -1, rules)
 		burst = true
 	if not burst and not _add_shot(state, Weapons.SHOT_DECOY, row[WeaponTable.C_ID], index, hand_x, f.pos_y, 0, 0, f.grounded,
-			row[WeaponTable.C_LIFE], Weapons.decoy_looks(state)):
+			row[WeaponTable.C_LIFE], Weapons.decoy_looks(state), rules):
 		return
 	if f.weapon_supply > 0:
 		f.weapon_supply -= 1
@@ -1808,6 +2025,11 @@ static func _sprays(state: GameState, frozen: Array[bool], rules: MatchRules) ->
 		var box := active_hitbox(f, t)
 		if box == null:
 			continue
+		var spray_row := WeaponTable.ROWS[row_id]
+		if spray_row[WeaponTable.C_GROW_TICKS] > 0 and spray_row[WeaponTable.C_BOTH] == 0:
+			# A stream that grows (the Pichkari, owner pass v2) reaches only as far as it has grown.
+			box = FxRect.new(f.pos_x + spray_row[WeaponTable.C_BOX_NEAR] * f.facing, box.min_y,
+					f.pos_x + Weapons.spray_far(spray_row, f.burst_shots) * f.facing, box.max_y)
 		who.append(a)
 		boxes.append(box)
 		xs.append(f.pos_x)
@@ -1844,6 +2066,8 @@ static func _sprays(state: GameState, frozen: Array[bool], rules: MatchRules) ->
 				var step := drift
 				if not def.grounded:
 					var cap := t.air_speed * Weapons.AIR_DRIFT_PERCENT / 100
+					if def.slow_frames > 0:
+						cap = cap / 2 # owner pass v2: slowed, the cap is on their halved speed, so they can still fly back
 					step = clampi(step, -cap, cap)
 				def.pos_x += _drift_by((def.pos_x - ax) * facing, step) * facing
 			var lift: int = row[WeaponTable.C_LIFT]
@@ -1897,7 +2121,7 @@ static func _spray_touches(state: GameState, rules: MatchRules, a: int, d: int, 
 		return false
 	if row[WeaponTable.C_ARMED_ONLY] != 0 and def.weapon == Weapons.NONE:
 		return false
-	if not box.overlaps(hurtbox(def, rules.tuning)):
+	if not body_overlaps(box, def, rules.tuning):
 		return false
 	if guarding(def) and WeaponTable.ROWS[Weapons.row_of_move(def.move)][WeaponTable.C_DEFENCE] == WeaponTable.DEFENCE_HOLD and faces_toward(def, ax):
 		return false
@@ -1924,8 +2148,12 @@ static func _spread(row: PackedInt64Array, shot: int, pellet: int, supply: int) 
 
 ## Puts a shot on the stage. False when there is no slot for it (it fizzles). A placed prop first
 ## makes room under its owner's limits: a second speaker removes the first, a third gate closes the
-## oldest, and at the placed limit their oldest placed prop vanishes without bursting.
-static func _add_shot(state: GameState, kind: int, weapon: int, owner: int, at_x: int, at_y: int, vx: int, vy: int, grounded: bool, timer: int, supply: int) -> bool:
+## oldest, and at the placed limit their oldest placed prop goes (_make_placed_room). Only one black
+## hole is ever on the stage (owner pass v2, batch 3): while one is out, another fizzles, so nothing
+## is spent and the bomb stays in the hand.
+static func _add_shot(state: GameState, kind: int, weapon: int, owner: int, at_x: int, at_y: int, vx: int, vy: int, grounded: bool, timer: int, supply: int, rules: MatchRules, target := 0) -> bool:
+	if kind == Weapons.SHOT_HOLE and hole_out(state):
+		return false
 	if WeaponTable.PLACED[kind]:
 		var own := Weapons.flight_limit(kind)
 		if own > 0:
@@ -1933,7 +2161,7 @@ static func _add_shot(state: GameState, kind: int, weapon: int, owner: int, at_x
 			while found[1] >= own:
 				state.props[found[0]].clear()
 				found = _oldest_placed(state, owner, kind)
-		_make_placed_room(state, owner)
+		_make_placed_room(state, owner, rules)
 	var slot := _free_slot(state, true, owner)
 	if slot < 0:
 		return false
@@ -1950,16 +2178,29 @@ static func _add_shot(state: GameState, kind: int, weapon: int, owner: int, at_x
 	p.vel_y = vy
 	p.grounded = grounded
 	p.timer = timer # a fuse, a mine's arming, a pad's life
+	p.target = target
 	return true
 
 
+## Whether a black hole is on the stage, flying or open.
+static func hole_out(state: GameState) -> bool:
+	for q in state.props:
+		if q.kind == Weapons.PROP_SHOT and q.shot == Weapons.SHOT_HOLE:
+			return true
+	return false
+
+
 ## Under a fighter's placed-prop limit, room for one more: at the limit, their oldest vanishes without
-## bursting.
-static func _make_placed_room(state: GameState, owner: int) -> void:
+## bursting, except a mine with a blast, which bursts where it lies (owner pass v2).
+static func _make_placed_room(state: GameState, owner: int, rules: MatchRules) -> void:
 	var limit := Weapons.placed_limit(state.fighters.size())
 	var found := _oldest_placed(state, owner)
 	while found[1] >= limit:
-		state.props[found[0]].clear()
+		var p := state.props[found[0]]
+		if p.shot == Weapons.SHOT_MINE and WeaponTable.ROWS[Weapons.shot_row(p)][WeaponTable.C_BLAST] > 0:
+			_explode(state, found[0], -1, rules)
+		else:
+			p.clear()
 		found = _oldest_placed(state, owner)
 
 
@@ -2121,6 +2362,9 @@ static func _move_shot(state: GameState, index: int, rules: MatchRules) -> void:
 			if row[WeaponTable.C_REHIT] > 0 and p.age % row[WeaponTable.C_REHIT] == 0:
 				p.hit_mask = 0 # every so often it forgets who it has hit (the Chicken)
 			if p.age >= row[WeaponTable.C_LIFE]:
+				if row[WeaponTable.C_BLAST] > 0:
+					_explode(state, index, -1, rules) # it pops at the end of its run (the Chicken)
+					return
 				if row[WeaponTable.C_REST] == 0:
 					p.clear()
 					return
@@ -2140,19 +2384,24 @@ static func _move_shot(state: GameState, index: int, rules: MatchRules) -> void:
 				p.clear()
 				return
 		Weapons.SHOT_BOMB, Weapons.SHOT_HOLE:
-			p.timer -= 1
-			var flying := not p.grounded
-			var down := maxi(p.vel_y - row[WeaponTable.C_GRAV], -Weapons.MAX_FALL) # the speed it comes down with
-			_fall(p, rules.stage, row[WeaponTable.C_GRAV], true)
-			# A bomb that bounces (the Grenade Launcher) counts its floor bounces in hits; after the
-			# last it lies and slides like any bomb.
-			if p.grounded and flying and p.shot == Weapons.SHOT_BOMB and p.hits < row[WeaponTable.C_BOUNCES]:
-				p.hits += 1
-				_bounce_off_floor(p, row, down)
-			elif p.grounded:
-				p.vel_x = Fx.move_toward(p.vel_x, 0, Weapons.GROUND_BRAKE)
-			if p.grounded and row[WeaponTable.C_LAND] != 0:
-				p.timer = 0 # it bursts where it comes down (the Chakla)
+			if p.shot == Weapons.SHOT_HOLE and p.timer <= row[WeaponTable.C_PULL_FRAMES]:
+				_hover_hole(p, row)
+			else:
+				p.timer -= 1
+				var flying := not p.grounded
+				var down := maxi(p.vel_y - row[WeaponTable.C_GRAV], -Weapons.MAX_FALL) # the speed it comes down with
+				_fall(p, rules.stage, row[WeaponTable.C_GRAV], true)
+				# A bomb that bounces (the Grenade Launcher) counts its floor bounces in hits; after the
+				# last it lies and slides like any bomb.
+				if p.grounded and flying and p.shot == Weapons.SHOT_BOMB and p.hits < row[WeaponTable.C_BOUNCES]:
+					p.hits += 1
+					_bounce_off_floor(p, row, down)
+				elif p.grounded:
+					p.vel_x = Fx.move_toward(p.vel_x, 0, Weapons.GROUND_BRAKE)
+				if p.grounded and row[WeaponTable.C_LAND] != 0:
+					p.timer = 0 # it bursts where it comes down (the Chakla)
+				if p.grounded and p.shot == Weapons.SHOT_HOLE:
+					p.timer = mini(p.timer, row[WeaponTable.C_PULL_FRAMES]) # a black hole opens where it comes down
 		Weapons.SHOT_LOB:
 			# Arcs, lands on platforms and hits whoever it touches. A floor bounce, counted in timer, if
 			# it has one left; with none left it is gone when it lands.
@@ -2185,8 +2434,19 @@ static func _move_shot(state: GameState, index: int, rules: MatchRules) -> void:
 				return
 		Weapons.SHOT_DROP:
 			# It hangs for its fuse, then falls under its own gravity through everyone, and is gone when
-			# it lands.
-			if p.timer > 0:
+			# it lands. One that flattened someone (owner pass v2) sits on them, kept in ignore_fighter
+			# (an anvil never breaks, so it holds no wear), until they are free of that hold, and then
+			# it is gone.
+			if p.ignore_fighter > 0:
+				var under := state.fighters[p.ignore_fighter - 1]
+				if not under.is_active() or under.action != A_STUNNED or under.stun_weapon != Weapons.credit_of(p):
+					p.clear()
+					return
+				p.pos_x = under.pos_x
+				p.pos_y = under.pos_y + rules.tuning.height / 4
+				p.vel_x = 0
+				p.vel_y = 0
+			elif p.timer > 0:
 				p.timer -= 1
 			else:
 				_fall(p, rules.stage, row[WeaponTable.C_GRAV], true)
@@ -2225,6 +2485,22 @@ static func _move_shot(state: GameState, index: int, rules: MatchRules) -> void:
 			p.timer = Weapons.RETURN_FRAMES
 		else:
 			p.clear()
+
+
+## An open black hole (owner pass v2, batch 3) hangs in the air where it opened, whatever moved it
+## before: no gravity, no speed. Its middle rises Weapons.HOLE_RISE_STEP a frame for its first
+## Weapons.HOLE_RISE_FRAMES open frames (3 m), and it grows evenly about that middle
+## (Weapons.shot_half): its foot, which is its position, goes down by what its half size grew. Its
+## fuse counts down through the pull.
+static func _hover_hole(p: Prop, row: PackedInt64Array) -> void:
+	var open := Weapons.hole_open(p, row)
+	var before := Weapons.shot_half(p)
+	p.timer -= 1
+	var rise := Weapons.HOLE_RISE_STEP if open < Weapons.HOLE_RISE_FRAMES else 0
+	p.pos_y += rise - (Weapons.shot_half(p) - before)
+	p.vel_x = 0
+	p.vel_y = 0
+	p.grounded = false
 
 
 ## A shot that stops (it hits, lands, or is destroyed) is gone, unless it is a box or loose weapon
@@ -2301,8 +2577,10 @@ static func _move_boomerang(state: GameState, p: Prop, row: PackedInt64Array) ->
 
 
 ## The missile turns a little each frame towards the nearest fighter who isn't its owner (on a tie,
-## the lower index); with nobody to chase it flies on. A row with no turn (the RPG) is a rocket: it
-## flies straight.
+## the lower index); with nobody to chase it flies on. A row with no turn is a rocket: it flies
+## straight. A locked missile (the RPG, owner pass v2) turns only towards the fighter it locked on to
+## at launch (p.target), its own shooter included, wherever they hide; once they are out, or with no
+## lock, it flies on.
 static func _steer_missile(state: GameState, p: Prop, row: PackedInt64Array, rules: MatchRules) -> void:
 	if row[WeaponTable.C_TURN] == 0:
 		return
@@ -2310,15 +2588,19 @@ static func _steer_missile(state: GameState, p: Prop, row: PackedInt64Array, rul
 	var cy: int = p.pos_y + row[WeaponTable.C_SIZE]
 	var target := -1
 	var best := 0
-	for d in fighters.size():
-		if (p.owner >= 0 and allies(rules, p.owner, d)) or not fighters[d].is_active():
-			continue # never its owner or their team
-		if is_hidden(state, rules, d):
-			continue # nor anyone it can't see in a cloud
-		var dist := absi(fighters[d].pos_x - p.pos_x) + absi(fighters[d].pos_y + rules.tuning.height / 2 - cy)
-		if target < 0 or dist < best:
-			target = d
-			best = dist
+	if row[WeaponTable.C_LOCK] != 0:
+		if p.target > 0 and p.target <= fighters.size() and fighters[p.target - 1].is_active():
+			target = p.target - 1
+	else:
+		for d in fighters.size():
+			if (p.owner >= 0 and allies(rules, p.owner, d)) or not fighters[d].is_active():
+				continue # never its owner or their team
+			if is_hidden(state, rules, d):
+				continue # nor anyone it can't see in a cloud
+			var dist := absi(fighters[d].pos_x - p.pos_x) + absi(fighters[d].pos_y + rules.tuning.height / 2 - cy)
+			if target < 0 or dist < best:
+				target = d
+				best = dist
 	if target < 0:
 		return
 	var dx := fighters[target].pos_x - p.pos_x
@@ -2352,7 +2634,7 @@ static func _shot_hits(state: GameState, frozen: Array[bool], rules: MatchRules)
 		var row := WeaponTable.ROWS[Weapons.shot_row(p)]
 
 		# The release grace: it can't hit its owner until it has stopped touching them once.
-		if not p.owner_clear and (p.owner < 0 or not fighters[p.owner].is_active() or not box.overlaps(hurtbox(fighters[p.owner], t))):
+		if not p.owner_clear and (p.owner < 0 or not fighters[p.owner].is_active() or not body_overlaps(box, fighters[p.owner], t)):
 			p.owner_clear = true
 
 		# A sweep (the Jhaadu) takes every trap, peel, mine and patch in its reach away, whoever owns
@@ -2384,11 +2666,24 @@ static func _shot_hits(state: GameState, frozen: Array[bool], rules: MatchRules)
 				_spring(state, i, row, box, rules)
 			continue
 		if p.shot == Weapons.SHOT_DROP:
-			if p.timer == 0:
+			if p.timer == 0 and p.ignore_fighter == 0:
 				_drop_on(state, i, row, box, rules)
 			continue
 		if not WeaponTable.FLIES[p.shot]:
 			continue # nothing else acts on a shot that doesn't fly
+
+		# An open black hole (owner pass v2, batch 3) is out of everyone's reach: nothing bats, breaks
+		# or walls it. It pulls and bites until its fuse is out, then bursts.
+		if p.shot == Weapons.SHOT_HOLE and p.timer <= row[WeaponTable.C_PULL_FRAMES]:
+			if p.timer <= 0:
+				_explode(state, i, -1, rules)
+			else:
+				_pull(state, i, row, rules)
+			continue
+
+		# A shot that quenches (Dark Energy) cancels a black hole it touches: both are gone, no burst.
+		if row[WeaponTable.C_QUENCH] != 0 and _quench(state, i, box):
+			continue
 
 		# A breaking swing (the Lathi) knocks a shot of someone else's side out of the air.
 		if _broken(state, frozen, p, box, rules):
@@ -2418,6 +2713,8 @@ static func _shot_hits(state: GameState, frozen: Array[bool], rules: MatchRules)
 			if batter.weapon_supply < swung[WeaponTable.C_BAT_COST]:
 				continue
 			batter.weapon_supply -= swung[WeaponTable.C_BAT_COST]
+			if p.target > 0:
+				p.target = p.owner + 1 if p.owner >= 0 else 0 # a locked missile batted back goes for whoever fired it
 			p.owner = b
 			p.owner_clear = false
 			p.hit_mask = 0
@@ -2437,10 +2734,7 @@ static func _shot_hits(state: GameState, frozen: Array[bool], rules: MatchRules)
 			_explode(state, i, -1, rules)
 			continue
 		if p.shot == Weapons.SHOT_HOLE:
-			# It doesn't burst on touch: for the end of its fuse it pulls everyone near it in.
-			if p.timer <= row[WeaponTable.C_PULL_FRAMES]:
-				_pull(state, p, row, rules)
-			continue
+			continue # flying, it doesn't burst on touch: it opens where it lands
 
 		for d in fighters.size():
 			var def := fighters[d]
@@ -2452,7 +2746,7 @@ static func _shot_hits(state: GameState, frozen: Array[bool], rules: MatchRules)
 				continue # it flies through a teammate
 			if row[WeaponTable.C_NO_SELF] != 0 and p.owner >= 0 and allies(rules, p.owner, d):
 				continue # it never hits its caster (Dark Energy)
-			if not box.overlaps(hurtbox(def, t)):
+			if not body_overlaps(box, def, t):
 				continue
 
 			# A guard destroys a shot that comes at it from the front (by the way it moves), as a parry
@@ -2475,8 +2769,8 @@ static func _shot_hits(state: GameState, frozen: Array[bool], rules: MatchRules)
 				p.clear()
 				break
 			if p.shot == Weapons.SHOT_BOMB or p.shot == Weapons.SHOT_MISSILE:
-				if row[WeaponTable.C_TOUCH] == 0 or d == p.owner:
-					continue # it bursts on touching anyone but its thrower
+				if row[WeaponTable.C_TOUCH] == 0 or (d == p.owner and p.target != d + 1):
+					continue # it bursts on touching anyone but its thrower (unless it locked on to them)
 				_explode(state, i, d, rules)
 				break
 			if in_parry_window(def, t):
@@ -2487,6 +2781,9 @@ static func _shot_hits(state: GameState, frozen: Array[bool], rules: MatchRules)
 				continue # dodged: it flies on
 
 			p.hit_mask |= 1 << d
+			if row[WeaponTable.C_RIDE] > 0 and def.stuck_frames == 0 and p.vel_x != 0:
+				_scoop(state, i, d, row, rules) # a rolling ball scoops them up to ride on it (the Bowling Ball)
+				continue
 			_shot_hit(state, i, d, row, rules)
 			p.hits += 1
 			if p.shot == Weapons.SHOT_BULLET or p.shot == Weapons.SHOT_THROWN \
@@ -2496,6 +2793,138 @@ static func _shot_hits(state: GameState, frozen: Array[bool], rules: MatchRules)
 			if row[WeaponTable.C_MAX_HITS] > 0 and p.hits >= row[WeaponTable.C_MAX_HITS]:
 				p.clear() # it fades after its last fighter (the Dark Energy orb's fourth)
 				break
+
+
+## A rolling ball with ride (the Bowling Ball, owner pass v2, batch 4) scoops up a fighter it touches
+## who has nothing stuck to them: out of any hold, they ride on top of it (in hitstun, moved by
+## _stuck) for the row's ride frames, credited to its owner for a ring-out.
+static func _scoop(state: GameState, index: int, target: int, row: PackedInt64Array, rules: MatchRules) -> void:
+	var p := state.props[index]
+	var def := state.fighters[target]
+	_end_hold(def)
+	_stick(def, row[WeaponTable.C_RIDE], p.weapon, -(index + 1))
+	if p.owner >= 0 and p.owner != target:
+		def.last_hit_by = p.owner + 1
+		def.last_hit_timer = rules.ko_credit_frames
+		def.last_hit_weapon = WeaponTable.ROWS[p.weapon][WeaponTable.C_CREDIT]
+		def.last_hit_sweet = false
+	_ride(def, p)
+
+
+## A rider on top of their ball, going its way at its speed, in hitstun.
+static func _ride(f: Fighter, ball: Prop) -> void:
+	f.pos_x = ball.pos_x
+	f.pos_y = ball.pos_y + Weapons.shot_half(ball) * 2
+	f.vel_x = ball.vel_x
+	f.vel_y = ball.vel_y
+	f.grounded = false
+	f.action = A_HITSTUN
+	f.move = MoveData.Id.NONE
+	f.flurry_next = MoveData.Id.NONE
+	f.action_frame = 0
+	f.hitstun_frames = maxi(f.hitstun_frames, 2)
+
+
+## Stuck fighters, after the props have moved (owner pass v2, batch 4). A rider stays on top of their
+## ball while it rolls, counting down their ride (not while frozen in hit-stop); at its end, or when
+## the ball stops, breaks or is gone, they are flung off with the ball's hit, the way it rolls,
+## credited to its owner (or to whoever last hit them). A glued fighter is kept at most GLUE_ROPE
+## sideways from the one they are glued to: each is moved half the way back, and whoever moves away
+## from the other is slowed to half that speed. The strand snaps when the other is out, unglued or
+## glued anew.
+static func _stuck(state: GameState, frozen: Array[bool], rules: MatchRules) -> void:
+	var fighters := state.fighters
+	for i in fighters.size():
+		var f := fighters[i]
+		if f.stuck_frames <= 0 or not f.is_active():
+			continue
+		if f.stuck_to < 0:
+			var ball := state.props[-f.stuck_to - 1]
+			var rolling := ball.kind == Weapons.PROP_SHOT and ball.shot == Weapons.SHOT_ROLL \
+					and WeaponTable.ROWS[Weapons.shot_row(ball)][WeaponTable.C_RIDE] > 0
+			if rolling:
+				if frozen[i]:
+					_ride(f, ball)
+					continue
+				f.stuck_frames -= 1
+				if f.stuck_frames > 0:
+					_ride(f, ball)
+					continue
+			var owner := ball.owner if rolling else f.last_hit_by - 1
+			var side := 0
+			if rolling:
+				side = -1 if ball.vel_x < 0 else 1
+			else:
+				side = -1 if f.vel_x < 0 else 1
+			var row := WeaponTable.ROWS[f.stuck_weapon]
+			_unstick(f)
+			if owner < 0:
+				owner = i
+			var hit := Hit.new(Weapons.move_data_of(row[WeaponTable.C_ID]))
+			hit.flags(row)
+			hit.weapon = row[WeaponTable.C_CREDIT]
+			if rules.signature_of(owner) == hit.weapon:
+				hit.percent = hit.percent * Weapons.SIGNATURE_PERCENT / 100
+			_land_hit(state, owner, i, hit, side, false, rules)
+			continue
+		if f.stuck_to == 0 or WeaponTable.ROWS[f.stuck_weapon][WeaponTable.C_EFFECT] != WeaponTable.EFFECT_GLUE:
+			continue
+		var g := fighters[f.stuck_to - 1]
+		if not g.is_active() or g.stuck_frames <= 0 or g.stuck_weapon != f.stuck_weapon or g.stuck_to < 0:
+			f.stuck_to = 0 # the strand snaps
+			continue
+		var gap := g.pos_x - f.pos_x
+		var excess := absi(gap) - Weapons.GLUE_ROPE
+		if excess <= 0:
+			continue
+		var dir := 1 if gap > 0 else -1
+		var half := excess / 2
+		f.pos_x += half * dir
+		g.pos_x -= half * dir
+		if f.vel_x * dir < 0:
+			f.vel_x = f.vel_x / 2
+		if g.vel_x * dir > 0:
+			g.vel_x = g.vel_x / 2
+
+
+## A glue hit (the Glue Gun, owner pass v2, batch 4) sticks its target to the nearest one or two
+## active, undodging opponents of the shooter within GLUE_REACH each way who have nothing stuck to
+## them (nearest by sideways plus up-and-down distance, the lower index on a tie), slowing them too:
+## the target is glued to the nearest, the others to the target. With nobody near enough the target
+## is only slowed.
+static func _glue(state: GameState, attacker: int, target: int, n: int, weapon: int, rules: MatchRules) -> void:
+	var fighters := state.fighters
+	var t := fighters[target]
+	var first := -1
+	var second := -1
+	var first_gap := 0
+	var second_gap := 0
+	for d in fighters.size():
+		var o := fighters[d]
+		if d == target or allies(rules, attacker, d) or not o.is_active() or o.stuck_frames != 0 or is_intangible(o, rules.tuning):
+			continue
+		var dx := absi(o.pos_x - t.pos_x)
+		var dy := absi(o.pos_y - t.pos_y)
+		if dx > Weapons.GLUE_REACH or dy > Weapons.GLUE_REACH:
+			continue
+		var gap := dx + dy
+		if first < 0 or gap < first_gap:
+			second = first
+			second_gap = first_gap
+			first = d
+			first_gap = gap
+		elif second < 0 or gap < second_gap:
+			second = d
+			second_gap = gap
+	if first < 0:
+		return
+	_stick(t, n, weapon, first + 1)
+	_stick(fighters[first], n, weapon, target + 1)
+	fighters[first].slow_frames = maxi(fighters[first].slow_frames, n)
+	if second < 0:
+		return
+	_stick(fighters[second], n, weapon, target + 1)
+	fighters[second].slow_frames = maxi(fighters[second].slow_frames, n)
 
 
 ## A trampoline bounces up everyone touching it who isn't already rising, its owner too once they
@@ -2508,7 +2937,7 @@ static func _bounce(state: GameState, p: Prop, row: PackedInt64Array, box: FxRec
 			continue
 		if d == p.owner and not p.owner_clear:
 			continue
-		if f.vel_y > 0 or not box.overlaps(hurtbox(f, rules.tuning)):
+		if f.vel_y > 0 or not body_overlaps(box, f, rules.tuning):
 			continue
 		f.vel_y = row[WeaponTable.C_PAD_LAUNCH]
 		f.grounded = false
@@ -2532,7 +2961,7 @@ static func _pulse(state: GameState, p: Prop, row: PackedInt64Array, rules: Matc
 			continue
 		if p.owner >= 0 and allies(rules, p.owner, d):
 			continue # never its owner or their team
-		if not box.overlaps(hurtbox(f, t)):
+		if not body_overlaps(box, f, t):
 			continue
 		if not f.grounded and top_below(rules.stage, f.pos_x, f.pos_y).is_empty():
 			continue # nothing under them: it lets them come back
@@ -2567,7 +2996,7 @@ static func _pass_gate(state: GameState, index: int, box: FxRect, rules: MatchRu
 	for d in fighters.size():
 		var f := fighters[d]
 		var bit := 1 << d
-		if not f.is_active() or not box.overlaps(hurtbox(f, t)):
+		if not f.is_active() or not body_overlaps(box, f, t):
 			p.hit_mask &= ~bit # it has stepped off: it can go through again
 			continue
 		if (p.hit_mask & bit) != 0 or partner < 0 or is_intangible(f, t):
@@ -2601,7 +3030,7 @@ static func _spring(state: GameState, index: int, row: PackedInt64Array, box: Fx
 			continue
 		if owner >= 0 and allies(rules, owner, d):
 			continue
-		if not box.overlaps(hurtbox(f, rules.tuning)):
+		if not body_overlaps(box, f, rules.tuning):
 			continue
 		var px := p.pos_x
 		var credit := Weapons.credit_of(p)
@@ -2631,11 +3060,17 @@ static func _drop_on(state: GameState, index: int, row: PackedInt64Array, box: F
 			continue
 		if d != p.owner and p.owner >= 0 and allies(rules, p.owner, d):
 			continue
-		if not box.overlaps(hurtbox(f, t)) or is_intangible(f, t):
+		if not body_overlaps(box, f, t) or is_intangible(f, t):
 			continue
 		p.hit_mask |= 1 << d
 		_shot_hit(state, index, d, row, rules)
 		p.hits += 1
+		if f.action == A_STUNNED and f.stun_weapon == Weapons.credit_of(p):
+			# It flattened them: it stops on them and sits there (_move_shot).
+			p.ignore_fighter = d + 1
+			p.vel_x = 0
+			p.vel_y = 0
+			return
 
 
 ## An armed mine bursts on the first fighter touching it, its planter included. One that nobody
@@ -2662,7 +3097,7 @@ static func _trip_mine(state: GameState, index: int, row: PackedInt64Array, box:
 			continue
 		if d != p.owner and p.owner >= 0 and allies(rules, p.owner, d):
 			continue # a teammate doesn't set it off
-		if not box.overlaps(hurtbox(f, rules.tuning)):
+		if not body_overlaps(box, f, rules.tuning):
 			continue
 		if not trap:
 			_explode(state, index, d, rules)
@@ -2681,30 +3116,64 @@ static func _trip_mine(state: GameState, index: int, row: PackedInt64Array, box:
 		return
 
 
-## The black hole drags everyone within reach sideways towards it.
-static func _pull(state: GameState, p: Prop, row: PackedInt64Array, rules: MatchRules) -> void:
+## An open black hole drags everyone within reach towards its middle (fun pass v1; owner pass v2,
+## batch 3: everyone, its thrower and their team too): sideways, and up or down too for anyone in the
+## air. Strongest at its middle, falling off evenly to nothing at its reach, measured as the larger of
+## the two distances, and stronger the longer it is open (Weapons.hole_pull), so only someone far
+## enough away can run from it. Within its half size and Weapons.HOLE_LIFT of its middle it lifts them
+## off their feet and holds them (no falling out of it). Whoever touches its box loses
+## Weapons.HOLE_BITE_DAMAGE every Weapons.HOLE_BITE_FRAMES frames, with no knockback or hitstun
+## (_drain), credited to its thrower unless it is their own or a teammate's.
+static func _pull(state: GameState, index: int, row: PackedInt64Array, rules: MatchRules) -> void:
+	var p := state.props[index]
 	var fighters := state.fighters
-	var cy: int = p.pos_y + row[WeaponTable.C_SIZE]
+	var t := rules.tuning
+	var half := Weapons.shot_half(p)
+	var cy := p.pos_y + half
 	var reach: int = row[WeaponTable.C_REACH]
-	var pull: int = row[WeaponTable.C_PULL]
+	var strength := Weapons.hole_pull(p, row)
+	var lift := half + Weapons.HOLE_LIFT
+	var core := prop_box(p)
+	var bite := state.frame % Weapons.HOLE_BITE_FRAMES == 0
+	var credit := Weapons.credit_of(p)
 	for d in fighters.size():
 		var f := fighters[d]
-		if not f.is_active() or is_intangible(f, rules.tuning):
+		if not f.is_active() or is_intangible(f, t):
 			continue
-		if p.owner >= 0 and allies(rules, p.owner, d):
-			continue # never its thrower or their team
 		var dx := p.pos_x - f.pos_x
-		var dy := cy - (f.pos_y + rules.tuning.height / 2)
+		var dy := cy - (f.pos_y + t.height / 2)
 		var dist := maxi(absi(dx), absi(dy))
 		if dist >= reach:
 			continue
-		# Strongest at the centre, falling off evenly to nothing at its reach.
-		var s := Fx.div(Fx.mul(pull, reach - dist), reach)
+		var s := Fx.div(Fx.mul(strength, reach - dist), reach)
 		f.pos_x += clampi(dx, -s, s)
-		# In the air, up or down too: feet to the hole's own foot, never past it, so a fighter pulled
-		# down lands on the floor the hole lies on instead of sinking through it.
-		if not f.grounded:
+		if (absi(dx) < lift) if dy > 0 else (dist < lift and not f.grounded):
+			# Under it (however far below its risen middle) or near it in the air: lifted towards
+			# its middle and held there, never pulled down through a floor.
+			f.pos_y += clampi(dy, -s, s)
+			if f.vel_y < 0:
+				f.vel_y = 0
+			f.grounded = false
+		elif not f.grounded:
+			# Further off, in the air: feet towards its own foot, never past it.
 			f.pos_y += clampi(p.pos_y - f.pos_y, -s, s)
+		if bite and body_overlaps(core, f, t):
+			var by := p.owner + 1 if p.owner >= 0 and p.owner != d and not allies(rules, p.owner, d) else 0
+			_drain(state, f, d, Weapons.HOLE_BITE_DAMAGE, by, credit, rules)
+
+
+## A shot that quenches (Dark Energy, owner pass v2, batch 3) touching a black hole, flying or open,
+## whoever's it is: both are gone, with no burst. True when it did.
+static func _quench(state: GameState, index: int, box: FxRect) -> bool:
+	var props := state.props
+	for j in props.size():
+		var q := props[j]
+		if q.kind != Weapons.PROP_SHOT or q.shot != Weapons.SHOT_HOLE or not box.overlaps(prop_box(q)):
+			continue
+		q.clear()
+		props[index].clear()
+		return true
+	return false
 
 
 ## A projectile hits a fighter, its owner included, with its row's numbers (a thrown weapon: the
@@ -2750,13 +3219,14 @@ static func _shot_hit(state: GameState, index: int, target: int, row: PackedInt6
 		hit.percent = hit.percent * Weapons.SIGNATURE_PERCENT / 100
 	hit.weapon = credit
 	var side := -1 if p.vel_x < 0 else 1
-	if p.shot == Weapons.SHOT_DROP:
-		side = 1 if fighters[target].pos_x >= p.pos_x else -1 # it falls straight: away from its middle
+	if p.shot == Weapons.SHOT_DROP or row[WeaponTable.C_APART] != 0:
+		side = 1 if fighters[target].pos_x >= p.pos_x else -1 # it falls straight, or pushes apart (Dark Energy): away from its middle
 	_land_hit(state, owner, target, hit, side, false, rules)
 
 
 ## A bomb, mine, missile or black hole bursts: a box as wide as its row's blast that hits everyone in
-## it, its thrower too, launching them away from its centre. A fighter it burst on is a direct hit
+## it but its thrower's team, its thrower too (a black hole's takes their team as well, owner pass
+## v2), launching them away from its centre. A fighter it burst on is a direct hit
 ## (a sweet spot, for a row that has it). A guard whose front faces the centre takes nothing. A row
 ## with no damage (the cloud capsule, the thrown charpai) only opens. The burst breaks every breakable
 ## prop it covers that isn't its side's (walls ignore bursts, and break). Then a row that leaves
@@ -2770,6 +3240,7 @@ static func _explode(state: GameState, index: int, direct: int, rules: MatchRule
 	var py := p.pos_y
 	var owner := p.owner
 	var p_shot := p.shot
+	var cy := py + Weapons.shot_half(p) # its middle (a grown Chicken's is higher)
 	var left := Weapons.left_flight(row)
 	var saved: Prop = null
 	if left != Weapons.SHOT_NONE:
@@ -2777,7 +3248,6 @@ static func _explode(state: GameState, index: int, direct: int, rules: MatchRule
 		saved.copy_from(p)
 	p.clear()
 	var fighters := state.fighters
-	var cy: int = py + row[WeaponTable.C_SIZE]
 	var half: int = row[WeaponTable.C_BLAST]
 	var burst := Weapons.move_data_of(row[WeaponTable.C_ID])
 	var direct_sweet: bool = row[WeaponTable.C_SWEET] == WeaponTable.SWEET_DIRECT
@@ -2787,16 +3257,16 @@ static func _explode(state: GameState, index: int, direct: int, rules: MatchRule
 			var def := fighters[d]
 			if not def.is_active() or is_intangible(def, rules.tuning):
 				continue
-			if d != owner and owner >= 0 and allies(rules, owner, d):
-				continue # it hurts its thrower, never their team
-			if d == owner and p_shot == Weapons.SHOT_HOLE:
-				continue # a black hole never takes its own thrower
-			if not blast.overlaps(hurtbox(def, rules.tuning)):
+			if d != owner and owner >= 0 and allies(rules, owner, d) and p_shot != Weapons.SHOT_HOLE:
+				continue # it hurts its thrower, never their team (a black hole hurts everyone)
+			if d == owner and row[WeaponTable.C_NO_SELF] != 0:
+				continue # nor a row that never hits its thrower (the Chicken's pop)
+			if not body_overlaps(blast, def, rules.tuning):
 				continue
 			if guarding(def) and faces_toward(def, px):
 				_guard_cost(def) # a burst in front of a guard doesn't hit it
 				continue
-			var from := owner if owner >= 0 else d
+			var from := d if owner < 0 or (d != owner and allies(rules, owner, d)) else owner # a teammate a black hole takes is hurt as by themselves
 			var hit := Hit.new(burst)
 			hit.flags(row)
 			if direct_sweet and d == direct and from != d:
@@ -2819,7 +3289,7 @@ static func _explode(state: GameState, index: int, direct: int, rules: MatchRule
 	if left == Weapons.SHOT_NONE:
 		return
 	if WeaponTable.PLACED[left] and owner >= 0:
-		_make_placed_room(state, owner)
+		_make_placed_room(state, owner, rules)
 	p.copy_from(saved)
 	_become(p, left, row)
 
@@ -2909,11 +3379,13 @@ static func _zone_touch(state: GameState, p: Prop, row: PackedInt64Array, box: F
 	var n: int = row[WeaponTable.C_EFFECT_N]
 	var effect: int = row[WeaponTable.C_EFFECT]
 	for f in state.fighters:
-		if not f.is_active() or is_intangible(f, rules.tuning) or not box.overlaps(hurtbox(f, rules.tuning)):
+		if not f.is_active() or is_intangible(f, rules.tuning) or not body_overlaps(box, f, rules.tuning):
 			continue
 		match effect:
 			WeaponTable.EFFECT_SLOW:
 				f.slow_frames = maxi(f.slow_frames, n)
+			WeaponTable.EFFECT_GLUE:
+				f.slow_frames = maxi(f.slow_frames, Weapons.GLUE_ZONE_SLOW) # a glue patch only slows
 			WeaponTable.EFFECT_POISON, WeaponTable.EFFECT_BURN:
 				f.dot_frames = maxi(f.dot_frames, n)
 				f.dot_by = p.owner + 1 if p.owner >= 0 else 0
@@ -2933,7 +3405,7 @@ static func _wall_push(state: GameState, wall: FxRect, rules: MatchRules) -> voi
 	var t := rules.tuning
 	var centre := (wall.min_x + wall.max_x) / 2
 	for f in state.fighters:
-		if not f.is_active() or is_intangible(f, t) or not wall.overlaps(hurtbox(f, t)):
+		if not f.is_active() or is_intangible(f, t) or not body_overlaps(wall, f, t):
 			continue
 		if f.pos_x < centre:
 			f.pos_x += maxi(wall.min_x - t.half_width - f.pos_x, -Weapons.WALL_PUSH)
@@ -2951,21 +3423,30 @@ static func _wall_push(state: GameState, wall: FxRect, rules: MatchRules) -> voi
 static func _pickups(state: GameState, rules: MatchRules) -> void:
 	var fighters := state.fighters
 	var props := state.props
+	var t := rules.tuning
+	var hw := t.half_width
+	var h := t.height
 	for i in props.size():
 		var p := props[i]
 		if p.kind != Weapons.PROP_BOX and p.kind != Weapons.PROP_ITEM:
 			continue
-		var box := prop_box(p)
+		# prop_box(p) for a box or item, as plain ints; the touch is tested first (it rules most out).
+		var bx0 := p.pos_x - Weapons.BOX_HALF
+		var bx1 := p.pos_x + Weapons.BOX_HALF
+		var by0 := p.pos_y
+		var by1 := p.pos_y + Weapons.BOX_HALF * 2
 		var cy := p.pos_y + Weapons.BOX_HALF
 		var best := -1
 		var best_dist := 0
 		for d in fighters.size():
 			var f := fighters[d]
-			if not f.is_active() or f.action == A_ATTACK or p.ignore_fighter == d + 1 or f.bucket_frames > 0:
+			var fx := f.pos_x
+			var fy := f.pos_y
+			if not (bx0 < fx + hw and fx - hw < bx1 and by0 < fy + h and fy < by1):
 				continue
-			if not box.overlaps(hurtbox(f, rules.tuning)):
+			if not f.is_active() or f.action == A_ATTACK or p.ignore_fighter == d + 1 or f.bucket_frames > 0 or hands_tied(f):
 				continue
-			var dist := absi(f.pos_x - p.pos_x) + absi(f.pos_y + rules.tuning.height / 2 - cy)
+			var dist := absi(fx - p.pos_x) + absi(fy + h / 2 - cy)
 			if best < 0 or dist < best_dist:
 				best = d
 				best_dist = dist

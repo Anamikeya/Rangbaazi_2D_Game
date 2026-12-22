@@ -164,9 +164,12 @@ public class MachineWeaponTests
 
     // ---- The Anvil ----
 
-    /// <summary>It hangs 9 m above its mark, over the nearest opponent in front, for 45 frames, then falls through everyone under it, popping them upwards, and is gone when it lands.</summary>
+    /// <summary>
+    /// It hangs 9 m above its mark, over the nearest opponent in front, for 45 frames, then falls,
+    /// and stops on the first fighter it flattens, sitting on them (owner pass v2). Then it is gone.
+    /// </summary>
     [Fact]
-    public void TheAnvilHangsThenFallsThroughEveryoneUnderItsMark()
+    public void TheAnvilHangsThenFallsAndSitsOnTheFirstFighterItFlattens()
     {
         GameState s = Standing(0, 380, 420);
         Arm(s, 0, WeaponId.Anvil);
@@ -183,7 +186,7 @@ public class MachineWeaponTests
         Assert.Equal(0, s.Fighters[1].Josh);
 
         bool[] hit = new bool[3];
-        for (int i = 0; i < 120 && s.Props[slot].Kind != PropKind.None; i++)
+        for (int i = 0; i < 300 && s.Props[slot].Kind != PropKind.None; i++)
         {
             Step(s);
             for (int d = 1; d <= 2; d++)
@@ -197,9 +200,9 @@ public class MachineWeaponTests
                 Assert.Equal(Fix.Zero, f.Velocity.X);
             }
         }
-        Assert.True(hit[1] && hit[2], "both under the mark were hit");
+        Assert.True(hit[1] && !hit[2], "it stopped on the first one it flattened");
         Assert.Equal(0, s.Fighters[0].Josh);
-        Assert.Equal(PropKind.None, s.Props[slot].Kind); // gone on landing
+        Assert.Equal(PropKind.None, s.Props[slot].Kind); // gone when they are free
     }
 
     /// <summary>

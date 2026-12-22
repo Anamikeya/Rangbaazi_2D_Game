@@ -128,6 +128,8 @@ var _result_layer: CanvasLayer
 var _result: ResultScreen
 
 var _smoke: SceneSmoke
+## The self-running frame-rate test (`--bench`, see PhoneBench), or null.
+var _bench: PhoneBench
 var _smoke_done := false
 # After the practice run: the result panel and touch checks (SMOKE_TAIL), one step every few frames.
 var _smoke_tail := -1
@@ -258,10 +260,17 @@ func _ready() -> void:
 	if _smoke != null:
 		_begin_smoke()
 		return
+	RenderingServer.frame_pre_draw.connect(_on_pre_draw)
+	RenderingServer.frame_post_draw.connect(_on_post_draw)
+	add_child(LastProcess.new(_on_nodes_processed))
 	if OS.has_feature("web") and TouchControls.handheld():
 		JavaScriptBridge.eval(WEB_LANDSCAPE_JS)
 	_install_web_keepalive()
 	_go_to_menu()
+	_bench = PhoneBench.requested()
+	if _bench != null:
+		_begin_bench()
+		return
 	var code := _room_from_url()
 	if code != "":
 		_start_online(code)
@@ -278,6 +287,7 @@ func _build_nodes() -> void:
 	# never stops for one (see ArtLibrary's warm-up).
 	_sound.warm_all()
 	ArtLibrary.warm_weapons()
+	ArtLibrary.warm_fx()
 	ArtLibrary.warm_fighter(GameSettings.character)
 	# Every button in the game dips, pops and sounds by its role when pressed, and every slider
 	# ticks (menus, the lobby, the panels): UiFx.wire.
@@ -286,6 +296,7 @@ func _build_nodes() -> void:
 	_arena = ArenaView.new()
 	_arena.name = "Arena"
 	add_child(_arena)
+	_build_hold_cover()
 
 	var hud_layer := CanvasLayer.new()
 	hud_layer.name = "Hud"
@@ -905,6 +916,7 @@ func _go_to_menu(message: String = "", code := "", room := "", hosting := false)
 		_play_wipe()
 	_close_session()
 	_close_room()
+	_end_art_hold()
 	_mode = Mode.MENU
 	_state = null
 	_auto = false
@@ -952,6 +964,8 @@ func _restart_practice() -> void:
 	_rules.guts = _guts
 	var match_seed: int = SceneSmoke.SEED if _smoke != null else _rng.randi()
 	_state = Simulation.create_initial_state(_rules, PLAYERS, match_seed)
+	if _smoke == null:
+		_hold_for_art(PackedStringArray([GameSettings.character, _cpu_character]), _rules.stage.id)
 	_refresh()
 
 
@@ -980,6 +994,7 @@ func _restart_royale() -> void:
 	_inputs.resize(count)
 	_state = Simulation.create_initial_state(_rules, count, _rng.randi())
 	Standings.watch(null)
+	_hold_for_art(cast, stage.id)
 	_refresh()
 
 
@@ -1144,8 +1159,11 @@ var _ticks := 0
 func _physics_process(_delta: float) -> void:
 	var tick_from := Time.get_ticks_usec()
 	_tick(_delta)
-	_tick_usec += Time.get_ticks_usec() - tick_from
+	var spent := Time.get_ticks_usec() - tick_from
+	_tick_usec += spent
 	_ticks += 1
+	_frame_tick_usec += spent
+	_frame_ticks += 1
 
 
 func _tick(_delta: float) -> void:
@@ -1160,7 +1178,23 @@ func _tick(_delta: float) -> void:
 	if not _read_local:
 		_drop_taps() # nobody read the buttons this tick: a tap made now must not fire later
 	_read_local = false
-	_refresh()
+	if _mode == Mode.PRACTICE and _smoke == null:
+		_tick_seen()
+	else:
+		_refresh()
+
+
+## An offline match's tick: what must see every tick (the sounds, the buzz, who went out first,
+## the arena's count of steps) runs now; the rest of _refresh, the HUD and panels, once a drawn
+## frame from _process. A slow frame holding two ticks used to rebuild it all twice.
+func _tick_seen() -> void:
+	_refresh_due = true
+	_arena.ticks_pending += 1
+	if _state != null and _arena.state == _state:
+		_watch_standings(_state)
+		_update_sound()
+		if GameSettings.haptics:
+			_haptic_watch.observe(_state, 0 if _p2_cpu else -1)
 
 
 func _practice_step() -> void:
@@ -1177,17 +1211,21 @@ func _practice_step() -> void:
 		if _smoke.all_weapons:
 			SceneSmoke.arm(_state) # the next weapon in turn, before anyone's buttons are worked out
 		_smoke.press_keys(_state, _rules)
+	if _state.frame == 0 and _holding_for_art():
+		return # the new match's pictures are still being decoded: READY? waits (no tick, no input)
 	if _help_layer.visible:
-		return # the first match waits behind the how-to-play card
+		return # the first match waits behind the how-to-play card (its art loads meanwhile)
 	if _state.match_over and _smoke == null:
 		return # the result stands still behind its panel (the view keeps the winner moving)
 	# Both fighters' buttons come from the same pre-advance state, the CPU's included.
+	var think_from := Time.get_ticks_usec()
+	var thinkers := PackedInt32Array()
 	for p in _state.fighters.size():
 		if p >= 1 and _royale:
 			# A battle royale's CPUs think on alternate frames, half of them each frame, and hold their
 			# buttons in between: half the thinking, which is most of a 15-fighter frame on a phone.
 			if (p + _state.frame) % 2 == 0 or _state.frame < 2:
-				_inputs[p] = SparringBot.think(_state, _rules, p, _cpu_level)
+				thinkers.append(p) # together, below
 		elif p == 0 and _royale and _state.fighters[0].action == Fighter.Action.ELIMINATED:
 			_inputs[p] = 0 # knocked out: watching
 		elif p == 1 and _p2_cpu:
@@ -1196,12 +1234,16 @@ func _practice_step() -> void:
 			_inputs[p] = _auto_buttons()
 		else:
 			_inputs[p] = _local_buttons(p)
+	SparringBot.think_many(_state, _rules, thinkers, _cpu_level, _inputs)
 	if _smoke != null:
 		var problem := _smoke.check_read(_state.frame, _inputs[0])
 		if problem != "":
 			_end_smoke(false, problem)
 			return
+	var advance_from := Time.get_ticks_usec()
+	_think_usec += advance_from - think_from
 	Simulation.advance(_state, _rules, _inputs)
+	_advance_usec += Time.get_ticks_usec() - advance_from
 	if _smoke != null and _state.frame >= _smoke.frames():
 		_finish_smoke()
 
@@ -2144,7 +2186,9 @@ func _update_sound() -> void:
 	# Two people at one keyboard: nobody is "you", so both hear the winner's jingle.
 	if _mode == Mode.PRACTICE and not _p2_cpu:
 		you = -1
+	var observe_from := Time.get_ticks_usec()
 	_sound.observe(_arena.state, _arena.fighter_characters, you, frames_left, _arena.rules)
+	_observe_usec += Time.get_ticks_usec() - observe_from
 
 
 ## A keyboard hint, or "" where the touch controls are in use (the buttons say it there).
@@ -2347,6 +2391,20 @@ func _refresh_result() -> void:
 			left, ceili(maxf(left, 0.0) * RoomSession.RESULT_TICKS / 60.0))
 
 
+# The names and tags _refresh_practice gives the arena in a battle royale, and what they were made for.
+var _royale_names := PackedStringArray()
+var _royale_tags := PackedStringArray()
+var _royale_names_for := PackedStringArray()
+var _royale_names_auto := false
+
+
+static func royale_names(cast: PackedStringArray, count: int) -> PackedStringArray:
+	var names := PackedStringArray()
+	for i in count:
+		names.append(ArtLibrary.fighter_name(cast[i]) if i < cast.size() else "P%d" % (i + 1))
+	return names
+
+
 func _refresh_practice() -> void:
 	_arena.state = _state
 	_arena.rules = _rules
@@ -2354,9 +2412,17 @@ func _refresh_practice() -> void:
 	var tags := PackedStringArray()
 	if _royale:
 		# Everyone but you is the CPU, so only your tag says anything; the strip shows who is who.
-		for i in _state.fighters.size():
-			names.append(ArtLibrary.fighter_name(_royale_cast[i]) if i < _royale_cast.size() else "P%d" % (i + 1))
-			tags.append(("AUTO" if _auto else "YOU") if i == 0 else "")
+		# Made again only when the cast or Auto changes: this runs every drawn frame.
+		var count := _state.fighters.size()
+		if _royale_names.size() != count or _royale_names_auto != _auto or _royale_names_for != _royale_cast:
+			_royale_names = royale_names(_royale_cast, count)
+			_royale_tags = PackedStringArray()
+			_royale_tags.resize(count)
+			_royale_tags[0] = "AUTO" if _auto else "YOU"
+			_royale_names_auto = _auto
+			_royale_names_for = _royale_cast.duplicate()
+		names = _royale_names
+		tags = _royale_tags
 		_arena.you_index = 0
 		_arena.time_left_frames = 0
 	else:
@@ -2515,6 +2581,36 @@ func _refresh_online() -> void:
 
 # ---- scene smoke test ----
 
+## The --bench run: an offline battle royale with you on Auto, straight from launch (PhoneBench).
+func _begin_bench() -> void:
+	_bench.apply_settings()
+	_picker_for = "royale"
+	_royale = true
+	_p2_cpu = true
+	_start_practice()
+	_auto = true
+	_bench.start(Time.get_ticks_msec())
+
+
+## Restarts a finished bench match and quits once the bench's time is up.
+func _bench_tick() -> void:
+	var now := Time.get_ticks_msec()
+	if _bench.finished(now):
+		print("[bench] done after %d s, %d restarts" % [(now - _bench.started_msec) / 1000, _bench.restarts])
+		_bench = null
+		get_tree().quit()
+		return
+	if _mode != Mode.PRACTICE or _state == null:
+		return
+	if _state.match_over:
+		_bench.restarts += 1
+		_close_top_overlay()
+		_restart_practice()
+		_auto = true
+	elif not _auto and _state.frame > 0:
+		_auto = true # whatever turned it off (a panel, a knock-out screen), the bench plays on
+
+
 func _begin_smoke() -> void:
 	Engine.physics_ticks_per_second = SceneSmoke.TICKS_PER_SECOND
 	Engine.max_physics_steps_per_frame = 16
@@ -2528,6 +2624,98 @@ func _begin_smoke() -> void:
 
 
 var _warmed_cast := PackedStringArray()
+var _warmed_stage := ""
+
+## How long a new offline match waits, at most, for its pictures before its first tick.
+const ART_HOLD_MSEC := 2500
+## Offline, a frame runs at most this many ticks: the match keeps real time down to 15 fps, and
+## below that plays slower instead of spiralling (eight 4 ms ticks inside a frame that was already
+## late made the next one later still). Fewer than 4 would turn a 13-30 fps phone into slow motion.
+## Ticks dropped at the cap show in the [perf] line ("sim ... real time"). Rooms and online keep
+## the engine's default: they must catch up with the others.
+const OFFLINE_MAX_STEPS := 4
+var _default_max_steps := Engine.max_physics_steps_per_frame
+var _hold_paths: Array = [] # what the match being held needs, until it is all textures
+var _hold_from_msec := 0
+var _last_hold_msec := -1 # how long the last match start waited (the [perf] line)
+
+
+## Names everything the new match will draw, and holds its first tick (_holding_for_art) until the
+## worker threads have it, so the opening frames don't decode 70 images on the main thread.
+## Holding before the first tick changes nothing in the match. Meanwhile a picture still being
+## decoded is drawn as missing rather than decoded here (ArtLibrary.defer).
+func _hold_for_art(cast: PackedStringArray, stage_id: String) -> void:
+	_hold_paths = ArtLibrary.warm_match(cast, stage_id)
+	_hold_from_msec = Time.get_ticks_msec()
+	ArtLibrary.defer = ArtLibrary.threaded()
+	_holding_for_art()
+
+
+func _holding_for_art() -> bool:
+	if _hold_paths.is_empty():
+		return false
+	if ArtLibrary.pending(_hold_paths) > 0 and Time.get_ticks_msec() - _hold_from_msec < ART_HOLD_MSEC:
+		return true
+	_last_hold_msec = Time.get_ticks_msec() - _hold_from_msec
+	_end_art_hold(true)
+	return false
+
+
+## reveal: the match is starting (not left), so a long hold ends with a wipe.
+func _end_art_hold(reveal := false) -> void:
+	_hold_paths = []
+	if ArtLibrary.defer:
+		ArtLibrary.defer = false
+		_arena.forget_missing_art()
+	_update_hold_cover(reveal)
+
+
+# While a new match holds for its art, the arena (where pictures still decoding are drawn as
+# missing) sits under a plain sheet; the HUD's READY? and the help card stay above it. It goes up
+# with the opening wipe, so a quick hold (about 0.1 s on a PC) is never seen; "Loading" shows only
+# after HOLD_LABEL_MSEC, and a hold longer than the wipe ends with a second wipe.
+var _hold_cover: CanvasLayer
+var _hold_label: Label
+const HOLD_LABEL_MSEC := 300
+
+
+func _build_hold_cover() -> void:
+	_hold_cover = CanvasLayer.new()
+	_hold_cover.name = "HoldCover"
+	_hold_cover.layer = 1 # over the arena, under the HUD (same layer, added before it)
+	_hold_cover.visible = false
+	add_child(_hold_cover)
+	var sheet := ColorRect.new()
+	sheet.color = Color(0.05, 0.045, 0.07)
+	sheet.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
+	sheet.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	_hold_cover.add_child(sheet)
+	_hold_label = Label.new()
+	_hold_label.text = "Loading"
+	_hold_label.theme = UiTheme.build()
+	_hold_label.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	_hold_label.vertical_alignment = VERTICAL_ALIGNMENT_BOTTOM
+	_hold_label.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
+	_hold_label.offset_bottom = -48.0
+	_hold_label.modulate.a = 0.7
+	_hold_label.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	sheet.add_child(_hold_label)
+
+
+## Shows the cover while a hold is on, every frame from _process (and as a hold ends).
+func _update_hold_cover(reveal := false) -> void:
+	if _hold_cover == null:
+		return
+	var holding := not _hold_paths.is_empty() and _smoke == null
+	if holding:
+		_hold_cover.visible = true
+		_hold_label.visible = Time.get_ticks_msec() - _hold_from_msec >= HOLD_LABEL_MSEC
+		return
+	if _hold_cover.visible:
+		_hold_cover.visible = false
+		# A hold that outlasted the opening wipe ends with one, as the match appears.
+		if reveal and _last_hold_msec >= int(WIPE_SEC * 1000.0):
+			_play_wipe()
 
 
 ## Keeps the background loading going: the pictures of every fighter in the match are named as soon
@@ -2539,21 +2727,45 @@ func _warm_up() -> void:
 		_warmed_cast = _arena.fighter_characters.duplicate()
 		for id in _warmed_cast:
 			ArtLibrary.warm_fighter(id)
-	var idle := _mode == Mode.MENU
+	# A room's arena as soon as the lobby knows it (hazard states are first drawn seconds in).
+	if _mode != Mode.MENU and _arena.rules != null and _arena.rules.stage != null and _arena.rules.stage.id != _warmed_stage:
+		_warmed_stage = _arena.rules.stage.id
+		ArtLibrary.warm_arena(_warmed_stage)
+	# Behind the menu, or while a new match waits for its art, uploads get the bigger budget.
+	var idle := _mode == Mode.MENU or not _hold_paths.is_empty()
 	ArtLibrary.pump(idle)
-	_sound.pump(idle)
+	_sound.pump(_mode == Mode.MENU)
 
 
 # A match step changed what the arena shows since it last drew.
 var _arena_dirty := false
+# An offline tick ran since the last drawn frame: _process runs _refresh once (_tick_seen).
+var _refresh_due := false
 
 
 func _process(_delta: float) -> void:
+	var process_from := Time.get_ticks_usec()
+	if _smoke == null:
+		var steps := OFFLINE_MAX_STEPS if _mode == Mode.PRACTICE else _default_max_steps
+		if Engine.max_physics_steps_per_frame != steps:
+			Engine.max_physics_steps_per_frame = steps
+	if _refresh_due:
+		_refresh_due = false
+		var pending := _arena.ticks_pending # counted by _tick_seen, once a tick
+		var refresh_from := Time.get_ticks_usec()
+		_refresh()
+		_refresh_usec += Time.get_ticks_usec() - refresh_from
+		_arena.ticks_pending = pending
 	if _arena_dirty:
 		_arena_dirty = false
 		_arena.queue_redraw()
 	_warm_up()
+	_update_hold_cover()
 	_measure_frame()
+	_process_usec = Time.get_ticks_usec() - process_from
+	_process_end_usec = Time.get_ticks_usec()
+	if _bench != null:
+		_bench_tick()
 	if _smoke != null and not _smoke_done and _smoke_tail >= 0:
 		_smoke_tail_tick()
 	# Watchdog: a run that stops advancing (or never starts) still ends, with exit code 1.
@@ -2565,38 +2777,205 @@ func _process(_delta: float) -> void:
 ## While a match is on (a room's, or an offline one), every frame goes to the FrameMeter, and every 5 s its line (average
 ## frame time and rate, the slowest frame, the arena's drawing time) is printed to the log: on
 ## Android, `adb logcat -s godot:I` shows it; on the web, the browser's console (polish 6). Nothing
-## shows on screen, so release builds carry it too.
+## shows on screen, so release builds carry it too. After the original figures comes "; more:",
+## where the rest of a frame goes (see _more_extra and FrameMeter.more).
 func _measure_frame() -> void:
 	var s := _room_session
 	var room := _mode == Mode.ROOM and s != null and s.phase == RoomSession.Phase.PLAYING
 	if not (room or _mode == Mode.PRACTICE) or _arena.state == null or not _arena.visible or _smoke != null:
 		_meter.reset()
-		return
-	RenderingServer.viewport_set_measure_render_time(get_viewport().get_viewport_rid(), true)
-	if not _meter.frame(Time.get_ticks_usec(), _arena.last_draw_usec):
+		_frame_tick_usec = 0
+		_frame_ticks = 0
+		_real_last_usec = 0
+		ArtLibrary.reset_counters() # the menu's own loading isn't the match's
 		return
 	var vp := get_viewport().get_viewport_rid()
+	RenderingServer.viewport_set_measure_render_time(vp, true)
+	var now := Time.get_ticks_usec()
+	_note_real_time(now)
+	# This frame's ticks; the drawing figures are the last frame's (it is drawn after this runs).
+	_meter.note("ticks", _frame_ticks)
+	_meter.note("physics ms", _frame_tick_usec / 1000.0)
+	_meter.note("process ms", _process_usec / 1000.0)
+	_meter.note("flush ms", _flush_usec / 1000.0)
+	_meter.note("render ms", _render_usec / 1000.0)
+	# What the last frame's flush went to besides the arena: the other nodes' _process, the touch
+	# controls' drawing, and what none of these clocks saw. In a slow stretch, look here first.
+	var drawn := _arena.draw_usec_total - _arena_usec_seen
+	_arena_usec_seen = _arena.draw_usec_total
+	_meter.note("nodes ms", _nodes_usec / 1000.0)
+	_meter.note("touch ms", TouchControls.draw_usec / 1000.0)
+	_meter.note("untimed ms", maxf(0.0, _flush_usec - _nodes_usec - TouchControls.draw_usec - drawn) / 1000.0)
+	_meter.note("plans ahead", 1.0 if _arena.plans_busy() else 0.0)
+	TouchControls.draw_usec = 0
+	_meter.note("gpu ms", RenderingServer.viewport_get_measured_render_time_gpu(vp))
+	var split := ""
+	if _meter.would_be_slowest(now):
+		split = "%d ticks, physics %.1f, arena %.1f, render %.1f" % [_frame_ticks, _frame_tick_usec / 1000.0,
+			_arena.last_draw_usec / 1000.0, _render_usec / 1000.0]
+	_frame_tick_usec = 0
+	_frame_ticks = 0
+	var alive := 0
+	for f in _arena.state.fighters:
+		if f.action != Fighter.Action.ELIMINATED:
+			alive += 1
+	_meter.note("alive", alive)
+	_meter.note("specks", _arena._specks.count)
+	_meter.note("fx", _arena._fx.size())
+	if not _meter.frame(now, _arena.last_draw_usec, split):
+		return
 	var step_ms := _tick_usec / 1000.0 / maxf(1.0, _ticks)
 	var steps := _ticks
-	_tick_usec = 0
-	_ticks = 0
 	var draws := _arena.draw_count
-	var parts := []
+	var parts := PackedStringArray()
 	for k: String in _arena.profile:
 		parts.append("%s %.1f" % [k, int(_arena.profile[k]) / 1000.0 / maxf(1.0, draws)])
 	_arena.profile.clear()
 	_arena.draw_usec_total = 0
+	_arena_usec_seen = 0
 	_arena.draw_count = 0
 	var view := get_viewport().get_visible_rect().size
 	var screen := DisplayServer.window_get_size()
-	print(_meter.line(("room" if room else "offline match") + " of %d fighters, %s level, %dx%d window (%dx%d logical), %s" % [_arena.state.fighters.size(),
+	var what := ("room" if room else "offline match") + " of %d fighters, %s level, %dx%d window (%dx%d logical), %s" % [_arena.state.fighters.size(),
 		"big" if _arena.rules.stage.size == StageDefinition.SIZE_BIG else "normal", screen.x, screen.y, view.x, view.y,
-		"web" if OS.has_feature("web") else OS.get_name()]) + ", match step %.2f ms (%d steps), %d arena draws" % [step_ms, steps, draws]
-		+ ", process and render at worst %.1f ms, viewport cpu %.1f ms, %d draw calls" % [
-			Performance.get_monitor(Performance.TIME_PROCESS) * 1000.0,
-			RenderingServer.viewport_get_measured_render_time_cpu(vp),
-			Performance.get_monitor(Performance.RENDER_TOTAL_DRAW_CALLS_IN_FRAME)]
-		+ "; arena parts: " + ", ".join(parts))
+		"web" if OS.has_feature("web") else OS.get_name()]
+	var line := _meter.line(what) + ", match step %.2f ms (%d steps), %d arena draws, process and render at worst %.1f ms, viewport cpu %.1f ms, %d draw calls; arena parts: %s%s" % [
+		step_ms, steps, draws, Performance.get_monitor(Performance.TIME_PROCESS) * 1000.0,
+		RenderingServer.viewport_get_measured_render_time_cpu(vp),
+		Performance.get_monitor(Performance.RENDER_TOTAL_DRAW_CALLS_IN_FRAME), ", ".join(parts), _meter.more(_more_extra(steps))]
+	_tick_usec = 0
+	_ticks = 0
+	for piece in perf_pieces(line):
+		print.call_deferred(piece)
+	_meter.skip_next() # the frame that printed it
+
+
+## Android's log cuts a line at about 1000 bytes, so a long [perf] line goes out in pieces of at
+## most PERF_PIECE characters, cut after a ", " or "; ", each after the first starting "[perf] + ".
+const PERF_PIECE := 900
+static func perf_pieces(line: String) -> PackedStringArray:
+	var out := PackedStringArray()
+	var rest := line
+	while rest.length() > PERF_PIECE:
+		var cut := maxi(rest.rfind(", ", PERF_PIECE), rest.rfind("; ", PERF_PIECE))
+		if cut <= 0:
+			cut = PERF_PIECE - 2
+		out.append(rest.substr(0, cut + 2).strip_edges() if out.is_empty() else "[perf] + " + rest.substr(0, cut + 2).strip_edges())
+		rest = rest.substr(cut + 2)
+	out.append(rest if out.is_empty() else "[perf] + " + rest)
+	return out
+
+
+## The "; more:" section's own figures: per tick (think, advance, sound) and per frame (refresh),
+## the art and sound warm-ups, the last match start's wait, and on Android the big cores' clock and
+## the battery's temperature (a warm phone throttles).
+func _more_extra(steps: int) -> String:
+	var per_tick := 1000.0 * maxf(1.0, steps)
+	var frames := maxf(1.0, _meter._done[1] if not _meter._done.is_empty() else 1)
+	var text := "think %.2f, advance %.2f, sound %.2f ms a tick, refresh %.2f ms a frame, max steps %d, %s" % [
+		_think_usec / per_tick, _advance_usec / per_tick, _observe_usec / per_tick, _refresh_usec / 1000.0 / frames,
+		Engine.max_physics_steps_per_frame, real_time_text(_real_ticks, _real_wall_usec, _real_dropped, Engine.physics_ticks_per_second)]
+	_real_ticks = 0
+	_real_wall_usec = 0
+	_real_dropped = 0.0
+	_think_usec = 0
+	_advance_usec = 0
+	_observe_usec = 0
+	_refresh_usec = 0
+	ArtLibrary._mutex.lock()
+	var decoded := ArtLibrary._decoded.size()
+	ArtLibrary._mutex.unlock()
+	text += ", art warming %d (decoded %d), main-thread decodes %d (%.1f ms), late uploads %d (%.1f ms), pump %d (%.1f ms), sounds warming %d, start waited %d ms" % [
+		ArtLibrary.warming(), decoded, ArtLibrary.sync_decodes, ArtLibrary.sync_usec / 1000.0,
+		ArtLibrary.late_uploads, ArtLibrary.late_usec / 1000.0, ArtLibrary.pump_uploads, ArtLibrary.pump_usec / 1000.0,
+		_sound.warming(), _last_hold_msec]
+	ArtLibrary.sync_decodes = 0
+	ArtLibrary.sync_usec = 0
+	ArtLibrary.late_uploads = 0
+	ArtLibrary.late_usec = 0
+	ArtLibrary.pump_uploads = 0
+	ArtLibrary.pump_usec = 0
+	if OS.get_name() == "Android":
+		var mhz := _read_number("/sys/devices/system/cpu/cpu7/cpufreq/scaling_cur_freq") / 1000
+		var temp := _read_number("/sys/class/power_supply/battery/temp")
+		text += ", big core %d MHz, battery %.1f C" % [mhz, temp / 10.0]
+	return text
+
+
+# Sim ticks against wall time since the last [perf] line, and the ticks the per-frame cap dropped
+# (OFFLINE_MAX_STEPS): a phone that plays in slow motion shows it here.
+var _real_last_usec := 0
+var _real_wall_usec := 0
+var _real_ticks := 0
+var _real_dropped := 0.0
+
+
+func _note_real_time(now: int) -> void:
+	if _real_last_usec > 0:
+		var dt := now - _real_last_usec
+		_real_wall_usec += dt
+		_real_ticks += _frame_ticks
+		if _frame_ticks >= Engine.max_physics_steps_per_frame:
+			_real_dropped += maxf(0.0, dt * Engine.physics_ticks_per_second / 1000000.0 - _frame_ticks)
+	_real_last_usec = now
+
+
+## "sim 600 ticks in 10.0 s (100% of real time), 0 dropped at the cap".
+static func real_time_text(ticks: int, wall_usec: int, dropped: float, tps: int) -> String:
+	var owed := wall_usec * tps / 1000000.0
+	var pct := 100.0 * ticks / owed if owed > 0.0 else 100.0
+	return "sim %d ticks in %.1f s (%d%% of real time), %d dropped at the cap" % [ticks, wall_usec / 1000000.0, roundi(pct), roundi(dropped)]
+
+
+## A number from a system file, or 0 where it can't be read.
+static func _read_number(path: String) -> int:
+	var f := FileAccess.open(path, FileAccess.READ)
+	if f == null:
+		return 0
+	return int(f.get_as_text().strip_edges())
+
+
+# Frame timing for the "; more:" section: physics this frame, Main._process's own time, and the
+# last frame's flush (end of _process to the draw: the arena's _draw and other canvas work) and
+# render (RenderingServer's drawing, up to the swap).
+var _frame_tick_usec := 0
+var _frame_ticks := 0
+var _think_usec := 0
+var _advance_usec := 0
+var _observe_usec := 0
+var _refresh_usec := 0
+var _process_usec := 0
+var _process_end_usec := 0
+var _pre_draw_usec := 0
+var _flush_usec := 0
+var _render_usec := 0
+var _nodes_usec := 0      # the _process of every other node (they run after this one's)
+var _arena_usec_seen := 0 # the arena's draw_usec_total last frame
+
+
+## The last _process of a frame: tells the scene when the other nodes' are done.
+class LastProcess extends Node:
+	var done: Callable
+
+	func _init(then: Callable) -> void:
+		done = then
+		process_priority = 1 << 20
+
+	func _process(_delta: float) -> void:
+		done.call()
+
+
+func _on_nodes_processed() -> void:
+	_nodes_usec = Time.get_ticks_usec() - _process_end_usec
+
+
+func _on_pre_draw() -> void:
+	_pre_draw_usec = Time.get_ticks_usec()
+	_flush_usec = _pre_draw_usec - _process_end_usec
+
+
+func _on_post_draw() -> void:
+	_render_usec = Time.get_ticks_usec() - _pre_draw_usec
 
 
 func _finish_smoke() -> void:

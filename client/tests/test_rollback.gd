@@ -226,10 +226,11 @@ func _status_scene(s: GameState) -> void:
 
 func _status_inputs(player: int, frame: int) -> int:
 	if player == 0:
-		return Buttons.LIGHT if frame % 100 >= 60 and frame % 100 < 62 else Buttons.NONE
-	# The opponent's beam goes on and off, and it sometimes jumps: the predictions keep missing.
-	var b := Buttons.LIGHT if frame % 60 < 40 else Buttons.NONE
-	if frame % 45 == 30:
+		return Buttons.LIGHT if frame % 150 >= 125 and frame % 150 < 127 else Buttons.NONE # darts while the beam is off
+	# The opponent's beam goes on and off, and it sometimes jumps: the predictions keep missing. On
+	# for 2 s of every 2.5 (owner pass v2: a freeze takes about 1.5 s of beam).
+	var b := Buttons.LIGHT if frame % 150 < 120 else Buttons.NONE
+	if frame % 150 == 130 or frame % 150 == 140: # jumps while the beam is off
 		b |= Buttons.JUMP
 	return b
 

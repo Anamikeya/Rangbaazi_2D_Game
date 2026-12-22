@@ -1,9 +1,13 @@
 """Copies the finished art pack into the game in a compact form.
 
-    python tools/import_art.py <art pack folder> [<delta pack folder> ...]
-    (e.g. .../game-art/round-brawler-v6 .../game-art/round-brawler-v7)
+    python tools/import_art.py <art pack folder> [<delta pack folder> ...] [--skip <path> ...]
+    (e.g. .../game-art/round-brawler-v6 .../game-art/round-brawler-v7 .../round-brawler-v9)
 
 A delta pack holds only the files that changed; its files win over the packs before it.
+--skip <path> (repeatable) leaves out a file a review rejected: <path> is relative to the pack and
+names the delta's file (e.g. round-brawler-v9/fx/road-roller.webp, or just fx/road-roller.webp for
+every pack), so the file underneath it from an earlier pack is used instead, if there is one.
+Paths listed one per line in tools/import_art_skip.txt (# starts a comment) are skipped too.
 
 Writes client/assets/:
     characters/<id>/clips.json   the rig (parts, rest poses, texture slots, springs) and the 24 own
@@ -19,8 +23,15 @@ Writes client/assets/:
                                  which decodes the WebP layers: set GODOT to its console .exe if it
                                  isn't the default install; without it the keys are left out and the
                                  view falls back to sky)
-    arenas/<id>/*.wbin           the arena's layer and platform images
+    arenas/<id>/*.wbin           the arena's layer and platform images (the HAZARD_TRIM pictures
+                                 have blank top rows cut off by tools/trim_hazards.gd, and the
+                                 HAZARD_CLEAR ones their white backdrop by tools/clear_white.gd,
+                                 both in Godot; a hazard picture still mostly white makes this
+                                 script end with exit code 1)
     effects/<id>-<kind>.wbin     each fighter's hit, dodge and landing effect sprites
+    fx/<key>.wbin                weapon and status effect strips (frames laid left to right)
+    fx/manifest.json             fx-manifest.json of the last pack that has one, its "file" fields
+                                 rewritten to <key>.wbin; effects whose strip is missing are left out
     index.json                   the fighters (id, name, role) and arenas (stage id, folder, name)
 
 client/assets/weapons (tools/cut_weapons.gd) is kept as it is.
@@ -170,6 +181,58 @@ def add_arena_colours(root, out_root):
         json.dump(data, open(path, "w", encoding="utf-8"), separators=(",", ":"))
 
 
+# Hazard pictures whose canvas is taller than the hazard's other states, with blank rows on top:
+# the view stretches each state into one box, so such a picture is squashed and the hazard jumps
+# when its state changes. tools/trim_hazards.gd cuts blank top rows until the picture is this tall
+# (and leaves it alone if it already is, or if the rows it would cut have paint in them).
+#   unnati/sprinkler-idle (v9): 256x347 with art from row 52; warning is 256x299 (v9 review).
+HAZARD_TRIM = {"unnati/sprinkler-idle.wbin": 299}
+
+
+def trim_hazards(root, out_root):
+    """Runs tools/trim_hazards.gd on the HAZARD_TRIM pictures."""
+    if not HAZARD_TRIM:
+        return
+    exe = godot_exe()
+    if exe is None:
+        print("Godot not found (set GODOT): hazard pictures not trimmed: " + ", ".join(HAZARD_TRIM))
+        return
+    specs = [f"{rel}:{height}" for rel, height in sorted(HAZARD_TRIM.items())]
+    run = subprocess.run([exe, "--headless", "--path", os.path.join(root, "client"), "-s", "../tools/trim_hazards.gd", "--",
+                          os.path.join(out_root, "arenas")] + specs,
+                         capture_output=True, text=True, encoding="utf-8", errors="replace")
+    lines = [l for l in run.stdout.splitlines() if l.startswith("TRIM")]
+    if not lines:
+        print("tools/trim_hazards.gd printed nothing: " + run.stdout + run.stderr)
+    for l in lines:
+        if l.startswith("TRIM_SKIP"):
+            print(l)
+
+
+# Hazard pictures exported on a solid white backdrop: tools/clear_white.gd takes it out (and leaves a
+# picture alone that has none, so a fixed pack needs no change here).
+#   nikhil/shutter (v6): 43 to 60% white. The v10 pack's redrawn shutters are clean.
+HAZARD_CLEAR = [f"nikhil/shutter-{state}.wbin" for state in ("idle", "warning", "active", "cooldown")]
+
+
+def clear_white(root, out_root):
+    """Clears the HAZARD_CLEAR pictures, then checks every hazard picture. False if one is still mostly white."""
+    exe = godot_exe()
+    if exe is None:
+        print("Godot not found (set GODOT): hazard pictures not checked for a white backdrop, nor cleared: " + ", ".join(HAZARD_CLEAR))
+        return True
+    arenas = os.path.join(out_root, "arenas")
+    names = [rel for rel in HAZARD_CLEAR if os.path.exists(os.path.join(arenas, rel))]
+    run = subprocess.run([exe, "--headless", "--path", os.path.join(root, "client"), "-s", "../tools/clear_white.gd", "--", arenas] + names,
+                         capture_output=True, text=True, encoding="utf-8", errors="replace")
+    bad = [l for l in run.stdout.splitlines() if l.startswith("WHITE_BACK")]
+    for l in bad:
+        print(l + " solid white: export it with a transparent background, or add it to HAZARD_CLEAR")
+    if run.returncode != 0 and not bad:
+        print("tools/clear_white.gd failed: " + run.stdout + run.stderr)
+    return run.returncode == 0
+
+
 # Names the user set, by id (the ids and art folders keep the packs' spelling):
 #   the Portal Ghost (id "akmal") is Simran, the cat Disc Duelist (id "simran") is Aastha,
 #   the Slime Trickster (id "chandan") is Akhmal, the Precision Ace (id "artha") is Chandan.
@@ -183,25 +246,76 @@ NAME_FIX = {"shahn": "Shan", "saklan": "Saqlain", "avipray": "Abhipray",
 ARENA_OWNER = {}  # arena folder -> owner's character id
 
 
-def merged(packs):
+SKIP_FILE = os.path.join(os.path.dirname(os.path.abspath(__file__)), "import_art_skip.txt")
+
+
+def skipped(pack, rel, skip):
+    """True if the review rejected this pack's file (rel uses / and is relative to the pack)."""
+    return rel in skip or (os.path.basename(os.path.normpath(pack)) + "/" + rel) in skip
+
+
+def merged(packs, skip=frozenset()):
     """One pack: as it is. A pack plus deltas: a temporary folder with the deltas laid over it."""
-    if len(packs) == 1:
+    if len(packs) == 1 and not skip:
         return packs[0]
     out = tempfile.mkdtemp(prefix="rangbaazi-pack-")
     for pack in packs:
-        for name in ("characters", "levels", "shared", "effects"):
+        for name in ("characters", "levels", "shared", "effects", "fx"):
             src = os.path.join(pack, name)
             if os.path.isdir(src):
-                shutil.copytree(src, os.path.join(out, name), dirs_exist_ok=True)
-        for name in ("characters.json", "effects.json"):
-            if os.path.exists(os.path.join(pack, name)):
+                if skip:
+                    ignore = lambda d, names, pack=pack: [n for n in names if skipped(
+                        pack, os.path.relpath(os.path.join(d, n), pack).replace(os.sep, "/"), skip)]
+                else:
+                    ignore = None
+                shutil.copytree(src, os.path.join(out, name), dirs_exist_ok=True, ignore=ignore)
+        for name in ("characters.json", "effects.json", "fx-manifest.json"):
+            if os.path.exists(os.path.join(pack, name)) and not skipped(pack, name, skip):
                 shutil.copyfile(os.path.join(pack, name), os.path.join(out, name))
     return out
 
 
+def import_fx(pack, out_root):
+    """The weapon and status effect strips and their manifest (frame size, anchor, loop, metres)."""
+    path = os.path.join(pack, "fx-manifest.json")
+    if not os.path.exists(path):
+        return 0
+    manifest = json.load(open(path, encoding="utf-8"))
+    effects = {}
+    os.makedirs(os.path.join(out_root, "fx"))
+    for key, e in sorted(manifest.get("effects", {}).items()):
+        src = os.path.join(pack, e["file"])
+        if not os.path.exists(src):
+            print(f"  fx {key}: {e['file']} missing, left out")
+            continue
+        shutil.copyfile(src, os.path.join(out_root, "fx", key + ".wbin"))
+        effects[key] = dict(e, file=key + ".wbin")
+    manifest["effects"] = effects
+    json.dump(manifest, open(os.path.join(out_root, "fx", "manifest.json"), "w", encoding="utf-8"), indent=1)
+    return len(effects)
+
+
+def parse_args(argv):
+    packs, skip = [], set()
+    i = 0
+    while i < len(argv):
+        if argv[i] == "--skip":
+            skip.add(argv[i + 1].replace("\\", "/"))
+            i += 2
+        else:
+            packs.append(argv[i])
+            i += 1
+    if os.path.exists(SKIP_FILE):
+        for line in open(SKIP_FILE, encoding="utf-8"):
+            line = line.split("#", 1)[0].strip()
+            if line:
+                skip.add(line.replace("\\", "/"))
+    return packs, skip
+
+
 def main():
-    packs = sys.argv[1:]
-    pack = merged(packs)
+    packs, skip = parse_args(sys.argv[1:])
+    pack = merged(packs, skip)
     root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
     out_root = os.path.join(root, "client", "assets")
     os.makedirs(out_root, exist_ok=True)
@@ -238,6 +352,8 @@ def main():
             arenas.append({"id": sid, "folder": folder, "title": level["title"], "owner": ARENA_OWNER.get(folder, folder)})
 
     add_arena_colours(root, out_root)
+    trim_hazards(root, out_root)
+    clean = clear_white(root, out_root)
 
     # Each fighter's hit, dodge and landing effect sprites (the game animates them itself).
     effects = os.path.join(pack, "effects")
@@ -247,12 +363,16 @@ def main():
             if f.endswith(".webp"):
                 shutil.copyfile(os.path.join(effects, f), os.path.join(out_root, "effects", f[:-5] + ".wbin"))
 
+    fx = import_fx(pack, out_root)
+
     json.dump({"fighters": fighters, "arenas": arenas, "easings": EASINGS},
               open(os.path.join(out_root, "index.json"), "w", encoding="utf-8"), indent=1)
     total = sum(os.path.getsize(os.path.join(d, f)) for d, _, fs in os.walk(out_root) for f in fs)
-    print(f"{len(fighters)} fighters, {len(arenas)} arenas, {total / 1e6:.1f} MB in client/assets")
-    if pack != packs[0]:
+    print(f"{len(fighters)} fighters, {len(arenas)} arenas, {fx} fx, {total / 1e6:.1f} MB in client/assets")
+    if pack not in packs:
         shutil.rmtree(pack, ignore_errors=True)
+    if not clean:
+        sys.exit(1)
 
 
 if __name__ == "__main__":

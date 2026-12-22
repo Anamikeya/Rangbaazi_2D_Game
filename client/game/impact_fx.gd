@@ -207,7 +207,7 @@ static func _blast(canvas: CanvasItem, at: Vector2, m: float, age: int, t: float
 		_cloud(canvas, mids, sizes, (EMBER if ring == 0 else FIRE).lerp(SMOKE if ring == 0 else SMOKE.lightened(0.15), cool), m * 0.06 * (1.0 - t * t), 0.3 - 0.2 * cool)
 	if age < 6:
 		star(canvas, at, m * (1.3 - 0.1 * age), m * 0.6, 10, seed + age / 2, Color("fff0b8"), m * 0.08)
-		canvas.draw_circle(at, m * (0.5 - 0.07 * age), Color.WHITE)
+		DiscArt.fill(canvas, at, m * (0.5 - 0.07 * age), Color.WHITE)
 
 
 ## Electricity's: jagged bolts all round, in a new place every other frame.
@@ -266,7 +266,7 @@ static func _splat(canvas: CanvasItem, at: Vector2, m: float, age: int, t: float
 		pts.append(Vector2(cos(a) * r, sin(a) * r + sag))
 	_shape(canvas, pts, at, 1.0, c, m * 0.07 * left)
 	if left > 0.1:
-		canvas.draw_circle(at + Vector2(-m * 0.2, -m * 0.25) * left, m * 0.13 * left, c.lerp(Color.WHITE, 0.7))
+		DiscArt.fill(canvas, at + Vector2(-m * 0.2, -m * 0.25) * left, m * 0.13 * left, c.lerp(Color.WHITE, 0.7))
 
 
 static func _splat_drops(canvas: CanvasItem, at: Vector2, m: float, dir: float, t: float, seed: int, c: Color) -> void:
@@ -343,22 +343,22 @@ static func _spikes(canvas: CanvasItem, at: Vector2, far: float, long: float, co
 static func _puff(canvas: CanvasItem, at: Vector2, r: float, c: Color, ink: float) -> void:
 	if r < 1.0:
 		return
-	canvas.draw_circle(at, r + ink, INK)
-	canvas.draw_circle(at, r, c)
-	canvas.draw_circle(at + Vector2(-0.28, -0.32) * r, r * 0.42, c.lightened(0.35))
+	DiscArt.fill(canvas, at, r + ink, INK)
+	DiscArt.fill(canvas, at, r, c)
+	DiscArt.fill(canvas, at + Vector2(-0.28, -0.32) * r, r * 0.42, c.lightened(0.35))
 
 
 ## Puffs run together into one cloud: the outlines first, so none shows between them.
 static func _cloud(canvas: CanvasItem, mids: PackedVector2Array, sizes: PackedFloat32Array, c: Color, ink: float, shine := 0.3) -> void:
 	for k in mids.size():
 		if sizes[k] >= 1.0:
-			canvas.draw_circle(mids[k], sizes[k] + ink, INK)
+			DiscArt.fill(canvas, mids[k], sizes[k] + ink, INK)
 	for k in mids.size():
 		if sizes[k] >= 1.0:
-			canvas.draw_circle(mids[k], sizes[k], c)
+			DiscArt.fill(canvas, mids[k], sizes[k], c)
 	for k in mids.size():
 		if sizes[k] >= 1.0:
-			canvas.draw_circle(mids[k] + Vector2(-0.22, -0.3) * sizes[k], sizes[k] * 0.45, c.lightened(shine))
+			DiscArt.fill(canvas, mids[k] + Vector2(-0.22, -0.3) * sizes[k], sizes[k] * 0.45, c.lightened(shine))
 
 
 static func _flame(canvas: CanvasItem, base: Vector2, wide: float, high: float, sway: float, c: Color, ink: float) -> void:

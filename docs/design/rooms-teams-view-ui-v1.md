@@ -22,7 +22,7 @@ Code is referred to by function name, not line number: the files are still movin
 | Friendly fire | — | off (v0.4 already); plus no ring-out credit to a teammate, and a bat never returns a teammate's shot |
 | Win rule, team match | — | the team with the most KOs, then the fewest falls; the STATE winner is that team's MVP |
 | Someone leaves mid-match | their fighter stands idle | **the CPU plays it** to the end, in every mode |
-| Level for 9+ fighters | the normal 32 m floor | **1.5× as wide (48 m floor)**, 15 spawn points |
+| Level for 9+ fighters | the normal 32 m floor | **1.25× as wide (40 m floor)** (1.5× and 48 m until 2026-12-22; see "Smaller big level" at the end), 15 spawn points |
 | Room camera | follows "you" (up to 2.1× zoom) | **the whole level, always**; it may pull back to 0.85 of the fit, never zooms in |
 | Phone camera | the floor under the touch buttons; top platform cut off at 20:9 | the floor sits on the line just above the move pad and Kick/Jump; the fit uses height too |
 | Room HUD | top-5 list over the arena, P-number markers | one strip of face chips grouped by team, team totals, head markers |
@@ -901,3 +901,12 @@ Three checkers looked at the finished game and raised 23 points; the orchestrato
 - Screens from a copy of the reviewer's audit at 2400 x 1080 with touch and at 1920 x 1080. Contact sheets of the 31 big levels at 16:9 and 16:10.
 
 **Orchestrator's check (2026-11-21).** Reading the relay's room lifecycle after this round: a room kept for its host still counted against `MAX_ROOMS`, so creating rooms and dropping the connection could fill the server for 3 minutes at no cost (before, a room closed when its last person left, so filling it meant holding the connections open). `ArenaServer.Join` now closes the room that has been empty longest when a new host finds the server full (`CloseLongestEmptyRoom`), so kept rooms never keep a new host out. New test `ArenaTeamTests.A_full_server_closes_the_room_empty_longest_to_let_a_new_host_in`; the relay README says so. Rerun afterwards: `dotnet test Rangbaazi.sln` (Relay 119, Sim 629, Net 53, Social 33), the GDScript suite (134), both scene smokes, `tools/godot.ps1 smoke`, and `relay_e2e`, `room_e2e` and `room_teams_e2e` against fresh local relays, normal and with `ARENA_MATCH_SECONDS=40`: all pass.
+
+## Smaller big level (2026-12-22)
+
+The owner asked for a slightly smaller level, so that characters look bigger on the phone. Where this differs from sections 2.1 to 2.5, this wins.
+
+- The big level is stretched by **5/4** instead of 3/2: a 40 m floor, blast lines at x ±21.2, 15 spawn points 2.2 m apart (`x = -15.4 + 2.2k`, the same order), and an art insert of e = 320 level px. Heights are unchanged. `SIM_VERSION` 14.
+- Under touch the whole-level view fits **12 m** above the floor (`FIT_TOP_TOUCH`) instead of 14. The pull-back to 0.85 of the fit shows the old 14 m whenever a fighter is up there. Without touch it is still 14.
+- On a 2400 x 1080 phone: the room view goes from 46 to 54 px a metre, and the widest offline view from 50 to 60.
+- The arena protocol is **11** (oldest game let in: 11). The messages are those of 10, but a game with the 48 m level would draw the server's 40 m one with the wrong floor and edges.

@@ -37,6 +37,7 @@ public struct Prop
     public int Hits;            // fighters hit by this shot so far
     public int IgnoreFighter;   // a box or item: 1 + the fighter who just dropped it, or 0. A shot: swings a breakable prop has taken (its wear)
     public int IgnoreTimer;     // a box or item: frames left of that. A shot: screen-edge bounces done
+    public int Target;          // a locked missile (the RPG): 1 + the fighter it steers at, or 0
 
     internal readonly void AddTo(ref StateHasher h)
     {
@@ -57,6 +58,7 @@ public struct Prop
         h.Add(Hits);
         h.Add(IgnoreFighter);
         h.Add(IgnoreTimer);
+        h.Add(Target);
     }
 }
 
@@ -131,31 +133,48 @@ public static class Weapons
     public static readonly Fix ScreenInset = Fix.FromRatio(6, 5);        // the screen's sides are this far inside the side blast lines
     public static readonly Fix PullStop = Fix.One;                       // a spray's pull stops this far in front of the wielder
 
+    // The black hole (owner pass v2, batch 3): it opens, rises, grows, pulls everyone in and hurts whoever is inside.
+    public const int HoleRiseFrames = 60;                                // once open, its middle rises for 1 s ...
+    public static readonly Fix HoleRiseStep = Fix.FromRatio(1, 20);      // ... this much a frame (3 m in all)
+    public static readonly Fix HoleLift = Fix.One;                       // within its half size and this much of its middle, it lifts and holds
+    public const int HoleBiteFrames = 6;                                 // whoever is inside it takes HoleBiteDamage every this many frames ...
+    public const int HoleBiteDamage = 2;                                 // ... 20 a second: 5 s inside is a knock-out at 100 health
+    public const int LockSelfOdds = 16;                                  // a locked missile (the RPG) picks its own shooter 1 time in this many
+
     // Statuses (combat spec v0.4, section 2.4).
     public const int SlowCapFrames = 150;       // slow (and chill) adds up to 2.5 s
     public const int FreezeAt = 90;             // chill of this much on someone standing freezes them
-    public const int FreezeFrames = 60;         // frozen solid for 1 s
+    public const int FreezeFrames = 120;        // frozen solid for 2 s (owner pass v2), less by mashing (the Freeze Ray's mash)
     public const int FreezeImmuneFrames = 210;  // and then can't be held for 2.5 s more
     public const int HoldImmuneFrames = 90;     // after a root or stun ends, 1.5 s before another can take
     public const int RootPressFrames = 12;      // each fresh attack press cuts a root this much
     public const int MarkPercent = 125;         // a marked fighter takes 25% more damage
     public const int DotDamage = 1;             // a poison or burn tick
-    public const int AirDriftPercent = 60;      // a spray's drift on someone in the air is capped at this much of air speed
+    public const int CrowdPushPercent = 50;     // a crowdKb swing's hit off the sweet spot, in a crowd: a push at this much damage
+    public const int AirDriftPercent = 60;      // a spray's drift on someone in the air is capped at this much of air speed (of half of it while slowed)
 
     // The bucket (the Balti, fun pass v1): over the head, blind, until shaken or kicked off.
     public const int BucketPressFrames = 20;    // each fresh attack press shakes the bucket this much sooner off
     public const int BucketKickKbPercent = 200; // a fist on a bucketed fighter: twice the base knockback ...
     public const int BucketSwingKbPercent = 150; // ... a weapon's swing 1.5x
     public const int BucketKickStun = 8;        // and this much more hitstun
+    public const int BucketDazeFrames = 45;     // owner pass v2: a bucket on someone standing dazes them (a stun hold) this long
     public static readonly Fix BucketFlyVx = Fix.FromRatio(12, 100);     // a kicked-off bucket flies away this fast ...
     public static readonly Fix BucketFlyVy = Fix.FromRatio(25, 100);     // ... and up
     public static readonly Fix BucketDropVx = Fix.FromRatio(4, 100);     // a bucket shaken off or run out slides off the way its wearer faces
+
+    // Stuck to someone or something (owner pass v2, batch 4: Fighter.StuckFrames). When it ends,
+    // HoldImmuneFrames pass before anything can stick again.
+    public static readonly Fix GlueReach = Fix.FromInt(3);               // a glue hit sticks its target to the (at most two) nearest opponents this close, each way
+    public static readonly Fix GlueRope = Fix.FromRatio(3, 2);           // glued fighters are kept at most this far apart sideways, dragging each other
+    public const int GlueZoneSlow = 45;                                  // a glue patch on the ground only slows, this long
 
     // Guards, traps, zones and walls (combat spec v0.4, sections 2.7 and 2.8).
     public const int GuardFrom = 2;             // a guard covers the front from this frame of its move to the end of its startup
     public const int HoldMaxFrames = 90;        // the Parat's guard waits on its last startup frame for at most this long
     public static readonly Fix BlockPush = Fix.FromRatio(12, 100);       // a blocked attacker is pushed back this fast
     public static readonly Fix SlipSpeed = Fix.FromRatio(30, 100);       // a slip slides the way the fighter faces, then friction stops it
+    public const int SlipRunPercent = 150;                               // owner pass v2: plus this much of the speed they were moving at
     public static readonly Fix SlipRunSpeed = Fix.FromRatio(5, 100);     // a puddle slips whoever crosses it faster than this
     public static readonly Fix WallPush = Fix.FromRatio(1, 5);           // a wall moves a fighter out by at most this much a frame
     public static readonly Fix ScoopPullTo = Fix.FromRatio(6, 5);        // the rake drags boxes and loose weapons to this far in front
@@ -267,8 +286,41 @@ public static class Weapons
     /// <summary>The weapon a prop's hits, KOs and record are credited to: a hidden row's weapon, else its own.</summary>
     public static WeaponId CreditOf(in Prop p) => WeaponTable.Rows[(int)p.Weapon].Credit;
 
+    /// <summary>
+    /// How far a stream's box reaches after so many ticks: its row's far edge, or, for a stream that
+    /// grows (growTicks, the Pichkari), a third of its length at first, all of it after growTicks.
+    /// </summary>
+    public static Fix SprayFar(WeaponRow row, int burstShots)
+    {
+        int g = row.GrowTicks;
+        if (g <= 0) return row.BoxFar;
+        return row.BoxNear + (row.BoxFar - row.BoxNear) * (g + 2 * Math32.Min(burstShots, g)) / (3 * g);
+    }
+
+    /// <summary>
+    /// Frames a black hole has been open (pulling), 0 to its row's pullFrames: its fuse counts down
+    /// through the pull, so this is worked out from <see cref="Prop.Timer"/> and nothing more is stored.
+    /// </summary>
+    public static int HoleOpen(in Prop p, WeaponRow row) => Math32.Clamp(row.PullFrames - p.Timer, 0, row.PullFrames);
+
+    /// <summary>
+    /// How hard an open black hole pulls at its middle now: its row's pull, a third of it as it
+    /// opens growing evenly to all of it at the end (owner pass v2, batch 3).
+    /// </summary>
+    public static Fix HolePull(in Prop p, WeaponRow row) =>
+        row.Pull * (row.PullFrames + 2 * HoleOpen(in p, row)) / (3 * Math32.Max(1, row.PullFrames));
+
     /// <summary>Half the width (and half the height) of a shot's box.</summary>
-    public static Fix ShotHalf(in Prop p) => p.Shot == ShotKind.Thrown ? ThrownHalf : ShotRow(in p).ShotHalf;
+    public static Fix ShotHalf(in Prop p)
+    {
+        if (p.Shot == ShotKind.Thrown) return ThrownHalf;
+        WeaponRow row = ShotRow(in p);
+        // A black hole grows over its pull (owner pass v2, batch 3), not over a life.
+        if (p.Shot == ShotKind.Hole && row.GrowHalf != Fix.Zero) return row.ShotHalf + row.GrowHalf * HoleOpen(in p, row) / Math32.Max(1, row.PullFrames);
+        // A shot that grows (the Chicken, owner pass v2) is its row's grow wider by the end of its life.
+        if (row.GrowHalf == Fix.Zero) return row.ShotHalf;
+        return row.ShotHalf + row.GrowHalf * Math32.Min(p.Age, row.Life) / row.Life;
+    }
 
     /// <summary>
     /// Each weapon's owner: the fighter who uses it best (+10% damage). The rest of the cast get

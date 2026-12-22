@@ -13,6 +13,7 @@ static var _arenas: Dictionary = {}
 static var _shared: Dictionary = {}
 static var _textures: Dictionary = {}
 static var _weapons: Dictionary = {}
+static var _used_rects: Dictionary = {} # weapon id -> Rect2 (weapon_used_rect)
 
 
 static func index() -> Dictionary:
@@ -192,9 +193,40 @@ static func effect_texture(character_id: String, kind: String) -> Texture2D:
 	return _texture("%s/effects/%s-%s.wbin" % [ROOT, look(character_id), kind])
 
 
+## An effect strip (FxSprites) by its path under assets/fx, or null.
+static func fx_texture(path: String) -> Texture2D:
+	return _texture(path)
+
+
 ## A weapon's sprite (tools/cut_weapons.gd), by the sim's weapon id, or null.
 static func weapon_texture(weapon: int) -> Texture2D:
 	return _texture("%s/weapons/%d.wbin" % [ROOT, weapon])
+
+
+## The part of a weapon's sprite that has paint in it (pixels), or an empty Rect2 when there is
+## no sprite. Worked out once per weapon from the texture and kept: some sprites (the v9
+## trampoline) carry blank rows that would squash and lift the drawing.
+static func weapon_used_rect(weapon: int) -> Rect2:
+	if _used_rects.has(weapon):
+		return _used_rects[weapon]
+	var path := "%s/weapons/%d.wbin" % [ROOT, weapon]
+	var tex := weapon_texture(weapon)
+	var used := Rect2()
+	if tex != null:
+		# The warm-up worker measured it from the decoded image; reading the texture back from the
+		# GPU is the last resort (a mid-match stall).
+		_mutex.lock()
+		var measured: Variant = _measured.get(path, null)
+		_mutex.unlock()
+		if measured is Rect2:
+			used = measured
+		else:
+			var image := tex.get_image()
+			used = Rect2(image.get_used_rect()) if image != null else Rect2(Vector2.ZERO, tex.get_size())
+		if used.size.x < 1.0 or used.size.y < 1.0:
+			used = Rect2(Vector2.ZERO, tex.get_size())
+	_used_rects[weapon] = used
+	return used
 
 
 ## A weapon's grip point (0..1 across the sprite), by the sim's weapon id.
@@ -214,16 +246,27 @@ static func _texture(path: String) -> Texture2D:
 	if _textures.has(path):
 		return _textures[path]
 	var image: Image = null
+	var had := false
 	if _warming.has(path):
+		if defer and not _pumping and threaded():
+			return null # still with the workers or waiting for pump(): drawn without it for now
 		_mutex.lock()
+		had = _decoded.has(path)
 		image = _decoded.get(path, null)
 		_decoded.erase(path)
 		_mutex.unlock()
 		_warming.erase(path)
-	if image == null:
+	var from := Time.get_ticks_usec()
+	if not had:
 		image = _decode(path)
+		sync_decodes += 1
 	var tex: Texture2D = ImageTexture.create_from_image(image) if image != null else null
 	_textures[path] = tex
+	if not had:
+		sync_usec += Time.get_ticks_usec() - from
+	elif not _pumping:
+		late_uploads += 1 # decoded ahead, but asked for before pump() handed it over
+		late_usec += Time.get_ticks_usec() - from
 	return tex
 
 
@@ -247,12 +290,40 @@ static func _decode(path: String) -> Image:
 # hands a few finished images a frame to the renderer. On a build without threads (the web) pump()
 # decodes one image a frame instead, and only while `idle` (no match is being played).
 
-const WARM_UPLOADS := 4 # finished images handed to the renderer in one frame
+## How long pump() may spend handing images to the renderer in one frame: little during a match,
+## more in the menu or while a match waits for its art (main.gd's hold before the first tick).
+const PUMP_USEC_PLAYING := 1500
+const PUMP_USEC_IDLE := 6000
 
 static var _mutex := Mutex.new()
 static var _warming: Dictionary = {} # path -> true: named, not yet a texture
 static var _decoded: Dictionary = {} # path -> Image (or null): decoded, waiting for pump()
 static var _queue: Array[String] = [] # without threads: still to decode, in order
+static var _measured: Dictionary = {} # weapon path -> Rect2 of its painted pixels (from the worker)
+static var _pumping := false
+## While set, a texture still with the warm-up (decoding on a worker, or decoded and waiting for
+## pump()) is drawn as missing (null, not kept) instead of being decoded or uploaded inside a draw:
+## main.gd sets it while a new match waits for its art, and pump() hands it over within its budget.
+static var defer := false
+
+# Counters for the [perf] line (main.gd reads and clears them): images decoded on the main thread
+# because they were needed before a worker had them, decoded ones asked for before pump() handed
+# them over, and the time pump() spent handing images over.
+static var sync_decodes := 0
+static var sync_usec := 0
+static var late_uploads := 0
+static var late_usec := 0
+static var pump_uploads := 0
+static var pump_usec := 0
+
+
+static func reset_counters() -> void:
+	sync_decodes = 0
+	sync_usec = 0
+	late_uploads = 0
+	late_usec = 0
+	pump_uploads = 0
+	pump_usec = 0
 
 
 static func threaded() -> bool:
@@ -273,26 +344,63 @@ static func warm(paths: Array) -> void:
 
 static func _warm_task(path: String) -> void:
 	var image := _decode(path)
+	var used: Variant = null
+	if image != null and path.contains("/weapons/"):
+		used = Rect2(image.get_used_rect())
 	_mutex.lock()
-	_decoded[path] = image
+	if used != null:
+		_measured[path] = used
+	_decoded[path] = image # pump() drops it if the main thread made the texture meanwhile
 	_mutex.unlock()
 
 
 ## Every frame, from the scene: turns finished images into textures, a few at a time.
 static func pump(idle: bool) -> void:
 	if _warming.is_empty():
+		# A worker can still finish an image the main thread had to make itself (the last one
+		# named): nobody would take it.
+		_mutex.lock()
+		if not _decoded.is_empty():
+			_decoded.clear()
+		_mutex.unlock()
 		return
 	if not threaded():
 		if idle and not _queue.is_empty():
+			_pumping = true
 			_texture(_queue.pop_front())
+			_pumping = false
 		elif _queue.is_empty():
 			_warming.clear()
 		return
+	var budget := PUMP_USEC_IDLE if idle else PUMP_USEC_PLAYING
+	var from := Time.get_ticks_usec()
 	_mutex.lock()
-	var ready: Array = _decoded.keys().slice(0, WARM_UPLOADS)
+	var ready: Array = []
+	for path: String in _decoded.keys():
+		if _textures.has(path) or not _warming.has(path):
+			_decoded.erase(path) # already a texture (decoded on the main thread): drop the copy
+		else:
+			ready.append(path)
 	_mutex.unlock()
+	var done := 0
+	_pumping = true
 	for path: String in ready:
+		if done > 0 and Time.get_ticks_usec() - from >= budget:
+			break
 		_texture(path)
+		done += 1
+	_pumping = false
+	pump_uploads += done
+	pump_usec += Time.get_ticks_usec() - from
+
+
+## Of these paths, how many aren't textures yet (named for warming and still decoding or waiting).
+static func pending(paths: Array) -> int:
+	var n := 0
+	for path: String in paths:
+		if _warming.has(path):
+			n += 1
+	return n
 
 
 ## How many named images aren't textures yet.
@@ -307,11 +415,49 @@ static func warm_weapons() -> void:
 	warm(paths)
 
 
+## The effect strips (FxSprites): small, but a match should not stop to decode one.
+static func warm_fx() -> void:
+	warm(FxSprites.paths())
+
+
 ## Every picture a fighter can show: each part's faces and smears, and their effects.
 static func warm_fighter(id: String) -> void:
-	if id == "":
-		return
+	warm(fighter_paths(id))
+
+
+## Every picture an arena can show: its layers, platform pieces, props, and each hazard's four
+## states (the warning, active and cooling-down ones are first seen seconds into a match).
+static func arena_paths(stage_id: String) -> Array:
+	var files: Array = []
+	_wbin_strings(arena(stage_id), files)
 	var paths: Array = []
+	for file: String in files:
+		var path := "%s/arenas/%s/%s" % [ROOT, stage_id, file]
+		if not paths.has(path):
+			paths.append(path)
+	return paths
+
+
+static func _wbin_strings(value: Variant, out: Array) -> void:
+	if value is Dictionary:
+		for v: Variant in (value as Dictionary).values():
+			_wbin_strings(v, out)
+	elif value is Array:
+		for v: Variant in value:
+			_wbin_strings(v, out)
+	elif value is String and (value as String).ends_with(".wbin"):
+		out.append(value)
+
+
+static func warm_arena(stage_id: String) -> void:
+	warm(arena_paths(stage_id))
+
+
+## The paths warm_fighter() names for a fighter.
+static func fighter_paths(id: String) -> Array:
+	var paths: Array = []
+	if id == "":
+		return paths
 	var parts: Dictionary = character(id).get("parts", {})
 	for part: String in parts.keys():
 		var textures: Dictionary = parts[part].get("textures", {})
@@ -320,4 +466,18 @@ static func warm_fighter(id: String) -> void:
 			paths.append("%s/characters/%s" % [ROOT, file] if file.contains("/") else "%s/characters/%s/%s" % [ROOT, id, file])
 	for kind: String in ["hit", "dodge", "landing"]:
 		paths.append("%s/effects/%s-%s.wbin" % [ROOT, look(id), kind])
+	return paths
+
+
+## Names everything a match of this cast on this arena will draw (fighters, the arena, effect
+## strips, weapons) and returns the paths, so the scene can wait for them (pending()).
+static func warm_match(cast: PackedStringArray, stage_id: String) -> Array:
+	var paths: Array = []
+	for id in cast:
+		paths.append_array(fighter_paths(id))
+	paths.append_array(arena_paths(stage_id))
+	paths.append_array(FxSprites.paths())
+	for weapon in range(1, WeaponTable.COUNT):
+		paths.append("%s/weapons/%d.wbin" % [ROOT, weapon])
 	warm(paths)
+	return paths

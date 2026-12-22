@@ -106,8 +106,8 @@ public class PlainWeaponTests
         Assert.Equal(0, late.Fighters[1].Josh);
         Assert.Equal(4, late.Fighters[0].WeaponSupply);
 
-        // And someone beyond its reach never is.
-        GameState far = Standing(0, 230);
+        // And someone beyond its reach (2.1 m, owner pass v2) never is.
+        GameState far = Standing(0, 270);
         Arm(far, 0, WeaponId.Plank);
         Use(far);
         Assert.Equal(0, far.Fighters[1].Josh);
@@ -159,9 +159,10 @@ public class PlainWeaponTests
         Step(busy, Buttons.Light, Buttons.Heavy); // P2 starts a slow heavy at the same moment
         Wait(calm, 3);
         Wait(busy, 3);
-        Assert.Equal(7, calm.Fighters[1].Josh);
-        Assert.Equal(Sweet(7), busy.Fighters[1].Josh);
+        Assert.Equal(9, calm.Fighters[1].Josh); // owner pass v2: harder punches
+        Assert.Equal(Sweet(9), busy.Fighters[1].Josh);
         Assert.True(busy.Fighters[1].LastHitSweet);
+        Assert.Equal(calm.Fighters[1].HitstunFrames + 14, busy.Fighters[1].HitstunFrames); // the counter dazes
     }
 
     [Fact]
@@ -222,7 +223,8 @@ public class PlainWeaponTests
         int damage = Weapons.Get(WeaponId.Sledgehammer).Damage;
         Assert.Equal(damage, s.Fighters[1].Josh);
         Assert.True(Weapons.Get(WeaponId.Sledgehammer).GuardBreak);
-        Assert.All(Weapons.CrateList, id => Assert.True(Weapons.Get(id).Damage <= damage));
+        // The hardest swing (owner pass v2 made the Shotgun's blast and the Stick Grenades' burst harder).
+        Assert.All(Weapons.CrateList.Where(id => Weapons.Get(id).Use == WeaponUse.Swing), id => Assert.True(Weapons.Get(id).Damage <= damage));
     }
 
     // ---- Lunges and carry ----
@@ -559,15 +561,25 @@ public class PlainWeaponTests
     }
 
     [Fact]
-    public void TheRayGunsBoltFreezesItsTargetLikeARealHit()
+    public void TheRayGunChargesForASecondThenItsBeamHitsEveryoneInLine()
     {
-        GameState s = Standing(0, 400);
+        // Owner pass v2: a 1 s charge, then a straight 14 m beam through everyone in it, 15 each.
+        GameState s = Standing(0, 400, 1100);
         Arm(s, 0, WeaponId.RayGun);
-        Use(s);
-        Assert.Equal(6, s.Fighters[1].Josh);
+        Step(s, Buttons.Light);
+        Wait(s, 59);
+        Assert.Equal((0, 0), (s.Fighters[1].Josh, s.Fighters[2].Josh)); // still charging
+        Step(s);
+        Assert.Equal((15, 15), (s.Fighters[1].Josh, s.Fighters[2].Josh));
         Assert.Equal(FighterAction.Hitstun, s.Fighters[1].Action);
+        Assert.Equal(FighterAction.Hitstun, s.Fighters[2].Action);
         Assert.False(Weapons.Get(WeaponId.RayGun).Chip);
-        Assert.Equal(9, s.Fighters[0].WeaponSupply); // one bolt a press: it doesn't repeat
+        Assert.Equal(5, s.Fighters[0].WeaponSupply); // one beam a press: it doesn't repeat
+
+        GameState far = Standing(0, 1500);
+        Arm(far, 0, WeaponId.RayGun);
+        Use(far);
+        Assert.Equal(0, far.Fighters[1].Josh); // beyond 14 m
     }
 
     // ---- Arrows ----
@@ -582,11 +594,11 @@ public class PlainWeaponTests
         Assert.Equal(0, s.Fighters[2].Josh);
         Assert.Equal(0, Count(s, ShotKind.Arrow));
 
-        GameState bow = Standing(0, 400, 700); // the Bow's arrow still goes through both
+        GameState bow = Standing(0, 400, 700); // owner pass v2: the Bow's arrow sticks in the first too
         Arm(bow, 0, WeaponId.Bow);
         Use(bow);
         Wait(bow, 20);
-        Assert.Equal((10, 10), (bow.Fighters[1].Josh, bow.Fighters[2].Josh));
+        Assert.Equal((10, 0), (bow.Fighters[1].Josh, bow.Fighters[2].Josh));
     }
 
     [Fact]
@@ -654,62 +666,37 @@ public class PlainWeaponTests
         Assert.Equal(0, Count(s, ShotKind.Bomb)); // its fuse after it left the hand
     }
 
-    [Fact]
-    public void TheRpgFliesStraightPastAFighterAboveItAndBurstsOnTheOneInItsWay()
-    {
-        GameState s = Standing(0, 500, 1500);
-        Arm(s, 0, WeaponId.RPG);
-        Step(s, Buttons.Light);
-        for (int f = 0; f < 60 && s.Fighters[2].Josh == 0; f++)
-        {
-            // Fighter 1 hangs 4 m up, right over the rocket's path: a homing missile would climb to them.
-            s.Fighters[1].Position = new FixVec2(Fix.FromInt(5), Fix.FromInt(4));
-            s.Fighters[1].Velocity = FixVec2.Zero;
-            s.Fighters[1].Grounded = false;
-            Step(s);
-            foreach (Prop p in s.Props)
-                if (p.Kind == PropKind.Shot) Assert.Equal((ShotKind.Missile, Fix.Zero, Weapons.Get(WeaponId.RPG).Vx), (p.Shot, p.Velocity.Y, p.Velocity.X));
-        }
-        Assert.Equal(0, s.Fighters[1].Josh);
-        Assert.Equal(Sweet(18), s.Fighters[2].Josh); // a direct hit
-        Assert.Equal(1, s.Fighters[0].WeaponSupply);
-    }
-
-    [Fact]
-    public void AnRpgNobodyStopsBurstsAtTheEndOfItsFlight()
-    {
-        GameState s = Standing(0);
-        Arm(s, 0, WeaponId.RPG);
-        Fire(s, WeaponId.RPG);
-        Wait(s, 68);
-        Assert.Equal(1, Count(s, ShotKind.Missile));
-        Wait(s, 2);
-        Assert.Equal(0, Count(s, ShotKind.Missile));
-    }
-
     // ---- Boomerangs ----
 
     [Fact]
-    public void TheChappalStingsOnTheWayOutAndComesBackToTheHandWithOneLess()
+    public void TheChappalFliesStraightAndDoesNotComeBack()
     {
+        // Owner pass v2: thrown straight like a dart, two to a crate, 8 a hit, and gone.
         GameState s = Standing(0, 300);
         Arm(s, 0, WeaponId.Chappal);
+        Assert.Equal(2, s.Fighters[0].WeaponSupply);
         Fire(s, WeaponId.Chappal);
-        Assert.Equal(WeaponId.None, s.Fighters[0].Weapon); // it has left the hand
-        Assert.Equal(1, Count(s, ShotKind.Boomerang));
+        Assert.Equal(WeaponId.Chappal, s.Fighters[0].Weapon); // the other one is still in the hand
+        Assert.Equal(1, s.Fighters[0].WeaponSupply);
+        Assert.Equal(1, Count(s, ShotKind.Arrow));
+        Wait(s, 60);
+        Assert.Equal(8, s.Fighters[1].Josh);
+        Assert.Equal(0, Count(s, ShotKind.Arrow)); // it stopped in them
+        Assert.Equal(0, Count(s, ShotKind.Boomerang));
+        Assert.Equal(0, s.Fighters[0].Josh);       // and never came back
+
+        GameState miss = Standing(0, 5000);
+        Arm(miss, 0, WeaponId.Chappal);
+        Fire(miss, WeaponId.Chappal);
         Fix furthest = Fix.Zero;
-        for (int f = 0; f < 100; f++)
+        for (int f = 0; f < 60; f++)
         {
-            Step(s);
-            foreach (Prop p in s.Props)
+            Step(miss);
+            foreach (Prop p in miss.Props)
                 if (p.Kind == PropKind.Shot) furthest = Fix.Max(furthest, p.Position.X);
         }
-        Assert.True(furthest > Cm(450) && furthest < Cm(600), $"it flies about 5 m: {furthest}");
-        Assert.True(s.Fighters[1].Josh >= 5, "it hit on the way out");
-        Assert.Equal(WeaponId.Chappal, s.Fighters[0].Weapon); // caught
-        Assert.Equal(5, s.Fighters[0].WeaponSupply);
-        Assert.Equal(0, s.Fighters[0].Josh);
-        Assert.Equal(0, Count(s, ShotKind.Boomerang));
+        Assert.True(furthest > Cm(1200), $"it flies straight on: {furthest}");
+        Assert.Equal(0, Count(miss, ShotKind.Arrow));
     }
 
     // ---- Bats ----

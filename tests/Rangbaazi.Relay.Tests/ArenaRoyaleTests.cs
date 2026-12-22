@@ -14,7 +14,7 @@ namespace Rangbaazi.Relay.Tests;
 /// </summary>
 public sealed class ArenaRoyaleTests : IDisposable
 {
-    private const int OldGame = ArenaLimits.MinProtocolVersion - 1; // 8: before fun pass v1, turned away from every room
+    private const int OldGame = ArenaLimits.MinProtocolVersion - 1; // 10: before the 40 m big level, turned away from every room
 
     private readonly ArenaServer _server = new(RelayHost.TestOptions, NullLogger<ArenaServer>.Instance);
 
@@ -121,7 +121,7 @@ public sealed class ArenaRoyaleTests : IDisposable
         JsonElement lobby = Json(ArenaMessages.Lobby(room, me));
         Assert.Equal("timed", Mode(lobby));
         Assert.Equal(3, Lives(lobby));
-        Assert.Equal((9, 9, 9), (ArenaLimits.MinProtocolVersion, ArenaLimits.ProtocolVersion, ArenaLimits.RoyaleProtocolVersion));
+        Assert.Equal((11, 11, 11), (ArenaLimits.MinProtocolVersion, ArenaLimits.ProtocolVersion, ArenaLimits.RoyaleProtocolVersion));
     }
 
     [Fact]
@@ -502,7 +502,7 @@ public sealed class ArenaRoyaleTests : IDisposable
         Assert.Equal("big", (await NextJson(owner, "start")).GetProperty("size").GetString());
     }
 
-    // Fun pass v1 changed the sim under every mode, so the oldest game let in (MinProtocolVersion) is
+    // Owner pass v2 (like fun pass v1) changed the sim under every mode, so the oldest game let in (MinProtocolVersion) is
     // also the oldest that can play a royale: an older one is turned away at the door, timed room or not.
 
     [Fact]

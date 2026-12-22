@@ -30,14 +30,20 @@ internal static class ArenaLimits
     /// 9: fun pass v1: the bucket status bit (<see cref="ArenaBinary.StatusBucket"/>) in STATE, and
     /// the server's sim has the bucket, flattening hammers, crowd hits and the new black hole (sim
     /// version 12), which an older client's own sim and drawing don't match.
+    /// 10: owner pass v2 (combat spec v0.4, section 14): the same messages, but the server's sim has
+    /// the v2 weapon numbers and the Balti's daze (sim version 13); later in the same pass a prop's
+    /// target and age (20 bytes a prop) and a fighter's two stuck bytes and burst count (37 bytes a fighter), so a relay
+    /// and the clients of this pass ship together.
+    /// 11: the same messages, but the server's sim plays a big level 40 m wide, not 48 (sim version 14),
+    /// which an older client would draw with the wrong floor and edges.
     /// </summary>
-    public const int ProtocolVersion = 9;
+    public const int ProtocolVersion = 11;
 
-    /// <summary>The oldest game let in: 9, since the sim changed under every mode (fun pass v1). Anything older is told to update.</summary>
-    public const int MinProtocolVersion = 9;
+    /// <summary>The oldest game let in: 11, since the big level's size changed (rooms of 9 or more, and every battle royale). Anything older is told to update.</summary>
+    public const int MinProtocolVersion = 11;
 
     /// <summary>The oldest game that can draw a battle royale (the ring, the lives): older ones are kept out of those rooms.</summary>
-    public const int RoyaleProtocolVersion = 9;
+    public const int RoyaleProtocolVersion = 11;
 
     /// <summary>Lives each in a battle royale: the host's slider.</summary>
     public const int MinLives = 1;
@@ -311,8 +317,8 @@ internal static class ArenaBinary
     public const byte Input = 1;
     public const byte State = 2;
     public const int HeaderBytes = 12;
-    public const int FighterBytes = 34;
-    public const int PropBytes = 17;
+    public const int FighterBytes = 37;
+    public const int PropBytes = 20;
 
     /// <summary>The main-weapon byte of a fighter with no main weapon: an all-rounder.</summary>
     public const int AllRounder = 127;
@@ -359,11 +365,16 @@ internal static class ArenaBinary
     /// weapon so far (u8: a weapon id, 0 for fists, or 127 for an all-rounder, +128 for a master),
     /// the status bits (u8: 1 slowed, 2 rooted, 4 poisoned or burning, 8 marked, 16 stun-immune,
     /// 32 hidden in a cloud, 64 guarding), the weapon of the poison or burn (u8) and the weapon of
-    /// the hold the fighter is in (u8). 34 bytes. Then the props in use: count (u8), and per prop:
+    /// the hold the fighter is in (u8), the weapon that has them stuck (u8: the Badminton shuttle,
+    /// the Glue Gun, the Bowling Ball they ride; 0 for none) and who they are stuck to (u8: 1 + the
+    /// fighter they are glued to or who tied them, 0 for none or a ball; owner pass v2, batch 4) and
+    /// the shots of the move so far (u8: how far a growing stream, the Pichkari, reaches). 37 bytes. Then the props in use: count (u8), and per prop:
     /// kind, weapon, shot kind (u8), x, y (i32 raw), facing of its flight (i8: -1, 0, 1), its
     /// timer (u16: a fuse, a mine arming, a boomerang's leg, a zone's life), its owner (u8, 255
-    /// for none), its supply (i8: a speaker's facing, a decoy's pretended weapon) and its wear
-    /// (u8: the swings a breakable shot has taken). 17 bytes. A prop's age is not sent.
+    /// for none), its supply (i8: a speaker's facing, a decoy's pretended weapon), its wear
+    /// (u8: the swings a breakable shot has taken) and its target (u8: 1 + the fighter a locked
+    /// missile steers at, or 0; protocol 10) and its age (u16: frames since it was put out, for a
+    /// shot that grows, the Chicken, and a mine's timed blink). 20 bytes.
     /// Little-endian. In a team match the winner byte is the winning team's MVP, or -1 for a draw
     /// (<see cref="Simulation.TimedTeamWinner"/>); the teams themselves come in the start message.
     /// </summary>
@@ -413,6 +424,9 @@ internal static class ArenaBinary
                 | (f.BucketFrames > 0 ? StatusBucket : 0));
             s[o + 32] = U8(f.DotWeapon);
             s[o + 33] = U8(f.StunWeapon);
+            s[o + 34] = f.StuckFrames > 0 ? U8(f.StuckWeapon) : (byte)0;
+            s[o + 35] = f.StuckFrames > 0 && f.StuckTo > 0 ? U8(f.StuckTo) : (byte)0;
+            s[o + 36] = U8(f.BurstShots); // how far a growing stream (the Pichkari) has grown
         }
         s[o++] = (byte)props;
         foreach (Prop p in state.Props)
@@ -428,6 +442,8 @@ internal static class ArenaBinary
             s[o + 14] = (byte)(p.Owner >= 0 && p.Owner < 255 ? p.Owner : 255);
             s[o + 15] = (byte)(sbyte)Math.Clamp(p.Supply, sbyte.MinValue, sbyte.MaxValue);
             s[o + 16] = p.Kind == PropKind.Shot ? U8(p.IgnoreFighter) : (byte)0; // on a box it is who dropped it, not wear
+            s[o + 17] = U8(p.Target);
+            BinaryPrimitives.WriteUInt16LittleEndian(s[(o + 18)..], U16(p.Age)); // how big a growing shot is (the Chicken), a mine's blink
             o += PropBytes;
         }
         return bytes;

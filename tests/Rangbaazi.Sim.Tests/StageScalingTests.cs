@@ -4,8 +4,8 @@ namespace Rangbaazi.Sim.Tests;
 
 /// <summary>
 /// The big level for rooms of 9 or more (docs/design/rooms-teams-view-ui-v1.md, sections 2.2, 2.3
-/// and 6.1): every arena stretched in x by 3/2, hazards as wide as before, 15 spawn points and the
-/// side blast zones at 25.2 m. The GDScript twin is checked through the "@big" stage hashes.
+/// and 6.1): every arena stretched in x by 5/4, hazards as wide as before, 15 spawn points and the
+/// side blast zones at 21.2 m. The GDScript twin is checked through the "@big" stage hashes.
 /// </summary>
 public class StageScalingTests
 {
@@ -18,7 +18,7 @@ public class StageScalingTests
 
     [Theory]
     [MemberData(nameof(Ids))]
-    public void Platforms_are_half_as_wide_again_at_the_same_heights_and_hazards_keep_their_width(string id)
+    public void Platforms_are_a_quarter_wider_at_the_same_heights_and_hazards_keep_their_width(string id)
     {
         StageDefinition normal = Stages.ById(id)!;
         StageDefinition big = Stages.ById(id, StageSize.Big)!;
@@ -29,13 +29,13 @@ public class StageScalingTests
         for (int i = 0; i < normal.Platforms.Count; i++)
         {
             FixRect a = normal.Platforms[i], b = big.Platforms[i];
-            Assert.Equal(a.MinX.Raw * 3 / 2, b.MinX.Raw);
-            Assert.Equal(a.MaxX.Raw * 3 / 2, b.MaxX.Raw);
+            Assert.Equal(a.MinX.Raw * 5 / 4, b.MinX.Raw);
+            Assert.Equal(a.MaxX.Raw * 5 / 4, b.MaxX.Raw);
             Assert.Equal(a.MinY, b.MinY);
             Assert.Equal(a.MaxY, b.MaxY);
         }
-        Assert.Equal(Fix.FromInt(-24), big.Platforms[0].MinX); // the 48 m floor
-        Assert.Equal(Fix.FromInt(24), big.Platforms[0].MaxX);
+        Assert.Equal(Fix.FromInt(-20), big.Platforms[0].MinX); // the 40 m floor
+        Assert.Equal(Fix.FromInt(20), big.Platforms[0].MaxX);
 
         Assert.Equal(normal.Hazards.Count, big.Hazards.Count);
         for (int i = 0; i < normal.Hazards.Count; i++)
@@ -48,7 +48,7 @@ public class StageScalingTests
             long width = a.Zone.MaxX.Raw - a.Zone.MinX.Raw;
             Assert.InRange(b.Zone.MaxX.Raw - b.Zone.MinX.Raw, width - 1, width); // the half truncates
             long centre = (a.Zone.MinX.Raw + a.Zone.MaxX.Raw) / 2;
-            Assert.Equal(centre * 3 / 2, (b.Zone.MinX.Raw + b.Zone.MaxX.Raw) / 2);
+            Assert.Equal(centre * 5 / 4, (b.Zone.MinX.Raw + b.Zone.MaxX.Raw) / 2);
         }
     }
 
@@ -64,17 +64,17 @@ public class StageScalingTests
         {
             Assert.InRange(p.X.Raw, floor.MinX.Raw, floor.MaxX.Raw);
             Assert.Equal(Fix.FromInt(2), p.Y);
-            // Balance v1: 5.6 m or more from the side blast lines (it was 4.2 m, and slot 0 was the far left one).
-            Fix clear = Fix.FromRatio(28, 5) - Fix.FromRaw(1); // a fixed-point step of rounding
+            // 5.8 m or more from the side blast lines.
+            Fix clear = Fix.FromRatio(29, 5) - Fix.FromRaw(1); // a fixed-point step of rounding
             Assert.True(p.X - big.BlastZone.MinX >= clear && big.BlastZone.MaxX - p.X >= clear, $"{p.X} is beside the blast line");
         }
         var sorted = xs.OrderBy(x => x.Raw).ToList();
-        for (int i = 1; i < sorted.Count; i++) Assert.InRange((sorted[i] - sorted[i - 1]).Raw, Fix.FromRatio(14, 5).Raw - 1, Fix.FromRatio(14, 5).Raw + 1); // 2.8 m apart
+        for (int i = 1; i < sorted.Count; i++) Assert.InRange((sorted[i] - sorted[i - 1]).Raw, Fix.FromRatio(11, 5).Raw - 1, Fix.FromRatio(11, 5).Raw + 1); // 2.2 m apart
         // From the middle out: fighter 0 (the player, offline) starts in the centre, the first 9
         // still span the floor, and the two end slots are the last ones used.
-        Assert.Equal(new[] { 0, -112, 112, -56, 56, -168, 168, -140, 140 }.Select(tenths => Fix.FromRatio(tenths, 10)), xs.Take(9));
-        Assert.Equal(Fix.FromRatio(-98, 5), xs[13]);
-        Assert.Equal(Fix.FromRatio(98, 5), xs[14]);
+        Assert.Equal(new[] { 0, -88, 88, -44, 44, -132, 132, -110, 110 }.Select(tenths => Fix.FromRatio(tenths, 10)), xs.Take(9));
+        Assert.Equal(Fix.FromRatio(-77, 5), xs[13]);
+        Assert.Equal(Fix.FromRatio(77, 5), xs[14]);
         // The slots fill in mirrored pairs, so no first n leans to one side by more than one fighter.
         for (int n = 1; n <= 15; n += 2)
         {
@@ -87,12 +87,12 @@ public class StageScalingTests
     [Theory]
     [InlineData(1)]
     [InlineData(-1)]
-    public void The_side_blast_zones_are_at_25_point_2_metres(int side)
+    public void The_side_blast_zones_are_at_21_point_2_metres(int side)
     {
         var rules = new MatchRules { Stage = Stages.ById("rooftops", StageSize.Big)! };
-        Assert.Equal(Fix.FromRatio(-126, 5), rules.Stage.BlastZone.MinX);
-        Assert.Equal(Fix.FromRatio(126, 5), rules.Stage.BlastZone.MaxX);
-        foreach ((int tenths, int falls) in new[] { (253, 1), (251, 0) })
+        Assert.Equal(Fix.FromRatio(-106, 5), rules.Stage.BlastZone.MinX);
+        Assert.Equal(Fix.FromRatio(106, 5), rules.Stage.BlastZone.MaxX);
+        foreach ((int tenths, int falls) in new[] { (213, 1), (211, 0) })
         {
             var s = Simulation.CreateInitialState(rules, 2, 1);
             ref Fighter f = ref s.Fighters[0];
@@ -121,7 +121,7 @@ public class StageScalingTests
         // ScaleX truncates toward zero, as GDScript's int / does.
         Assert.Equal(-1L, StageScaling.ScaleX(Fix.FromRaw(-1)).Raw);
         Assert.Equal(1L, StageScaling.ScaleX(Fix.FromRaw(1)).Raw);
-        Assert.Equal(-4L, StageScaling.ScaleX(Fix.FromRaw(-3)).Raw);
+        Assert.Equal(-3L, StageScaling.ScaleX(Fix.FromRaw(-3)).Raw);
     }
 
     /// <summary>

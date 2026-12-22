@@ -5,7 +5,7 @@ extends SceneTree
 ## Options (rooms v1, polish 7):
 ##   --teams[=N]   a room on N teams (default: as many as a room of that size needs, 2 to 4), the
 ##                 fighters spread over them the way people joining a lobby are (1, 2, 3, 4, 1, ...)
-##   --big         the big level (1.5 times as wide), as a room of 9 or more plays
+##   --big         the big level (1.25 times as wide), as a room of 9 or more plays
 ##   --size=WxH    the window, e.g. --size=2400x1080 (default 1600x900)
 ##   --touch       lay the arena out for the touch controls (the floor on the line above the thumbs;
 ##                 the controls themselves are main.gd's and aren't drawn)

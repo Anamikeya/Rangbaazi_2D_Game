@@ -117,8 +117,8 @@ public class StatusWeaponTests
         Assert.Equal(Rules.Tuning.RunSpeed, s.Fighters[0].Velocity.X);
 
         // Slow adds up, to at most 2.5 s.
-        s.Fighters[0].SlowFrames = 140;
-        Arm(s, 1, WeaponId.BlowDarts);
+        s.Fighters[0].SlowFrames = 149; // (the Pankha's tick comes 9 frames on)
+        Arm(s, 1, WeaponId.Pankha); // (owner pass v2: the Blow Darts poison now)
         s.Fighters[1].Position = new FixVec2(s.Fighters[0].Position.X + Fix.FromInt(2), Fix.Zero);
         s.Fighters[1].Facing = -1;
         Step(s, Buttons.None, Buttons.Light);
@@ -141,11 +141,21 @@ public class StatusWeaponTests
         Assert.Equal(Weapons.Get(WeaponId.Balti).Damage, t.Josh);
         Assert.Equal(150, t.BucketFrames);
         Assert.Equal(1, t.BucketBy);
-        Assert.Equal(FighterAction.Idle, t.Action); // standing: no knockback, set up for the kick
+        // Owner pass v2: standing, no knockback, and dazed (a stun hold) for the first 0.75 s.
+        Assert.Equal(FighterAction.Stunned, t.Action);
+        Assert.Equal(Weapons.BucketDazeFrames, t.HitstunFrames);
+        Assert.Equal((int)WeaponId.Balti, t.StunWeapon);
+        Assert.Equal(Weapons.BucketDazeFrames + Weapons.HoldImmuneFrames, t.StunImmune);
         Assert.Equal(FixVec2.Zero, t.Velocity);
         Assert.True(t.Grounded);
         Assert.Equal(WeaponId.None, s.Fighters[0].Weapon); // it is on their head now
         Assert.Equal(0, s.Fighters[0].WeaponSupply);
+        int dazed = 0;
+        for (; dazed < 120 && s.Fighters[1].Action == FighterAction.Stunned; dazed++) Step(s);
+        Assert.InRange(dazed, Weapons.BucketDazeFrames, Weapons.BucketDazeFrames + 20); // and the hit's own freeze
+        Assert.Equal(FighterAction.Idle, s.Fighters[1].Action); // the daze is over, the bucket still on
+        Assert.Equal(0, s.Fighters[1].StunWeapon);
+        Assert.True(s.Fighters[1].BucketFrames > 0);
     }
 
     [Fact]
@@ -500,11 +510,12 @@ public class StatusWeaponTests
     [Fact]
     public void TheColourPowderMarksEveryoneInThePuff()
     {
-        GameState s = Standing(0, 120, 220, 400);
+        GameState s = Standing(0, 120, 220, 400, -150);
         Arm(s, 0, WeaponId.ColourPowderPouch);
         Fire(s, WeaponId.ColourPowderPouch);
         Assert.Equal((300, 300, 0), (s.Fighters[1].MarkFrames, s.Fighters[2].MarkFrames, s.Fighters[3].MarkFrames));
-        Assert.Equal((2, 2), (s.Fighters[1].Josh, s.Fighters[2].Josh)); // the puff itself isn't boosted by its own mark
+        Assert.Equal((5, 5), (s.Fighters[1].Josh, s.Fighters[2].Josh)); // the puff itself isn't boosted by its own mark
+        Assert.Equal((300, 5), (s.Fighters[4].MarkFrames, s.Fighters[4].Josh)); // owner pass v2: both sides
         Assert.Equal(WeaponTable.Rows[(int)WeaponId.ColourPowderPouch].Weight, 1);
     }
 
@@ -1004,19 +1015,22 @@ public class StatusWeaponTests
         Arm(hit, 0, WeaponId.Snowballs);
         for (int i = 0; i < 60 && hit.Fighters[1].Josh == 0; i++) Step(hit, i == 0 ? Buttons.Light : Buttons.None);
         Assert.Equal(3, hit.Fighters[1].Josh);
-        Assert.True(hit.Fighters[1].SlowFrames >= 49);
+        // Owner pass v2: a snowball stuns someone standing for 1 s.
+        Assert.Equal(FighterAction.Stunned, hit.Fighters[1].Action);
+        Assert.Equal((int)WeaponId.Snowballs, hit.Fighters[1].StunWeapon);
+        Assert.InRange(hit.Fighters[1].HitstunFrames, 58, 60);
         Assert.Empty(ShotSlots(hit, WeaponId.Snowballs));
     }
 
     [Fact]
-    public void ATiffinTossIsThreeContainersEachBouncingTwiceThenGone()
+    public void ATiffinTossIsFivePiecesOfFoodEachBouncingTwiceThenGone()
     {
         GameState s = Standing(0, 5000);
         Arm(s, 0, WeaponId.TiffinStack);
         Fire(s, WeaponId.TiffinStack);
         List<int> slots = ShotSlots(s, WeaponId.TiffinStack);
-        Assert.Equal(3, slots.Count);
-        Assert.Equal(3, slots.Select(i => s.Props[i].Velocity.Y).Distinct().Count()); // they fan out
+        Assert.Equal(5, slots.Count); // owner pass v2: five pieces
+        Assert.Equal(5, slots.Select(i => s.Props[i].Velocity.Y).Distinct().Count()); // they fan out
         Assert.Equal(2, s.Fighters[0].WeaponSupply);                                  // one toss
         var bounces = slots.ToDictionary(i => i, _ => 0);
         for (int f = 0; f < 300; f++)
@@ -1152,8 +1166,8 @@ public class StatusWeaponTests
         GameState s = Standing(0, 200, 260);
         Arm(s, 0, WeaponId.Cannon);
         for (int i = 0; i < 60; i++) Step(s, i == 0 ? Buttons.Light : Buttons.None);
-        Assert.Equal(22, s.Fighters[1].Josh);
-        Assert.Equal(22, s.Fighters[2].Josh);
+        Assert.Equal(28, s.Fighters[1].Josh); // owner pass v2: a bigger ball, harder
+        Assert.Equal(28, s.Fighters[2].Josh);
     }
 
     [Fact]

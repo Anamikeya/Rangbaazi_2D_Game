@@ -52,17 +52,33 @@ static var CRATE_NEAR := Fx.ratio(3, 2)
 
 
 ## [attack odds, reaction frames, dodge odds] per level.
+static var _SKILLS: Array[PackedInt32Array] = [PackedInt32Array([16, 10, 4]), PackedInt32Array([6, 6, 3]), PackedInt32Array([2, 3, 2])]
+
+
 static func skill_for(level: int) -> PackedInt32Array:
-	match level:
-		Level.EASY: return PackedInt32Array([16, 10, 4])
-		Level.NORMAL: return PackedInt32Array([6, 6, 3])
-		Level.HARD: return PackedInt32Array([2, 3, 2])
+	if level >= Level.EASY and level <= Level.HARD:
+		return _SKILLS[level] # made once: think() asks for it every call
 	push_error("Unknown CPU level %d" % level)
-	return PackedInt32Array([2, 3, 2])
+	return _SKILLS[Level.HARD]
 
 
 ## The bot's buttons for this frame.
 static func think(state: GameState, rules: MatchRules, self_index: int, level: int = Level.HARD) -> int:
+	return _think(state, rules, self_index, level, PackedInt32Array(), false, 0)
+
+
+## think() for each fighter in who, into inputs: what every bot asks of the same state (the props in
+## use, the ring) is worked out once. The same buttons as think() gives each.
+static func think_many(state: GameState, rules: MatchRules, who: PackedInt32Array, level: int, inputs: PackedInt32Array) -> void:
+	if who.is_empty():
+		return
+	var live := _live_slots(state.props)
+	var ring := Simulation.ring_half(rules, state.frame)
+	for p in who:
+		inputs[p] = _think(state, rules, p, level, live, true, ring)
+
+
+static func _think(state: GameState, rules: MatchRules, self_index: int, level: int, live: PackedInt32Array, shared: bool, ring: int) -> int:
 	var skill := skill_for(level)
 	var fighters := state.fighters
 	var me := fighters[self_index]
@@ -100,13 +116,17 @@ static func think(state: GameState, rules: MatchRules, self_index: int, level: i
 	# before anything else.
 	if rules.ring_close_frames > 0:
 		# A small ring keeps a smaller margin (half its half-width), so there is room left to fight in.
-		var half := Simulation.ring_half(rules, state.frame)
+		var half := ring if shared else Simulation.ring_half(rules, state.frame)
 		if absi(me.pos_x) > half - mini(RING_MARGIN, half / 2):
 			return Buttons.LEFT if me.pos_x > 0 else Buttons.RIGHT
 
-	# A black hole pulling at it (fun pass v1): run straight away, or, inside the distance a run
-	# can't get out from, dodge away (its intangible frames ignore the pull). Not off the stage.
-	var hole := _pulling_hole(state, rules, self_index)
+	# A black hole near it (fun pass v1; owner pass v2: any hole, its own and its team's too, from the
+	# moment it is thrown): run straight away, or, inside the distance a run can't get out from at the
+	# hole's pull now, dodge away (its intangible frames ignore the pull). Not off the stage.
+	# The props in use, in slot order: every prop question below looks only at these.
+	if not shared:
+		live = _live_slots(state.props)
+	var hole := _pulling_hole(state, rules, self_index, live)
 	if hole >= 0:
 		var hp := state.props[hole]
 		var away := -1 if me.pos_x < hp.pos_x else 1
@@ -114,12 +134,13 @@ static func think(state: GameState, rules: MatchRules, self_index: int, level: i
 			var run := Buttons.LEFT if away < 0 else Buttons.RIGHT
 			var hole_row := WeaponTable.ROWS[Weapons.shot_row(hp)]
 			var reach: int = hole_row[WeaponTable.C_REACH]
-			var escape := reach - Fx.div(Fx.mul(reach, t.run_speed), hole_row[WeaponTable.C_PULL])
+			var pull := Weapons.hole_pull(hp, hole_row)
+			var escape := reach - Fx.div(Fx.mul(reach, t.run_speed), pull) if pull > t.run_speed else 0
 			if me.grounded and can_dodge and absi(hp.pos_x - me.pos_x) <= escape:
 				return Buttons.DODGE | run
 			return run
 
-	var target := _nearest_opponent(state, self_index, rules)
+	var target := _nearest_opponent(state, self_index, rules, live)
 	if target < 0:
 		return Buttons.NONE
 	var op := fighters[target]
@@ -138,14 +159,14 @@ static func think(state: GameState, rules: MatchRules, self_index: int, level: i
 	# Armed with a weapon it shouldn't press at fist range now, on the ground or in the air: a
 	# Detonator whose crates are out (they would go off), or a row it only throws.
 	var armed := WeaponTable.ROWS[me.weapon]
-	var hold_fire: bool = me.weapon != Weapons.NONE and ((armed[WeaponTable.C_USE] == WeaponTable.USE_DETONATE and _owns_decoy(state, self_index)) \
+	var hold_fire: bool = me.weapon != Weapons.NONE and ((armed[WeaponTable.C_USE] == WeaponTable.USE_DETONATE and _owns_decoy(state, self_index, live)) \
 			or armed[WeaponTable.C_CPU_MAX] < 0)
 
 	# Weapons: empty-handed, fetch a box or loose weapon on the same platform; with a gun, the bow,
 	# the bombs or the ball, fire from range once lined up. Melee weapons fight like fists.
 	if rules.weapons and floor_index >= 0:
 		if me.weapon == Weapons.NONE:
-			var item := _nearest_item(state, rules, me, self_index, rules.stage.platforms[floor_index])
+			var item := _nearest_item(state, rules, me, self_index, rules.stage.platforms[floor_index], live)
 			if item >= 0 and absi(dx) > JAB_RANGE:
 				var to_item := state.props[item].pos_x - me.pos_x
 				return Buttons.RIGHT if to_item > 0 else Buttons.LEFT
@@ -155,7 +176,7 @@ static func think(state: GameState, rules: MatchRules, self_index: int, level: i
 			var held := WeaponTable.ROWS[me.weapon]
 			if held[WeaponTable.C_USE] == WeaponTable.USE_DETONATE and hold_fire:
 				# Its crates are out: burst them once an opponent is beside one and the bot isn't.
-				if can_jab and _crate_sprung(state, rules, self_index, held):
+				if can_jab and _crate_sprung(state, rules, self_index, held, live):
 					return Buttons.LIGHT
 			elif held[WeaponTable.C_CPU_MAX] < 0:
 				# A row it throws (the Teleporter, kept for recovering when it is off the stage).
@@ -249,10 +270,10 @@ static func _attack(me: Fighter, op: Fighter, ground: FxRect, stage: FxRect, t: 
 
 ## The nearest box or loose weapon resting on this platform within 5 m, or -1. A decoy looks like a
 ## box to everyone but its owner's side, so the bot walks to those too.
-static func _nearest_item(state: GameState, rules: MatchRules, me: Fighter, self_index: int, floor_rect: FxRect) -> int:
+static func _nearest_item(state: GameState, rules: MatchRules, me: Fighter, self_index: int, floor_rect: FxRect, live: PackedInt32Array) -> int:
 	var best := -1
 	var best_dist := 0
-	for i in state.props.size():
+	for i in live:
 		var p := state.props[i]
 		var decoy := p.kind == Weapons.PROP_SHOT and p.shot == Weapons.SHOT_DECOY and (p.owner < 0 or not Simulation.allies(rules, self_index, p.owner))
 		if (p.kind != Weapons.PROP_BOX and p.kind != Weapons.PROP_ITEM and not decoy) or not p.grounded or p.ignore_fighter == self_index + 1:
@@ -291,8 +312,9 @@ static func _recover(me: Fighter, arena: StageDefinition, stage: FxRect, can_jum
 
 
 ## Whether the bot owns a decoy on the stage (a Crate Detonator's rigged crate, or a Decoy Crate).
-static func _owns_decoy(state: GameState, self_index: int) -> bool:
-	for p in state.props:
+static func _owns_decoy(state: GameState, self_index: int, live: PackedInt32Array) -> bool:
+	for i in live:
+		var p := state.props[i]
 		if p.kind == Weapons.PROP_SHOT and p.shot == Weapons.SHOT_DECOY and p.owner == self_index:
 			return true
 	return false
@@ -300,16 +322,18 @@ static func _owns_decoy(state: GameState, self_index: int) -> bool:
 
 ## Time to burst its crates: an opponent stands within 1.5 m of one of the bot's decoys, and the bot
 ## itself is clear (by a metre) of every one's blast, since they all go off together.
-static func _crate_sprung(state: GameState, rules: MatchRules, self_index: int, detonator: PackedInt64Array) -> bool:
+static func _crate_sprung(state: GameState, rules: MatchRules, self_index: int, detonator: PackedInt64Array, live: PackedInt32Array) -> bool:
 	var fighters := state.fighters
 	var me := fighters[self_index]
 	var clear: int = detonator[WeaponTable.C_BLAST] + Fx.ONE
-	for p in state.props:
+	for k in live:
+		var p := state.props[k]
 		if p.kind != Weapons.PROP_SHOT or p.shot != Weapons.SHOT_DECOY or p.owner != self_index:
 			continue
 		if absi(me.pos_x - p.pos_x) <= clear and absi(me.pos_y - p.pos_y) <= clear:
 			return false
-	for p in state.props:
+	for k in live:
+		var p := state.props[k]
 		if p.kind != Weapons.PROP_SHOT or p.shot != Weapons.SHOT_DECOY or p.owner != self_index:
 			continue
 		for d in fighters.size():
@@ -340,11 +364,14 @@ static func _should_dodge(state: GameState, rules: MatchRules, self_index: int, 
 	var hb := Simulation.hurtbox(me, rules.tuning)
 
 	for i in fighters.size():
+		var op := fighters[i]
+		# Only an attack in progress can be a threat (current_move is null otherwise): asked first.
+		if op.action != A_ATTACK or op.attack_connected or op.hit_stop > 0:
+			continue
 		if Simulation.allies(rules, self_index, i):
 			continue # itself, or a teammate's swing
-		var op := fighters[i]
 		var m := Simulation.current_move(op, rules.tuning)
-		if m == null or op.attack_connected or op.hit_stop > 0:
+		if m == null:
 			continue
 
 		var a := op.action_frame
@@ -354,17 +381,18 @@ static func _should_dodge(state: GameState, rules: MatchRules, self_index: int, 
 			if arrives < 0:
 				continue
 
+		# One chance per attack, on the frame it would press to parry. Asked before the boxes below
+		# (both must pass, and neither has a side effect): on every other frame they are skipped.
+		var press_at := maxi(skill[1], arrives - PARRY_LEAD)
+		if a != press_at or press_at >= arrives:
+			continue
+
 		# Is the bot in the way? Judge where it could be by the time the attack arrives.
 		var box := Simulation.move_hitbox(op, m)
 		var pad := THREAT_PADDING + Fx.ONE if m.lunge_speed != 0 else THREAT_PADDING
 		var bottom := hb.min_y if m.plunge_speed != 0 else box.min_y - pad
 		var danger := FxRect.new(box.min_x - pad, bottom, box.max_x + pad, maxi(box.max_y + pad, hb.max_y))
 		if not danger.overlaps(_reach(me, hb, arrives - a, rules.tuning)):
-			continue
-
-		# One chance per attack, on the frame it would press to parry.
-		var press_at := maxi(skill[1], arrives - PARRY_LEAD)
-		if a != press_at or press_at >= arrives:
 			continue
 		if dodges_attack(state.frame - a, i, self_index, skill[2]):
 			return true
@@ -420,21 +448,17 @@ static func _standing_on(me: Fighter, stage: StageDefinition) -> int:
 	return -1
 
 
-## The nearest black hole pulling at the bot (one that isn't its own side's, in its pull and within
-## its reach), or -1.
-static func _pulling_hole(state: GameState, rules: MatchRules, self_index: int) -> int:
+## The nearest black hole within its reach of the bot, whoever threw it and whether it is open yet or
+## still flying (owner pass v2: a hole pulls everyone), or -1.
+static func _pulling_hole(state: GameState, rules: MatchRules, self_index: int, live: PackedInt32Array) -> int:
 	var me := state.fighters[self_index]
 	var best := -1
 	var best_dist := 0
-	for i in state.props.size():
+	for i in live:
 		var p := state.props[i]
 		if p.kind != Weapons.PROP_SHOT or p.shot != Weapons.SHOT_HOLE:
 			continue
-		if p.owner >= 0 and Simulation.allies(rules, p.owner, self_index):
-			continue
 		var row := WeaponTable.ROWS[Weapons.shot_row(p)]
-		if p.timer > row[WeaponTable.C_PULL_FRAMES]:
-			continue
 		var d := absi(p.pos_x - me.pos_x)
 		if d >= row[WeaponTable.C_REACH]:
 			continue
@@ -446,25 +470,50 @@ static func _pulling_hole(state: GameState, rules: MatchRules, self_index: int) 
 
 ## The nearest fighter who is still in and isn't on the bot's team, or -1. A fighter hidden in a cloud is
 ## only seen from 2 m or nearer.
-static func _nearest_opponent(state: GameState, self_index: int, rules: MatchRules) -> int:
+static func _nearest_opponent(state: GameState, self_index: int, rules: MatchRules, live: PackedInt32Array) -> int:
 	var fighters := state.fighters
-	var seen := Fx.mul(Weapons.HIDDEN_SEEN, Weapons.HIDDEN_SEEN)
+	var seen := (Weapons.HIDDEN_SEEN * Weapons.HIDDEN_SEEN) >> Fx.FRAC_BITS # Fx.mul
 	var at_x := fighters[self_index].pos_x
 	var at_y := fighters[self_index].pos_y
+	var teams := rules.teams
+	var my_team := teams[self_index] if self_index < teams.size() else 0 # rules.team_of
+	var clouds: Array[Prop] = []
+	var clouds_known := false
 	var best := -1
 	var best_dist := 0
 	for i in fighters.size():
-		if Simulation.allies(rules, self_index, i) or not fighters[i].is_active():
+		var f := fighters[i]
+		# Simulation.allies and Fighter.is_active, written out.
+		if i == self_index or f.action == Fighter.Action.RESPAWNING or f.action == Fighter.Action.ELIMINATED:
 			continue
-		var dx := fighters[i].pos_x - at_x
-		var dy := fighters[i].pos_y - at_y
-		var d := Fx.mul(dx, dx) + Fx.mul(dy, dy)
-		if d > seen and Simulation.is_hidden(state, rules, i):
-			continue # hidden in a cloud: seen only from 2 m or nearer
-		if best < 0 or d < best_dist:
-			best = i
-			best_dist = d
+		if my_team != 0 and i < teams.size() and teams[i] == my_team:
+			continue
+		var dx := f.pos_x - at_x
+		var dy := f.pos_y - at_y
+		var d := ((dx * dx) >> Fx.FRAC_BITS) + ((dy * dy) >> Fx.FRAC_BITS)
+		if best >= 0 and d >= best_dist:
+			continue # no nearer than the best so far: whether it is hidden doesn't matter
+		if d > seen:
+			if not clouds_known:
+				for k in live: # Simulation.is_hidden's clouds, once a think and only if needed
+					var q := state.props[k]
+					if q.kind == Weapons.PROP_SHOT and q.shot == Weapons.SHOT_ZONE and WeaponTable.ROWS[Weapons.shot_row(q)][WeaponTable.C_HIDES] != 0:
+						clouds.append(q)
+				clouds_known = true
+			if not clouds.is_empty() and Simulation.hidden_in(clouds, f, rules):
+				continue # hidden in a cloud: seen only from 2 m or nearer
+		best = i
+		best_dist = d
 	return best
+
+
+## The slots of state.props in use (kind not PROP_NONE), in order.
+static func _live_slots(props: Array[Prop]) -> PackedInt32Array:
+	var live := PackedInt32Array()
+	for i in props.size():
+		if props[i].kind != Weapons.PROP_NONE:
+			live.append(i)
+	return live
 
 
 static func _hesitates(frame: int, self_index: int, odds: int) -> bool:

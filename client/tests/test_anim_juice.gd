@@ -595,3 +595,32 @@ func test_a_real_brawl_stays_in_bounds_at_any_frame_skip() -> void:
 					squashes += 1 if s.y < 0.92 else 0
 	check(squashes > 20, "landings and blows squashed someone (%d frames)" % squashes)
 	check(tumbles >= 0, "tumbles counted (%d frames)" % tumbles)
+
+
+## round-brawler-v9's whole-head faces: the game's own clips wear hurt and effort, and a fighter a
+## hammer flattened wears its flat face (and the view then draws no X eyes over it).
+func test_pack_faces_and_the_flat_face() -> void:
+	check_eq(HitReact.clip(HitReact.react_name("crush", false))["tex"], {"head": [[0, "hurt"]]}, "a hit reaction looks hurt")
+	check_eq(HitReact.clip("weapon_swing")["tex"], {"head": [[0, "effort"]]}, "a weapon swing makes an effort")
+	var p := FighterPainter.new("abbas", 0)
+	var heads: Dictionary = ArtLibrary.character("abbas")["parts"]["head"]["textures"]
+	if not check(heads.has("flat"), "the rig has a flat face"):
+		return
+	var f := _fighter()
+	_show(p, f, 10)
+	check(not p.wears_flat_face(), "standing: not flat")
+	f.action = Fighter.Action.STUNNED
+	f.stun_weapon = WeaponTable.SLEDGEHAMMER
+	f.action_frame = 0
+	check(FighterPainter.is_flat(f), "a sledgehammer stun is flat")
+	var picked := _show(p, f, 11)
+	check(p.wears_flat_face(), "flattened: the flat face")
+	var clip := ArtLibrary.clip("abbas", str(picked[0]))
+	var head: Array = p._plan(str(picked[0]), clip, 0).filter(func(e: Array) -> bool: return e[0] == "head")[0]
+	check(head[6] == ArtLibrary.character_texture("abbas", str(heads["flat"])), "the head draws the flat texture")
+	f.action = Fighter.Action.IDLE
+	f.stun_weapon = 0
+	picked = _show(p, f, 40)
+	check(not p.wears_flat_face(), "up again: its own faces")
+	head = p._plan(str(picked[0]), ArtLibrary.clip("abbas", str(picked[0])), 0).filter(func(e: Array) -> bool: return e[0] == "head")[0]
+	check(head[6] != ArtLibrary.character_texture("abbas", str(heads["flat"])), "and no flat face is left in the plan")

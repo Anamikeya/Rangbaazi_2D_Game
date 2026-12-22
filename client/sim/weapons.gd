@@ -86,31 +86,48 @@ static var BOUNCE_MIN := Fx.ratio(8, 100)      # a bouncing shot leaves the floo
 static var SCREEN_INSET := Fx.ratio(6, 5)      # the screen's sides are this far inside the side blast lines
 static var PULL_STOP := Fx.ONE                 # a spray's pull stops this far in front of the wielder
 
+# The black hole (owner pass v2, batch 3): it opens, rises, grows, pulls everyone in and hurts whoever is inside.
+const HOLE_RISE_FRAMES := 60                     # once open, its middle rises for 1 s ...
+static var HOLE_RISE_STEP := Fx.ratio(1, 20)     # ... this much a frame (3 m in all)
+static var HOLE_LIFT := Fx.ONE                   # within its half size and this much of its middle, it lifts and holds
+const HOLE_BITE_FRAMES := 6                      # whoever is inside it takes HOLE_BITE_DAMAGE every this many frames ...
+const HOLE_BITE_DAMAGE := 2                      # ... 20 a second: 5 s inside is a knock-out at 100 health
+const LOCK_SELF_ODDS := 16                       # a locked missile (the RPG) picks its own shooter 1 time in this many
+
 # Statuses (combat spec v0.4, section 2.4).
 const SLOW_CAP_FRAMES := 150       # slow (and chill) adds up to 2.5 s
 const FREEZE_AT := 90              # chill of this much on someone standing freezes them
-const FREEZE_FRAMES := 60          # frozen solid for 1 s
+const FREEZE_FRAMES := 120         # frozen solid for 2 s (owner pass v2), less by mashing (the Freeze Ray's mash)
 const FREEZE_IMMUNE_FRAMES := 210  # and then can't be held for 2.5 s more
 const HOLD_IMMUNE_FRAMES := 90     # after a root or stun ends, 1.5 s before another can take
 const ROOT_PRESS_FRAMES := 12      # each fresh attack press cuts a root this much
 const MARK_PERCENT := 125          # a marked fighter takes 25% more damage
 const DOT_DAMAGE := 1              # a poison or burn tick
-const AIR_DRIFT_PERCENT := 60      # a spray's drift on someone in the air is capped at this much of air speed
+const CROWD_PUSH_PERCENT := 50     # a crowdKb swing's hit off the sweet spot, in a crowd: a push at this much damage
+const AIR_DRIFT_PERCENT := 60      # a spray's drift on someone in the air is capped at this much of air speed (of half of it while slowed)
 
 # The bucket (the Balti, fun pass v1): over the head, blind, until shaken or kicked off.
 const BUCKET_PRESS_FRAMES := 20     # each fresh attack press shakes the bucket this much sooner off
 const BUCKET_KICK_KB_PERCENT := 200 # a fist on a bucketed fighter: twice the base knockback ...
 const BUCKET_SWING_KB_PERCENT := 150 # ... a weapon's swing 1.5x
 const BUCKET_KICK_STUN := 8         # and this much more hitstun
+const BUCKET_DAZE_FRAMES := 45      # owner pass v2: a bucket on someone standing dazes them (a stun hold) this long
 static var BUCKET_FLY_VX := Fx.ratio(12, 100)  # a kicked-off bucket flies away this fast ...
 static var BUCKET_FLY_VY := Fx.ratio(25, 100)  # ... and up
 static var BUCKET_DROP_VX := Fx.ratio(4, 100)  # a bucket shaken off or run out slides off the way its wearer faces
+
+# Stuck to someone or something (owner pass v2, batch 4: Fighter.stuck_frames). When it ends,
+# HOLD_IMMUNE_FRAMES pass before anything can stick again.
+static var GLUE_REACH := Fx.from_int(3)        # a glue hit sticks its target to the (at most two) nearest opponents this close, each way
+static var GLUE_ROPE := Fx.ratio(3, 2)         # glued fighters are kept at most this far apart sideways, dragging each other
+const GLUE_ZONE_SLOW := 45                     # a glue patch on the ground only slows, this long
 
 # Guards, traps, zones and walls (combat spec v0.4, sections 2.7 and 2.8).
 const GUARD_FROM := 2              # a guard covers the front from this frame of its move to the end of its startup
 const HOLD_MAX_FRAMES := 90        # the Parat's guard waits on its last startup frame for at most this long
 static var BLOCK_PUSH := Fx.ratio(12, 100)     # a blocked attacker is pushed back this fast
 static var SLIP_SPEED := Fx.ratio(30, 100)     # a slip slides the way the fighter faces, then friction stops it
+const SLIP_RUN_PERCENT := 150                  # owner pass v2: plus this much of the speed they were moving at
 static var SLIP_RUN_SPEED := Fx.ratio(5, 100)  # a puddle slips whoever crosses it faster than this
 static var WALL_PUSH := Fx.ratio(1, 5)         # a wall moves a fighter out by at most this much a frame
 static var SCOOP_PULL_TO := Fx.ratio(6, 5)     # the rake drags boxes and loose weapons to this far in front
@@ -272,9 +289,41 @@ static func credit_of(p: Prop) -> int:
 	return WeaponTable.ROWS[p.weapon][WeaponTable.C_CREDIT]
 
 
+## How far a stream's box reaches after so many ticks: its row's far edge, or, for a stream that grows
+## (growTicks, the Pichkari), a third of its length at first, all of it after growTicks.
+static func spray_far(row: PackedInt64Array, burst_shots: int) -> int:
+	var g: int = row[WeaponTable.C_GROW_TICKS]
+	if g <= 0:
+		return row[WeaponTable.C_BOX_FAR]
+	var near: int = row[WeaponTable.C_BOX_NEAR]
+	return near + (row[WeaponTable.C_BOX_FAR] - near) * (g + 2 * mini(burst_shots, g)) / (3 * g)
+
+
+## Frames a black hole has been open (pulling), 0 to its row's pullFrames: its fuse counts down
+## through the pull, so this is worked out from p.timer and nothing more is stored.
+static func hole_open(p: Prop, row: PackedInt64Array) -> int:
+	return clampi(row[WeaponTable.C_PULL_FRAMES] - p.timer, 0, row[WeaponTable.C_PULL_FRAMES])
+
+
+## How hard an open black hole pulls at its middle now: its row's pull, a third of it as it opens
+## growing evenly to all of it at the end (owner pass v2, batch 3).
+static func hole_pull(p: Prop, row: PackedInt64Array) -> int:
+	var frames: int = row[WeaponTable.C_PULL_FRAMES]
+	return row[WeaponTable.C_PULL] * (frames + 2 * hole_open(p, row)) / (3 * maxi(1, frames))
+
+
 ## Half the width (and half the height) of a shot's box.
 static func shot_half(p: Prop) -> int:
-	return THROWN_HALF if p.shot == SHOT_THROWN else WeaponTable.ROWS[shot_row(p)][WeaponTable.C_SIZE]
+	if p.shot == SHOT_THROWN:
+		return THROWN_HALF
+	var row := WeaponTable.ROWS[shot_row(p)]
+	# A black hole grows over its pull (owner pass v2, batch 3), not over a life.
+	if p.shot == SHOT_HOLE and row[WeaponTable.C_GROW] != 0:
+		return row[WeaponTable.C_SIZE] + row[WeaponTable.C_GROW] * hole_open(p, row) / maxi(1, row[WeaponTable.C_PULL_FRAMES])
+	# A shot that grows (the Chicken, owner pass v2) is its row's grow wider by the end of its life.
+	if row[WeaponTable.C_GROW] == 0:
+		return row[WeaponTable.C_SIZE]
+	return row[WeaponTable.C_SIZE] + row[WeaponTable.C_GROW] * mini(p.age, row[WeaponTable.C_LIFE]) / row[WeaponTable.C_LIFE]
 
 
 ## Throwing the held weapon: the one weapon move that isn't a row. Its damage is the row's throw.

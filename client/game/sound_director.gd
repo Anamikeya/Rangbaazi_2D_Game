@@ -851,6 +851,12 @@ func _watch(state: GameState, i: int, characters: PackedStringArray, is_you: boo
 				_crowd += 1
 			if s.bucket > 0 and f.bucket_frames == 0:
 				_emit("clang", Pool.MAIN, near + 1.0, randf_range(0.95, 1.05), pan) # kicked off the head
+			if f.last_hit_weapon == WeaponTable.PLANK:
+				# Wood on a body; louder and lower when that swing was the plank's last (it snaps).
+				var by := f.last_hit_by - 1
+				var snapped := by >= 0 and by < state.fighters.size() and state.fighters[by].weapon == WeaponTable.PLANK \
+					and state.fighters[by].weapon_supply <= 0
+				_emit("crack", Pool.MAIN, near + (2.0 if snapped else -1.0), 0.8 if snapped else randf_range(0.92, 1.08), pan)
 		elif rose == 0 and f.josh > s.josh and same_life and state.frame - s.tick_at >= 20 and (is_you or absf(dx) < 8.0):
 			# Josh rising with no hit: poison, burn or the ring.
 			s.tick_at = state.frame
@@ -974,7 +980,7 @@ func _watch_bursts(state: GameState, gap: int) -> void:
 	var at := 0.0
 	if gap == 1:
 		for b: Array in BurstWatch.bursts(_bursting, state, arena_half):
-			if bool(b[4]):
+			if bool(b[4]) or bool(b[5]) or bool(b[6]): # a cloud opening, the Chicken popping in feathers, or a black hole put out
 				pops += 1
 			else:
 				booms += 1
@@ -988,8 +994,9 @@ func _watch_bursts(state: GameState, gap: int) -> void:
 				if int(b[2]) == int(was[2]) and int(b[3]) == int(was[3]) and int(b[4]) == int(was[4]):
 					still = true
 					break
-			# A decoy is left out: whether it went off or sprang can't be told after the frame.
-			if still or absf(float(was[0])) >= arena_half or int(was[2]) == Weapons.SHOT_DECOY:
+			# A decoy is left out: whether it went off or sprang can't be told after the frame. A
+			# quenching shot (Dark Energy) never bursts.
+			if still or absf(float(was[0])) >= arena_half or int(was[2]) == Weapons.SHOT_DECOY or bool(was[8]):
 				continue
 			if bool(was[6]):
 				pops += 1

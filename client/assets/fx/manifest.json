@@ -1,0 +1,462 @@
+{
+ "version": 1,
+ "pxPerMetre": 72,
+ "effects": {
+  "black-hole": {
+   "file": "black-hole.wbin",
+   "frames": 6,
+   "frameSize": 256,
+   "anchor": [
+    0.5,
+    0.5
+   ],
+   "loop": true,
+   "sizeMetres": 3.35,
+   "notes": "Clockwise vortex. Escape ring supplied by game."
+  },
+  "black-hole-implode": {
+   "file": "black-hole-implode.wbin",
+   "frames": 5,
+   "frameSize": 256,
+   "anchor": [
+    0.5,
+    0.5
+   ],
+   "loop": false,
+   "sizeMetres": 3.35,
+   "notes": "Collapse to a pinprick followed by a flash."
+  },
+  "bucket-on-head": {
+   "file": "bucket-on-head.wbin",
+   "frames": 1,
+   "frameSize": 128,
+   "anchor": [
+    0.5,
+    0.30078125
+   ],
+   "loop": false,
+   "sizeMetres": 1.63,
+   "notes": "Inverted steel balti. Pin inside the bucket at crown. Dizzy stars separate."
+  },
+  "cannon-smoke": {
+   "file": "cannon-smoke.wbin",
+   "frames": 4,
+   "frameSize": 256,
+   "anchor": [
+    0.89,
+    0.5
+   ],
+   "loop": false,
+   "sizeMetres": 1.96,
+   "notes": "Expanding smoke behind a rightward shot. Anchor at muzzle."
+  },
+  "cannonball": {
+   "file": "cannonball.wbin",
+   "frames": 1,
+   "frameSize": 128,
+   "anchor": [
+    0.5,
+    0.5
+   ],
+   "loop": false,
+   "sizeMetres": 0.72,
+   "notes": "Iron projectile. Anchor at centre."
+  },
+  "chakram-clamp": {
+   "file": "chakram-clamp.wbin",
+   "frames": 2,
+   "frameSize": 256,
+   "anchor": [
+    0.5,
+    0.5
+   ],
+   "loop": false,
+   "sizeMetres": 1.96,
+   "notes": "Static pair. Draw 0 behind, then fighter, then 1 in front at same centre."
+  },
+  "chappal-spin": {
+   "file": "chappal-spin.wbin",
+   "frames": 4,
+   "frameSize": 128,
+   "anchor": [
+    0.5,
+    0.5
+   ],
+   "loop": true,
+   "sizeMetres": 1.02,
+   "notes": "Clockwise thrown slipper."
+  },
+  "chicken-poof": {
+   "file": "chicken-poof.wbin",
+   "frames": 6,
+   "frameSize": 256,
+   "anchor": [
+    0.5,
+    0.5
+   ],
+   "loop": false,
+   "sizeMetres": 2.6,
+   "notes": "Chicken pop. Play once from the toy centre."
+  },
+  "chicken-walk": {
+   "file": "chicken-walk.wbin",
+   "frames": 4,
+   "frameSize": 256,
+   "anchor": [
+    0.5,
+    0.875
+   ],
+   "loop": true,
+   "sizeMetres": 2.4,
+   "notes": "Right-facing clockwork hen. Scale frame width from 0.6 to 2.4 m. Pin to ground."
+  },
+  "dizzy-stars": {
+   "file": "dizzy-stars.wbin",
+   "frames": 4,
+   "frameSize": 128,
+   "anchor": [
+    0.5,
+    0.56
+   ],
+   "loop": true,
+   "sizeMetres": 2.06,
+   "notes": "Orbit just above crown. Alternate stars and flapping chicks."
+  },
+  "flame-loop": {
+   "file": "flame-loop.wbin",
+   "frames": 4,
+   "frameSize": 256,
+   "anchor": [
+    0.5,
+    0.91796875
+   ],
+   "loop": true,
+   "sizeMetres": 2.25,
+   "notes": "Pin at feet. Open centre keeps the face visible."
+  },
+  "floor-crack": {
+   "file": "floor-crack.wbin",
+   "frames": 1,
+   "frameSize": 256,
+   "anchor": [
+    0.5,
+    0.5
+   ],
+   "loop": false,
+   "sizeMetres": 2.45,
+   "notes": "Place on floor at the centre of the dent."
+  },
+  "glue-splat": {
+   "file": "glue-splat.wbin",
+   "frames": 3,
+   "frameSize": 128,
+   "anchor": [
+    0.5,
+    0.5
+   ],
+   "loop": false,
+   "sizeMetres": 0.78,
+   "notes": "Independent decals in order of round splash, hanging blob and double drip."
+  },
+  "ice-block": {
+   "file": "ice-block.wbin",
+   "frames": 3,
+   "frameSize": 256,
+   "anchor": [
+    0.5,
+    0.8828125
+   ],
+   "loop": false,
+   "sizeMetres": 2.02,
+   "notes": "Select 0 solid, 1 thawing, 2 slush. Overlay at feet."
+  },
+  "ice-drip": {
+   "file": "ice-drip.wbin",
+   "frames": 4,
+   "frameSize": 128,
+   "anchor": [
+    0.5,
+    0.5
+   ],
+   "loop": false,
+   "sizeMetres": 0.65,
+   "notes": "One melt drop. Pin centre under ice edge."
+  },
+  "javelin-trail": {
+   "file": "javelin-trail.wbin",
+   "frames": 4,
+   "frameSize": 256,
+   "anchor": [
+    0.96,
+    0.5
+   ],
+   "loop": true,
+   "sizeMetres": 1.84,
+   "notes": "Rightward flight. Attach behind shaft."
+  },
+  "lightning-bolt": {
+   "file": "lightning-bolt.wbin",
+   "frames": 4,
+   "frameSize": 256,
+   "anchor": [
+    0.5,
+    0.9140625
+   ],
+   "loop": false,
+   "sizeMetres": 3.2,
+   "notes": "Strike from above. Anchor at hit point."
+  },
+  "mine-planted": {
+   "file": "mine-planted.wbin",
+   "frames": 2,
+   "frameSize": 128,
+   "anchor": [
+    0.5,
+    0.796875
+   ],
+   "loop": false,
+   "sizeMetres": 0.94,
+   "notes": "Switch between 0 unlit and 1 armed. Anchor on floor."
+  },
+  "mouse-trap-feet": {
+   "file": "mouse-trap-feet.wbin",
+   "frames": 1,
+   "frameSize": 128,
+   "anchor": [
+    0.5,
+    0.75
+   ],
+   "loop": false,
+   "sizeMetres": 1.27,
+   "notes": "Snapped bar over shoes. Anchor at ground."
+  },
+  "plank-broken": {
+   "file": "plank-broken.wbin",
+   "frames": 1,
+   "frameSize": 128,
+   "anchor": [
+    0.16,
+    0.5
+   ],
+   "loop": false,
+   "sizeMetres": 0.88,
+   "notes": "Jagged plank half. Pin to the grip."
+  },
+  "poison-bubbles": {
+   "file": "poison-bubbles.wbin",
+   "frames": 4,
+   "frameSize": 128,
+   "anchor": [
+    0.5,
+    0.83
+   ],
+   "loop": true,
+   "sizeMetres": 1.72,
+   "notes": "Rising venom bubbles. Pin along a shoulder."
+  },
+  "raygun-beam-cap": {
+   "file": "raygun-beam-cap.wbin",
+   "frames": 1,
+   "frameSize": 128,
+   "anchor": [
+    0.05,
+    0.5
+   ],
+   "loop": false,
+   "sizeMetres": 0.91,
+   "notes": "Right-facing laser end. Align beam centreline with anchor."
+  },
+  "raygun-charge": {
+   "file": "raygun-charge.wbin",
+   "frames": 4,
+   "frameSize": 128,
+   "anchor": [
+    0.5,
+    0.5
+   ],
+   "loop": false,
+   "sizeMetres": 1.14,
+   "notes": "Muzzle build-up. Hold last frame until firing."
+  },
+  "road-roller": {
+   "file": "road-roller.wbin",
+   "frames": 4,
+   "frameSize": 256,
+   "anchor": [
+    0.5,
+    0.8203125
+   ],
+   "loop": true,
+   "sizeMetres": 2.1,
+   "notes": "Rightward roll. Pin drum to floor, visible height about 1.3 m."
+  },
+  "shiner": {
+   "file": "shiner.wbin",
+   "frames": 1,
+   "frameSize": 128,
+   "anchor": [
+    0.5,
+    0.5
+   ],
+   "loop": false,
+   "sizeMetres": 0.57,
+   "notes": "Overlay centred on one eye."
+  },
+  "shuttle-on-head": {
+   "file": "shuttle-on-head.wbin",
+   "frames": 1,
+   "frameSize": 128,
+   "anchor": [
+    0.5,
+    0.87890625
+   ],
+   "loop": false,
+   "sizeMetres": 0.94,
+   "notes": "Cork down. Anchor on the crown."
+  },
+  "snowflakes": {
+   "file": "snowflakes.wbin",
+   "frames": 4,
+   "frameSize": 128,
+   "anchor": [
+    0.5,
+    0.55
+   ],
+   "loop": true,
+   "sizeMetres": 2.02,
+   "notes": "Snowball stun. Orbit just above crown."
+  },
+  "stuck-arrow": {
+   "file": "stuck-arrow.wbin",
+   "frames": 1,
+   "frameSize": 128,
+   "anchor": [
+    0.5,
+    0.890625
+   ],
+   "loop": false,
+   "sizeMetres": 1.04,
+   "notes": "Hidden arrow point at anchor. Rotate around entry point."
+  },
+  "tiffin-food": {
+   "file": "tiffin-food.wbin",
+   "frames": 5,
+   "frameSize": 128,
+   "anchor": [
+    0.5,
+    0.5
+   ],
+   "loop": false,
+   "sizeMetres": 0.69,
+   "notes": "Pick one projectile. 0 roti, 1 laddoo, 2 samosa, 3 jalebi, 4 idli."
+  },
+  "word-cancelled": {
+   "file": "word-cancelled.wbin",
+   "frames": 1,
+   "frameSize": 256,
+   "anchor": [
+    0.5,
+    0.5
+   ],
+   "loop": false,
+   "sizeMetres": 3.75,
+   "notes": "Comic stamp CANCELLED!"
+  },
+  "word-clang": {
+   "file": "word-clang.wbin",
+   "frames": 1,
+   "frameSize": 256,
+   "anchor": [
+    0.5,
+    0.5
+   ],
+   "loop": false,
+   "sizeMetres": 3,
+   "notes": "Comic stamp CLANG!"
+  },
+  "word-crack": {
+   "file": "word-crack.wbin",
+   "frames": 1,
+   "frameSize": 256,
+   "anchor": [
+    0.5,
+    0.5
+   ],
+   "loop": false,
+   "sizeMetres": 2.95,
+   "notes": "Comic stamp CRACK!"
+  },
+  "word-home-run": {
+   "file": "word-home-run.wbin",
+   "frames": 1,
+   "frameSize": 256,
+   "anchor": [
+    0.5,
+    0.5
+   ],
+   "loop": false,
+   "sizeMetres": 3.15,
+   "notes": "Comic stamp HOME RUN!"
+  },
+  "word-ko": {
+   "file": "word-ko.wbin",
+   "frames": 1,
+   "frameSize": 256,
+   "anchor": [
+    0.5,
+    0.5
+   ],
+   "loop": false,
+   "sizeMetres": 2.55,
+   "notes": "Comic stamp KO!"
+  },
+  "word-poof": {
+   "file": "word-poof.wbin",
+   "frames": 1,
+   "frameSize": 256,
+   "anchor": [
+    0.5,
+    0.5
+   ],
+   "loop": false,
+   "sizeMetres": 2.85,
+   "notes": "Comic stamp POOF!"
+  },
+  "word-spaghettified": {
+   "file": "word-spaghettified.wbin",
+   "frames": 1,
+   "frameSize": 256,
+   "anchor": [
+    0.5,
+    0.5
+   ],
+   "loop": false,
+   "sizeMetres": 4.3,
+   "notes": "Comic stamp SPAGHETTIFIED!"
+  },
+  "word-strike": {
+   "file": "word-strike.wbin",
+   "frames": 1,
+   "frameSize": 256,
+   "anchor": [
+    0.5,
+    0.5
+   ],
+   "loop": false,
+   "sizeMetres": 3.15,
+   "notes": "Comic stamp STRIKE!"
+  },
+  "word-whee": {
+   "file": "word-whee.wbin",
+   "frames": 1,
+   "frameSize": 256,
+   "anchor": [
+    0.5,
+    0.5
+   ],
+   "loop": false,
+   "sizeMetres": 2.85,
+   "notes": "Comic stamp WHEE!"
+  }
+ }
+}

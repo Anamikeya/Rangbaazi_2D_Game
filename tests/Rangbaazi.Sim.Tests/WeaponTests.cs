@@ -157,7 +157,7 @@ public class WeaponTests
         PutBox(s, WeaponId.Shotgun, 50);
         Step(s);
         Assert.Equal(WeaponId.Shotgun, s.Fighters[0].Weapon);
-        Assert.Equal(4, s.Fighters[0].WeaponSupply);
+        Assert.Equal(3, s.Fighters[0].WeaponSupply); // owner pass v2: three shells
         Assert.Equal(0, Count(s, PropKind.Box));
     }
 
@@ -214,7 +214,7 @@ public class WeaponTests
             Step(plain, Buttons.Right);
             Step(heavy, Buttons.Right);
         }
-        Assert.Equal(Rules.Tuning.RunSpeed * 4 / 5, heavy.Fighters[0].Velocity.X);
+        Assert.Equal(Rules.Tuning.RunSpeed * 65 / 100, heavy.Fighters[0].Velocity.X); // carry 65 (owner pass v2: nearly player-sized)
         Assert.Equal(Rules.Tuning.RunSpeed, plain.Fighters[0].Velocity.X);
     }
 
@@ -263,8 +263,10 @@ public class WeaponTests
     }
 
     [Fact]
-    public void TheBowlingBallRollsThroughEveryoneThenLiesThereForAnyone()
+    public void TheBowlingBallScoopsUpWhoeverItRollsIntoFlingsThemOffThenLiesThereForAnyone()
     {
+        // Owner pass v2, batch 4: a rolled ball scoops each fighter it reaches up to ride on top of it,
+        // and flings them off with its hit when the ride is over.
         GameState s = Standing(0, 300, 500);
         s.Fighters[2].Facing = -1;
         Arm(s, 0, WeaponId.BowlingBall);
@@ -273,9 +275,22 @@ public class WeaponTests
         Wait(s, Weapons.Get(WeaponId.BowlingBall).MoveData.Startup);
         Assert.Equal(WeaponId.None, s.Fighters[0].Weapon); // it left the hand
         Assert.Equal(1, Count(s, PropKind.Shot, ShotKind.Roll));
-        Wait(s, 40);
-        Assert.Equal(14, s.Fighters[1].Josh);
-        Assert.Equal(14 * Weapons.SweetPercent / 100, s.Fighters[2].Josh); // "Strike!": the second pin is a sweet spot
+        int ball = Array.FindIndex(s.Props, p => p.Shot == ShotKind.Roll);
+        int frames = 0;
+        while (s.Fighters[1].StuckFrames <= 0 && frames++ < 60) Step(s);
+        Assert.Equal((WeaponId.BowlingBall, -(ball + 1)), ((WeaponId)s.Fighters[1].StuckWeapon, s.Fighters[1].StuckTo));
+        Assert.Equal(0, s.Fighters[1].Josh); // scooped, not hurt
+        Step(s);
+        Prop rolling = s.Props[ball];
+        Assert.Equal(rolling.Position.X, s.Fighters[1].Position.X); // riding on top of it
+        Assert.Equal(rolling.Position.Y + Weapons.ShotHalf(in rolling) * 2, s.Fighters[1].Position.Y);
+        Assert.Equal(FighterAction.Hitstun, s.Fighters[1].Action);
+        Wait(s, Weapons.Get(WeaponId.BowlingBall).Ride);
+        Assert.Equal(14, s.Fighters[1].Josh); // flung off with the ball's hit
+        Assert.True(s.Fighters[1].StuckFrames < 0, "and for a while nothing sticks");
+        Assert.True(s.Fighters[1].Velocity.X > Fix.Zero, "the way it rolls");
+        Wait(s, 15);
+        Assert.Equal(14, s.Fighters[2].Josh); // the second pin rode it too
         Wait(s, Weapons.Get(WeaponId.BowlingBall).Life);
         Assert.Equal(1, Count(s, PropKind.Item));
         Assert.Equal(WeaponId.BowlingBall, s.Props.First(p => p.Kind == PropKind.Item).Weapon);
@@ -289,24 +304,24 @@ public class WeaponTests
         Arm(far, 0, WeaponId.Shotgun);
         Step(near, Buttons.Heavy);
         Step(far, Buttons.Heavy);
-        Wait(near, 12);
-        Wait(far, 12);
-        Assert.Equal(18 * Weapons.SweetPercent / 100, near.Fighters[1].Josh);
+        Wait(near, 15);
+        Wait(far, 15);
+        Assert.Equal(36 * Weapons.SweetPercent / 100, near.Fighters[1].Josh); // owner pass v2: 45 point blank
         Assert.Equal(Weapons.Get(WeaponId.Shotgun).FarDamage, far.Fighters[1].Josh);
         Assert.True(far.Fighters[0].Velocity.X < Fix.Zero, "the blast pushes the shooter back");
-        Assert.Equal(3, near.Fighters[0].WeaponSupply);
+        Assert.Equal(2, near.Fighters[0].WeaponSupply);
     }
 
     [Fact]
     public void CherryBombsBurstOnTheFighterTheyTouch()
     {
-        GameState s = Standing(0, 600);
+        GameState s = Standing(0, 900); // owner pass v2: thrown about twice as far
         Arm(s, 0, WeaponId.CherryBombs);
         Step(s, Buttons.Light);
         Wait(s, 60);
-        Assert.Equal(12 * Weapons.SweetPercent / 100, s.Fighters[1].Josh); // a direct hit
+        Assert.Equal(8 * Weapons.SweetPercent / 100, s.Fighters[1].Josh); // a direct hit (owner pass v2: 8, the lightest bomb)
         Assert.Equal(0, s.Fighters[0].Josh);
-        Assert.Equal(2, s.Fighters[0].WeaponSupply);
+        Assert.Equal(4, s.Fighters[0].WeaponSupply);
     }
 
     [Fact]
@@ -319,22 +334,29 @@ public class WeaponTests
             Position = new FixVec2(Fix.Half, Fix.Zero), Grounded = true, Timer = 1,
         };
         Step(s);
-        Assert.Equal(12, s.Fighters[0].Josh);
+        Assert.Equal(8, s.Fighters[0].Josh);
         Assert.Equal(FighterAction.Hitstun, s.Fighters[0].Action);
         Assert.True(s.Fighters[0].Velocity.X < Fix.Zero, "launched away from the blast");
     }
 
     [Fact]
-    public void ArrowsPierceAndALongShotIsASweetSpot()
+    public void ArrowsStickInTheFirstFighterAndALongShotIsASweetSpot()
     {
-        GameState s = Standing(0, 400, 700, 1400);
+        // Owner pass v2: an arrow stops in the first fighter it hits (it is drawn stuck in them).
+        GameState s = Standing(0, 400, 700);
         Arm(s, 0, WeaponId.Bow);
         Step(s, Buttons.Light);
         Wait(s, 40);
         Assert.Equal(10, s.Fighters[1].Josh);
-        Assert.Equal(10, s.Fighters[2].Josh);                               // it went straight through
-        Assert.Equal(10 * Weapons.SweetPercent / 100, s.Fighters[3].Josh);  // from far away
+        Assert.Equal(0, s.Fighters[2].Josh);                                // it stopped in the first
         Assert.Equal(Weapons.Get(WeaponId.Bow).Supply - 1, s.Fighters[0].WeaponSupply);
+        Assert.Equal(6, Weapons.Get(WeaponId.Bow).Supply);
+
+        GameState far = Standing(0, 1400);
+        Arm(far, 0, WeaponId.Bow);
+        Step(far, Buttons.Light);
+        Wait(far, 40);
+        Assert.Equal(10 * Weapons.SweetPercent / 100, far.Fighters[1].Josh); // from far away
     }
 
     [Fact]
@@ -351,7 +373,7 @@ public class WeaponTests
         Assert.Equal(8 + 1 + 10, calm.Fighters[1].HitstunFrames + 0); // 8 + Josh/8 + the dizzy bonus
         Assert.Equal(8 * Weapons.SweetPercent / 100, busy.Fighters[1].Josh);
         Assert.Equal(8 + 1 + 10 + 6, busy.Fighters[1].HitstunFrames);
-        Assert.Equal(11, calm.Fighters[0].WeaponSupply);
+        Assert.Equal(3, calm.Fighters[0].WeaponSupply); // owner pass v2: a swing never wears it (three throws)
     }
 
     [Fact]
@@ -364,8 +386,8 @@ public class WeaponTests
         Step(body, Buttons.Light);
         Wait(tip, Weapons.Get(WeaponId.BaseballBat).MoveData.Startup);
         Wait(body, Weapons.Get(WeaponId.BaseballBat).MoveData.Startup);
-        Assert.Equal(16 * Weapons.SweetPercent / 100, tip.Fighters[1].Josh);
-        Assert.Equal(16, body.Fighters[1].Josh);
+        Assert.Equal(10 * Weapons.SweetPercent / 100, tip.Fighters[1].Josh); // owner pass v2: 10 a swing
+        Assert.Equal(10, body.Fighters[1].Josh);
         Fighter t = tip.Fighters[1], b = body.Fighters[1];
         Assert.True(t.Velocity.Y * b.Velocity.X < b.Velocity.Y * t.Velocity.X, "the tip launches flatter");
     }
@@ -412,7 +434,7 @@ public class WeaponTests
     public void AThrownWeaponHittingSomeoneInTheAirIsABullseye()
     {
         GameState s = Standing(0, 300);
-        Arm(s, 0, WeaponId.BowlingBall);
+        Arm(s, 0, WeaponId.Sledgehammer); // a throw of 12 (the Bowling Ball is thrown as its road roller now)
         s.Fighters[1].Position = new FixVec2(Fix.FromInt(3), Fix.FromRatio(1, 2));
         s.Fighters[1].Grounded = false;
         s.Fighters[1].Velocity = new FixVec2(Fix.Zero, Fix.FromRatio(1, 10));
@@ -438,8 +460,8 @@ public class WeaponTests
             Step(a, own);
             Step(b, other);
         }
-        Assert.Equal(16, b.Fighters[1].Josh);
-        Assert.Equal(16 * Weapons.SignaturePercent / 100, a.Fighters[1].Josh); // 17: a small edge, not a big one
+        Assert.Equal(10, b.Fighters[1].Josh);
+        Assert.Equal(10 * Weapons.SignaturePercent / 100, a.Fighters[1].Josh); // 11: a small edge, not a big one
     }
 
     [Fact]
@@ -539,7 +561,7 @@ public class WeaponTests
         Wait(s, Weapons.Get(WeaponId.Mines).Fuse - 2);
         Assert.Equal(0, s.Fighters[1].Josh); // not armed yet
         Wait(s, 3);
-        Assert.Equal(16 * Weapons.SweetPercent / 100, s.Fighters[1].Josh); // stepping on it is a direct hit
+        Assert.Equal(12 * Weapons.SweetPercent / 100, s.Fighters[1].Josh); // stepping on it is a direct hit
         Assert.Equal(0, Count(s, PropKind.Shot));
     }
 
@@ -553,11 +575,11 @@ public class WeaponTests
             Position = FixVec2.Zero, Grounded = true,
         };
         Step(s);
-        Assert.Equal(16, s.Fighters[0].Josh);
+        Assert.Equal(12, s.Fighters[0].Josh);
     }
 
     [Fact]
-    public void AMineNobodyFoundBurstsByItselfAfterFifteenSeconds()
+    public void AMineNobodyFoundBurstsByItselfAfterFiveSeconds()
     {
         GameState s = Standing(0, 150);
         s.Props[0] = new Prop
@@ -569,7 +591,7 @@ public class WeaponTests
         Assert.Equal(1, Count(s, PropKind.Shot, ShotKind.Mine));
         Wait(s, 2);
         Assert.Equal(0, Count(s, PropKind.Shot));
-        Assert.Equal(16, s.Fighters[1].Josh); // within its blast, but not standing on it: no sweet spot
+        Assert.Equal(12, s.Fighters[1].Josh); // within its blast, but not standing on it: no sweet spot
         Assert.Equal(0, s.Fighters[0].Josh);
     }
 
@@ -582,7 +604,7 @@ public class WeaponTests
         Wait(s, Weapons.Get(WeaponId.Mines).Fuse + 60);
         Assert.Equal(1, Count(s, PropKind.Shot, ShotKind.Mine));
         Assert.Equal(0, s.Fighters[0].Josh);
-        Assert.Equal(2, s.Fighters[0].WeaponSupply);
+        Assert.Equal(Weapons.Get(WeaponId.Mines).Supply - 1, s.Fighters[0].WeaponSupply);
     }
 
     [Fact]
@@ -611,61 +633,16 @@ public class WeaponTests
         Assert.Equal(0, s.Fighters[0].Josh);
     }
 
-    [Fact]
-    public void TheBlackHolePullsEveryoneInThenBursts()
-    {
-        GameState s = Standing(3000, 300, -300);
-        s.Props[0] = new Prop
-        {
-            Kind = PropKind.Shot, Shot = ShotKind.Hole, Weapon = WeaponId.BlackHoleBomb, Owner = 0, OwnerClear = true,
-            Position = FixVec2.Zero, Grounded = true, Timer = Weapons.Get(WeaponId.BlackHoleBomb).Fuse,
-        };
-        Wait(s, Weapons.Get(WeaponId.BlackHoleBomb).Fuse - Weapons.Get(WeaponId.BlackHoleBomb).PullFrames - 2);
-        Assert.Equal(Cm(300), s.Fighters[1].Position.X); // not pulling yet
-        Wait(s, 32);
-        Assert.True(Fix.Abs(s.Fighters[1].Position.X) < Cm(100), "pulled in from the right");
-        Assert.True(Fix.Abs(s.Fighters[2].Position.X) < Cm(100), "pulled in from the left");
-        Assert.Equal(0, s.Fighters[1].Josh);
-        Wait(s, Weapons.Get(WeaponId.BlackHoleBomb).PullFrames);
-        Assert.Equal(24, s.Fighters[1].Josh);
-        Assert.Equal(24, s.Fighters[2].Josh);
-        Assert.Equal(0, s.Fighters[0].Josh); // 30 m away, and its thrower
-        Assert.Equal(Fix.FromInt(30), s.Fighters[0].Position.X);
-        Assert.Equal(0, Count(s, PropKind.Shot));
-    }
-
+    /// <summary>
+    /// A black hole at the origin: open (lying on the floor) with a timer at or under its pull, or,
+    /// with more (owner pass v2: a hole opens where it lands), still flying high above.
+    /// </summary>
     private static void PutHole(GameState s, int owner, int timer) => s.Props[0] = new Prop
     {
         Kind = PropKind.Shot, Shot = ShotKind.Hole, Weapon = WeaponId.BlackHoleBomb, Owner = owner, OwnerClear = true,
-        Position = FixVec2.Zero, Grounded = true, Timer = timer,
+        Position = timer <= Weapons.Get(WeaponId.BlackHoleBomb).PullFrames ? FixVec2.Zero : new FixVec2(Fix.Zero, Fix.FromInt(40)),
+        Grounded = timer <= Weapons.Get(WeaponId.BlackHoleBomb).PullFrames, Timer = timer,
     };
-
-    [Fact]
-    public void TheBlackHoleCatchesARunnerAt6MetresAndLetsOneAt16Escape()
-    {
-        WeaponRow hole = Weapons.Get(WeaponId.BlackHoleBomb);
-        GameState s = Standing(-3000, 600, -1600);
-        PutHole(s, 0, hole.PullFrames);
-        for (int i = 0; i < hole.PullFrames + 2; i++) Step(s, Buttons.None, Buttons.Right, Buttons.Left);
-        Assert.Equal(0, Count(s, PropKind.Shot));
-        Assert.Equal(hole.Damage, s.Fighters[1].Josh);          // running away from 6 m still loses ground
-        Assert.Equal(0, s.Fighters[2].Josh);                    // from 16 m a run gets away
-        Assert.True(s.Fighters[2].Position.X < Fix.FromInt(-16), $"escaped to {s.Fighters[2].Position.X}");
-    }
-
-    [Fact]
-    public void TheBlackHoleNeverTakesItsThrowerOrTheirTeam()
-    {
-        var rules = new MatchRules { Stage = TestStages.Wide, Weapons = true, Teams = new[] { 1, 1, 2 } };
-        WeaponRow hole = Weapons.Get(WeaponId.BlackHoleBomb);
-        GameState s = Standing(rules, 300, -300, 500);
-        PutHole(s, 0, hole.Fuse);
-        for (int i = 0; i < hole.Fuse + 2; i++) Step(s, rules);
-        Assert.Equal(0, Count(s, PropKind.Shot));
-        Assert.Equal((Cm(300), Cm(-300)), (s.Fighters[0].Position.X, s.Fighters[1].Position.X)); // never pulled
-        Assert.Equal((0, 0), (s.Fighters[0].Josh, s.Fighters[1].Josh));                          // nor burst on
-        Assert.Equal(hole.Damage, s.Fighters[2].Josh);
-    }
 
     [Fact]
     public void TheBlackHolePullsSomeoneInTheAirDownTooButNotADodger()
@@ -694,51 +671,20 @@ public class WeaponTests
         }
     }
 
-    /// <summary>Someone in the air next to a pulling hole is pulled down onto its floor, never through it.</summary>
     [Fact]
-    public void TheBlackHoleNeverPullsAnyoneThroughTheFloor()
+    public void ACricketBatSwingThroughACrowdIsASweetSpotForEveryoneInIt()
     {
-        WeaponRow hole = Weapons.Get(WeaponId.BlackHoleBomb);
-        GameState s = Standing(-3000, 200);
-        PutHole(s, 0, hole.PullFrames);
-        s.Fighters[1].Position = new FixVec2(Fix.FromInt(2), Fix.FromRatio(1, 2));
-        s.Fighters[1].Grounded = false;
-        for (int i = 0; i < 30; i++)
-        {
-            Step(s);
-            Assert.True(s.Fighters[1].Position.Y >= Fix.Zero, $"frame {i}: above the floor");
-        }
-        Assert.True(s.Fighters[1].Grounded, "landed on the floor");
-    }
-
-    [Fact]
-    public void TheCpuRunsFromAPullingHoleAndDodgesOutFromClose()
-    {
-        WeaponRow hole = Weapons.Get(WeaponId.BlackHoleBomb);
-        GameState far = Standing(-3000, 1500, 500);
-        PutHole(far, 0, hole.PullFrames);
-        Assert.Equal(Buttons.Right, SparringBot.Think(far, Rules, 1, CpuLevel.Hard));               // from 15 m it runs away
-        GameState near = Standing(-3000, 600, 500);
-        PutHole(near, 0, hole.PullFrames);
-        Assert.Equal(Buttons.Dodge | Buttons.Right, SparringBot.Think(near, Rules, 1, CpuLevel.Hard)); // from 6 m it dodges away
-        GameState calm = Standing(-3000, 1500, 500);
-        PutHole(calm, 0, hole.PullFrames + 1);
-        Assert.NotEqual(Buttons.Right, SparringBot.Think(calm, Rules, 1, CpuLevel.Hard));          // not pulling yet
-    }
-
-    [Fact]
-    public void ABatSwingThroughACrowdIsAHomeRunForEveryoneInIt()
-    {
+        // (Owner pass v2: the Baseball Bat's crowd home run is only at its tip: OwnerPassV2RulesTests.)
         GameState s = Standing(0, 80, 140, 200);
-        Arm(s, 0, WeaponId.BaseballBat);
+        Arm(s, 0, WeaponId.CricketBat);
         Step(s, Buttons.Light);
-        Wait(s, Weapons.Get(WeaponId.BaseballBat).MoveData.Startup);
+        Wait(s, Weapons.Get(WeaponId.CricketBat).MoveData.Startup);
         for (int d = 1; d <= 3; d++)
         {
-            Assert.Equal(16 * Weapons.SweetPercent / 100, s.Fighters[d].Josh); // even the one at the handle
+            Assert.Equal(13 * Weapons.SweetPercent / 100, s.Fighters[d].Josh); // even the one at the handle
             Assert.True(s.Fighters[d].LastHitSweet);
         }
-        Assert.Equal(Weapons.Get(WeaponId.BaseballBat).Supply - 1, s.Fighters[0].WeaponSupply); // one supply for the swing
+        Assert.Equal(Weapons.Get(WeaponId.CricketBat).Supply - 1, s.Fighters[0].WeaponSupply); // one supply for the swing
     }
 
     /// <summary>A swing that breaks a prop and hits a fighter on the same frame still spends its one supply.</summary>
@@ -769,7 +715,7 @@ public class WeaponTests
         var reference = Simulation.CreateInitialState(rules, 4, 91);
         var live = Simulation.CreateInitialState(rules, 4, 91);
         Buttons[] Think(GameState g) => Enumerable.Range(0, 4).Select(p => SparringBot.Think(g, rules, p, CpuLevel.Hard)).ToArray();
-        var seen = new int[11];
+        var seen = new int[32]; // any flight a crate's weapon may put out
         for (int f = 0; f < frames; f++)
         {
             if (f % 90 == 0)

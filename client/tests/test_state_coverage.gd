@@ -8,7 +8,7 @@ extends TestCase
 
 const LEVELS := [SparringBot.Level.HARD, SparringBot.Level.NORMAL, SparringBot.Level.HARD, SparringBot.Level.EASY]
 const STATUSES := ["slow_frames", "root_frames", "dot_frames", "dot_by", "dot_weapon", "mark_frames", "stun_immune", "stun_weapon",
-	"bucket_frames", "bucket_by"]
+	"bucket_frames", "bucket_by", "stuck_frames", "stuck_weapon", "stuck_to"]
 
 
 ## The names of an object's script variables, in the order they are declared.
@@ -85,8 +85,8 @@ func test_checksum_copy_and_clear_cover_every_prop_field() -> void:
 	check_eq(fresh.kind, 0, "a new prop is an empty slot")
 
 
-func test_an_empty_slot_hashes_and_copies_like_seventeen_zeros() -> void:
-	# The shortcut in Prop.add_to: one multiplication instead of seventeen values.
+func test_an_empty_slot_hashes_and_copies_like_eighteen_zeros() -> void:
+	# The shortcut in Prop.add_to: one multiplication instead of eighteen values.
 	var long_way := StateHasher.new()
 	long_way.add_int(42)
 	for i in Prop.FIELDS:
@@ -105,9 +105,9 @@ func test_an_empty_slot_hashes_and_copies_like_seventeen_zeros() -> void:
 	for i in 4:
 		by_fields.add_u64(0) # position and velocity
 	by_fields.add_bool(p.grounded)
-	for i in 6:
-		by_fields.add_int(0) # timer, age, hit mask, hits, ignore fighter, ignore timer
-	check_eq(by_fields.value(), long_way.value(), "the seventeen fields of an empty slot, one by one")
+	for i in 7:
+		by_fields.add_int(0) # timer, age, hit mask, hits, ignore fighter, ignore timer, target
+	check_eq(by_fields.value(), long_way.value(), "the eighteen fields of an empty slot, one by one")
 
 	# Copying an empty slot over a live one empties it.
 	var live := Prop.new()

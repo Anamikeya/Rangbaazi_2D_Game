@@ -135,6 +135,17 @@ public struct Fighter
     public int BucketFrames;
     public int BucketBy;
 
+    /// <summary>
+    /// Stuck to someone or something (owner pass v2, batch 4): frames left (above 0), or, below 0,
+    /// frames left in which nothing can stick (counting up to 0); the weapon that stuck them (its
+    /// row's effect says how: <c>tie</c> the Badminton shuttle, <c>glue</c> the Glue Gun, or the
+    /// Bowling Ball's <c>ride</c>); and what to: 1 + the fighter they are glued to (or who tied
+    /// them), or -(1 + the prop slot) of the ball they ride, or 0.
+    /// </summary>
+    public int StuckFrames;
+    public int StuckWeapon;
+    public int StuckTo;
+
     public readonly bool IsActive => Action != FighterAction.Respawning && Action != FighterAction.Eliminated;
 
     internal readonly void AddTo(ref StateHasher h)
@@ -186,6 +197,9 @@ public struct Fighter
         h.Add(StunWeapon);
         h.Add(BucketFrames);
         h.Add(BucketBy);
+        h.Add(StuckFrames);
+        h.Add(StuckWeapon);
+        h.Add(StuckTo);
     }
 
     /// <summary>Clears every status: on a spawn, and when the fighter is knocked out.</summary>
@@ -201,5 +215,8 @@ public struct Fighter
         StunWeapon = 0;
         BucketFrames = 0;
         BucketBy = 0;
+        StuckFrames = 0;
+        StuckWeapon = 0;
+        StuckTo = 0;
     }
 }

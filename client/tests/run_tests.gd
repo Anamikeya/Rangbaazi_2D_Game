@@ -9,6 +9,10 @@ const TEST_SCRIPTS := [
 	"res://tests/test_weapon_table.gd",
 	"res://tests/test_weapon_rules.gd",
 	"res://tests/test_fun_pass.gd",
+	"res://tests/test_owner_pass_v2.gd",
+	"res://tests/test_owner_pass_v2_rules.gd",
+	"res://tests/test_owner_pass_v2_set_pieces.gd",
+	"res://tests/test_owner_pass_v2_stuck.gd",
 	"res://tests/test_teams.gd",
 	"res://tests/test_battle_royale.gd",
 	"res://tests/test_royale_loot.gd",
@@ -32,6 +36,8 @@ const TEST_SCRIPTS := [
 	"res://tests/test_input_feel.gd",
 	"res://tests/test_finish.gd",
 	"res://tests/test_anim_juice.gd",
+	"res://tests/test_fx_sprites.gd",
+	"res://tests/test_draw_caches.gd",
 ]
 
 

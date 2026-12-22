@@ -4,7 +4,7 @@ extends TestCase
 ## A STATE frame of arena protocol 5, as the server encodes it: two fighters and five props, with a
 ## value in every field that protocol added. The same bytes, and the state they come from, are in
 ## tests/Rangbaazi.Relay.Tests/ArenaTests.cs (SharedFrame, SharedState): change both together.
-const SHARED_FRAME := "02D2040000CE87000000FF020080010000000000010000010000000000000000000000000000000000008700000000C0FCFF00000200FF04000000005700000000000000000014003407CE037F0D494E050120000000020000000000002C01FF0300041B0C0000FCFF00000000002C010100000407040000030000000100FF0000000000045E0E000006000000000000580201FF0104200D0000F8FF0000000000F000000002"
+const SHARED_FRAME := "02D2040000CE87000000FF020080010000000000010000010000000000000000000000000000000000008700000000000000C0FCFF00000200FF04000000005700000000000000000014003407CE037F0D494E000000050120000000020000000000002C01FF0300000000041B0C0000FCFF00000000002C010100000000000407040000030000000100FF0000000000000000045E0E000006000000000000580201FF0100000004200D0000F8FF0000000000F000000002000000"
 
 
 func test_messages_round_trip() -> void:
@@ -51,8 +51,8 @@ func test_relay_url() -> void:
 
 
 func test_a_state_frame_of_protocol_5_is_read() -> void:
-	check_eq(RoomSession.PROTOCOL_VERSION, 9, "the arena protocol version (9, fun pass v1: the bucket bit; the layout is as it was)")
-	check_eq([RoomSession.FIGHTER_BYTES, RoomSession.PROP_BYTES], [34, 17], "a fighter's and a prop's bytes")
+	check_eq(RoomSession.PROTOCOL_VERSION, 11, "the arena protocol version (10, owner pass v2: a prop's target and age, a fighter's two stuck bytes and burst count; 11, the 40 m big level)")
+	check_eq([RoomSession.FIGHTER_BYTES, RoomSession.PROP_BYTES], [37, 20], "a fighter's and a prop's bytes")
 	var frame := SHARED_FRAME.hex_decode()
 	check_eq(frame.size(), RoomSession.HEADER_BYTES + 2 * RoomSession.FIGHTER_BYTES + 1 + 5 * RoomSession.PROP_BYTES, "the frame's size")
 	var state := GameState.new(2, 0)
@@ -76,6 +76,7 @@ func test_a_state_frame_of_protocol_5_is_read() -> void:
 	check_eq(statuses[1], RoomSession.STATUS_SLOWED | RoomSession.STATUS_DOT | RoomSession.STATUS_MARKED, "the status bits")
 	check_eq([b.slow_frames, b.root_frames, b.dot_frames, b.mark_frames, b.stun_immune], [1, 0, 1, 1, 0], "a bit sets its status's frames to 1")
 	check_eq([b.dot_weapon, b.stun_weapon], [WeaponTable.VENOM_DART_LAUNCHER, WeaponTable.FREEZE_RAY], "the weapons of the poison and of the hold")
+	check_eq([a.stuck_frames, a.stuck_weapon, a.stuck_to, b.stuck_frames], [0, 0, 0, 0], "nothing stuck")
 
 	# The props in use, in the first slots: kind, weapon, shot, x, facing, timer, owner, supply, wear.
 	var want := [
@@ -91,6 +92,40 @@ func test_a_state_frame_of_protocol_5_is_read() -> void:
 			[want[i][0], want[i][1], want[i][2], Fx.from_int(want[i][3]), want[i][4], want[i][5], want[i][6], want[i][7], want[i][8]], "prop %d" % i)
 	for i in range(want.size(), state.props.size()):
 		check_eq(state.props[i].kind, Weapons.PROP_NONE, "slot %d is empty" % i)
+
+
+func test_the_stuck_bytes_are_read() -> void:
+	# Owner pass v2, batch 4: bytes 34 (the weapon that has them stuck) and 35 (1 + who to).
+	var frame := SHARED_FRAME.hex_decode()
+	frame[RoomSession.HEADER_BYTES + 34] = WeaponTable.GLUE_GUN
+	frame[RoomSession.HEADER_BYTES + 35] = 2
+	var state := GameState.new(2, 0)
+	var mains := PackedInt32Array([0, 0])
+	var statuses := PackedInt32Array([0, 0])
+	if not check(RoomSession.decode_state(frame, state, mains, statuses), "read"):
+		return
+	var a := state.fighters[0]
+	check_eq([a.stuck_frames, a.stuck_weapon, a.stuck_to], [1, WeaponTable.GLUE_GUN, 2], "glued to fighter 2")
+	frame[RoomSession.HEADER_BYTES + 35] = 3
+	check(not RoomSession.decode_state(frame, state, mains, statuses), "stuck to a fighter who isn't there: refused")
+	frame[RoomSession.HEADER_BYTES + 35] = 0
+	frame[RoomSession.HEADER_BYTES + 34] = WeaponTable.COUNT
+	check(not RoomSession.decode_state(frame, state, mains, statuses), "a weapon past the table: refused")
+
+
+func test_the_burst_count_and_a_prop_age_are_read() -> void:
+	# Owner pass v2: byte 36 of a fighter (the shots of the move so far: how far the Pichkari's stream
+	# has grown) and bytes 18-19 of a prop (its age: how big the Chicken has grown, a mine's blink).
+	var frame := SHARED_FRAME.hex_decode()
+	frame[RoomSession.HEADER_BYTES + RoomSession.FIGHTER_BYTES + 36] = 4
+	frame.encode_u16(RoomSession.HEADER_BYTES + 2 * RoomSession.FIGHTER_BYTES + 1 + 18, 300)
+	var state := GameState.new(2, 0)
+	var mains := PackedInt32Array([0, 0])
+	var statuses := PackedInt32Array([0, 0])
+	if not check(RoomSession.decode_state(frame, state, mains, statuses), "read"):
+		return
+	check_eq([state.fighters[0].burst_shots, state.fighters[1].burst_shots], [0, 4], "the burst counts")
+	check_eq([state.props[0].age, state.props[1].age], [300, 0], "the props' ages")
 
 
 func test_every_status_bit_and_a_short_frame() -> void:
@@ -201,7 +236,7 @@ func test_the_start_size_picks_the_level() -> void:
 	check_eq(s.rules.stage.size, StageDefinition.SIZE_BIG, "the big level")
 	check(s.rules.stage == StageDefinition.by_id("shubham", StageDefinition.SIZE_BIG), "Gully Stadium's big level")
 	check_eq(s.rules.stage.spawn_x.size(), 15, "15 spawn points")
-	check_eq(s.rules.stage.platforms[0].max_x, Fx.from_int(24), "the 48 m floor")
+	check_eq(s.rules.stage.platforms[0].max_x, Fx.from_int(20), "the 40 m floor")
 
 	var normal := _offline_session()
 	normal._on_text(JSON.stringify({"type": "start", "stage": "shubham", "minutes": 10, "time_limit_frames": 36000, "you": 0,

@@ -5,12 +5,12 @@ extends SceneTree
 ##   godot --headless --path client -s ../tools/cut_weapons.gd -- <game-art folder>
 ## Which weapons, and which pack key each one is, comes from tools/weapons.json (the weapon table's
 ## source): every row with a `key`. The hidden rows have none; their props draw the weapon they are
-## a part of. A weapon the newer packs have cut already (round-brawler-v7/weapons, then
-## round-brawler-v6/weapons) uses that cut; the rest come from the v3 sheets, by the rectangles in
+## a part of. A weapon the newer packs have cut already (round-brawler-v9/weapons, then v7, then
+## v6) uses that cut; the rest come from the v3 sheets, by the rectangles in
 ## v3's weapon-atlas.json.
 
 ## Packs that hold ready-made cuts, the newest first: a delta pack's file wins.
-const CUT_PACKS := ["round-brawler-v7", "round-brawler-v6"]
+const CUT_PACKS := ["round-brawler-v9", "round-brawler-v7", "round-brawler-v6"]
 ## Sprites are stored at most this wide: a weapon is never drawn bigger than a crate's label.
 const MAX_WIDTH := 256
 

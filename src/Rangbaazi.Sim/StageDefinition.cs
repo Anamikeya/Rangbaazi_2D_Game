@@ -71,22 +71,22 @@ public sealed class StageDefinition
     public StageSize Size { get; init; } = StageSize.Normal;
 }
 
-/// <summary>How big an arena is played: its own layout, or 1.5 times as wide (<see cref="StageScaling"/>).</summary>
+/// <summary>How big an arena is played: its own layout, or 1.25 times as wide (<see cref="StageScaling"/>).</summary>
 public enum StageSize : byte { Normal = 0, Big = 1 }
 
 /// <summary>
-/// The big level (rooms v1, section 2.3): an arena's layout stretched in x only, by 3/2, as a pure
-/// function of the stage, so it adds nothing to the rollback state. Platforms are 1.5 times as wide
-/// at the same heights (the widest gap to a platform grows from 1.9 m to 2.85 m, inside a jump);
-/// hazards keep their width on a centre moved out by 1.5; 15 spawn points 2.8 m apart, the end ones
-/// 5.6 m inside the side blast zones (balance v1); the side blast
-/// zones 1.2 m past the 48 m floor's painted edge. The server picks the size once, at the start.
+/// The big level (rooms v1, section 2.3): an arena's layout stretched in x only, by 5/4, as a pure
+/// function of the stage, so it adds nothing to the rollback state. Platforms are 1.25 times as wide
+/// at the same heights (the widest gap to a platform grows from 1.9 m to 2.4 m, inside a jump);
+/// hazards keep their width on a centre moved out by 1.25; 15 spawn points 2.2 m apart, the end ones
+/// 5.8 m inside the side blast zones (balance v1); the side blast
+/// zones 1.2 m past the 40 m floor's painted edge. The server picks the size once, at the start.
 /// Same numbers as client/sim/stage_definition.gd (big).
 /// </summary>
 public static class StageScaling
 {
     public const int BigFromPlayers = 9;
-    public const int Num = 3, Den = 2;
+    public const int Num = 5, Den = 4;
 
     /// <summary>
     /// The order the 15 spawn slots are used in: from the middle out, so any first 2 to 15 spread over
@@ -96,14 +96,14 @@ public static class StageScaling
 
     private static readonly FixVec2[] BigSpawns = MakeSpawns();
 
-    private static readonly FixRect BigBlast = new(Fix.FromRatio(-126, 5), Fix.FromInt(-10), Fix.FromRatio(126, 5), Fix.FromInt(22));
+    private static readonly FixRect BigBlast = new(Fix.FromRatio(-106, 5), Fix.FromInt(-10), Fix.FromRatio(106, 5), Fix.FromInt(22));
 
     /// <summary>Every arena stage's big level, in <see cref="ArenaStages.All"/>'s order.</summary>
     public static readonly IReadOnlyList<StageDefinition> BigAll = MakeBigAll();
 
     public static StageSize SizeFor(int players) => players >= BigFromPlayers ? StageSize.Big : StageSize.Normal;
 
-    /// <summary>x times 3/2 on the raw value, truncated toward zero (as GDScript's int / is).</summary>
+    /// <summary>x times 5/4 on the raw value, truncated toward zero (as GDScript's int / is).</summary>
     public static Fix ScaleX(Fix x) => Fix.FromRaw(x.Raw * Num / Den);
 
     public static StageDefinition Big(StageDefinition s)
@@ -131,7 +131,7 @@ public static class StageScaling
     private static FixVec2[] MakeSpawns()
     {
         var spawns = new FixVec2[SpawnOrder.Length];
-        for (int i = 0; i < spawns.Length; i++) spawns[i] = new FixVec2(Fix.FromRatio(-98 + 14 * SpawnOrder[i], 5), Fix.FromInt(2)); // -19.6 + 2.8 k
+        for (int i = 0; i < spawns.Length; i++) spawns[i] = new FixVec2(Fix.FromRatio(-77 + 11 * SpawnOrder[i], 5), Fix.FromInt(2)); // -15.4 + 2.2 k
         return spawns;
     }
 

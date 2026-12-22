@@ -1,8 +1,8 @@
 extends TestCase
 ## Fun pass v1 in the GDScript sim: the Balti's bucket, hammers that flatten, the bats' crowd hits
-## (and one supply a swing), the black hole that pulls over the whole map but never its thrower's
-## side. Each mirrors a test in tests/Rangbaazi.Sim.Tests (StatusWeaponTests, WeaponTests,
-## PlainWeaponTests, DeterminismTests).
+## (and one supply a swing), the black hole that pulls over the whole map (owner pass v2 made it
+## take everyone: test_owner_pass_v2_set_pieces.gd). Each mirrors a test in tests/Rangbaazi.Sim.Tests
+## (StatusWeaponTests, WeaponTests, PlainWeaponTests, DeterminismTests).
 
 
 func _rules(teams := PackedInt32Array()) -> MatchRules:
@@ -83,7 +83,9 @@ func test_the_balti_puts_the_bucket_on_and_leaves_the_hand() -> void:
 	var t := s.fighters[1]
 	check_eq(t.josh, WeaponTable.ROWS[WeaponTable.BALTI][WeaponTable.C_DMG], "the bonk's damage")
 	check_eq([t.bucket_frames, t.bucket_by], [150, 1], "the bucket is on, put there by fighter 1")
-	check_eq([t.action, t.vel_x, t.vel_y, t.grounded], [Fighter.Action.IDLE, 0, 0, true], "standing: no knockback")
+	# Owner pass v2: dazed (a stun hold) for the bucket's first 0.75 s.
+	check_eq([t.action, t.vel_x, t.vel_y, t.grounded], [Fighter.Action.STUNNED, 0, 0, true], "standing: no knockback, dazed")
+	check_eq([t.hitstun_frames, t.stun_weapon], [Weapons.BUCKET_DAZE_FRAMES, WeaponTable.BALTI], "dazed for 0.75 s by the Balti")
 	check_eq([s.fighters[0].weapon, s.fighters[0].weapon_supply], [Weapons.NONE, 0], "the bucket left the hand")
 
 
@@ -247,15 +249,16 @@ func test_a_swing_that_hits_both_sides_flattens_both_and_costs_one() -> void:
 
 # ---- Crowd hits ----
 
-func test_a_bat_swing_through_a_crowd_is_a_home_run_for_everyone_in_it() -> void:
+## (Owner pass v2: the Baseball Bat's crowd home run is only at its tip: test_owner_pass_v2_rules.gd.)
+func test_a_cricket_bat_swing_through_a_crowd_is_a_sweet_spot_for_everyone_in_it() -> void:
 	var rules := _rules()
 	var s := _standing(rules, [0, 80, 140, 200])
-	_arm(s, 0, WeaponTable.BASEBALL_BAT)
-	_fire(s, rules, WeaponTable.BASEBALL_BAT)
+	_arm(s, 0, WeaponTable.CRICKET_BAT)
+	_fire(s, rules, WeaponTable.CRICKET_BAT)
 	for d in range(1, 4):
-		check_eq(s.fighters[d].josh, 16 * Weapons.SWEET_PERCENT / 100, "fighter %d: sweet, even at the handle" % d)
+		check_eq(s.fighters[d].josh, 13 * Weapons.SWEET_PERCENT / 100, "fighter %d: sweet, even at the handle" % d)
 		check(s.fighters[d].last_hit_sweet, "fighter %d: a home run" % d)
-	check_eq(s.fighters[0].weapon_supply, WeaponTable.ROWS[WeaponTable.BASEBALL_BAT][WeaponTable.C_SUPPLY] - 1, "one supply for the swing")
+	check_eq(s.fighters[0].weapon_supply, WeaponTable.ROWS[WeaponTable.CRICKET_BAT][WeaponTable.C_SUPPLY] - 1, "one supply for the swing")
 
 
 ## A swing that breaks a prop and hits a fighter on the same frame still spends its one supply.
@@ -288,12 +291,14 @@ func test_one_target_is_sweet_only_at_the_tip() -> void:
 	for g: GameState in [near, tip]:
 		_arm(g, 0, WeaponTable.BASEBALL_BAT)
 		_fire(g, rules, WeaponTable.BASEBALL_BAT)
-	check_eq([near.fighters[1].josh, near.fighters[1].last_hit_sweet], [16, false], "the body")
-	check_eq([tip.fighters[1].josh, tip.fighters[1].last_hit_sweet], [20, true], "the tip")
+	check_eq([near.fighters[1].josh, near.fighters[1].last_hit_sweet], [10, false], "the body")
+	check_eq([tip.fighters[1].josh, tip.fighters[1].last_hit_sweet], [12, true], "the tip")
 
 
 # ---- The black hole ----
 
+## A black hole at the origin: open (lying on the floor) with a timer at or under its pull, or, with
+## more (owner pass v2: a hole opens where it lands), still flying high above.
 func _put_hole(s: GameState, owner: int, timer: int) -> void:
 	var p := s.props[0]
 	p.clear()
@@ -302,33 +307,10 @@ func _put_hole(s: GameState, owner: int, timer: int) -> void:
 	p.weapon = WeaponTable.BLACK_HOLE_BOMB
 	p.owner = owner
 	p.owner_clear = true
-	p.grounded = true
+	var open: bool = timer <= WeaponTable.ROWS[WeaponTable.BLACK_HOLE_BOMB][WeaponTable.C_PULL_FRAMES]
+	p.grounded = open
+	p.pos_y = 0 if open else Fx.from_int(40)
 	p.timer = timer
-
-
-func test_the_black_hole_catches_a_runner_at_6_metres_and_lets_one_at_16_escape() -> void:
-	var rules := _rules()
-	var row := WeaponTable.ROWS[WeaponTable.BLACK_HOLE_BOMB]
-	var s := _standing(rules, [-3000, 600, -1600])
-	_put_hole(s, 0, row[WeaponTable.C_PULL_FRAMES])
-	for i in row[WeaponTable.C_PULL_FRAMES] + 2:
-		_step(s, rules, [0, Buttons.RIGHT, Buttons.LEFT])
-	check_eq(_shots(s), 0, "it burst")
-	check_eq(s.fighters[1].josh, row[WeaponTable.C_DMG], "running away from 6 m still loses ground")
-	check_eq(s.fighters[2].josh, 0, "from 16 m a run gets away")
-	check(s.fighters[2].pos_x < Fx.from_int(-16), "escaped")
-
-
-func test_the_black_hole_never_takes_its_thrower_or_their_team() -> void:
-	var rules := _rules(PackedInt32Array([1, 1, 2]))
-	var row := WeaponTable.ROWS[WeaponTable.BLACK_HOLE_BOMB]
-	var s := _standing(rules, [300, -300, 500])
-	_put_hole(s, 0, row[WeaponTable.C_FUSE])
-	_wait(s, rules, row[WeaponTable.C_FUSE] + 2)
-	check_eq(_shots(s), 0, "it burst")
-	check_eq([s.fighters[0].pos_x, s.fighters[1].pos_x], [cm(300), cm(-300)], "never pulled")
-	check_eq([s.fighters[0].josh, s.fighters[1].josh], [0, 0], "nor burst on")
-	check_eq(s.fighters[2].josh, row[WeaponTable.C_DMG], "the other team is")
 
 
 func test_the_black_hole_pulls_someone_in_the_air_down_too_but_not_a_dodger() -> void:
@@ -354,20 +336,6 @@ func test_the_black_hole_pulls_someone_in_the_air_down_too_but_not_a_dodger() ->
 		_step(dodging, rules, [0, Buttons.DODGE if i == 0 else 0])
 		_step(still, rules, [0, Buttons.DODGE if i == 0 else 0])
 		check_eq([dodging.fighters[1].pos_x, dodging.fighters[1].pos_y], [still.fighters[1].pos_x, still.fighters[1].pos_y], "intangible: nothing pulls (frame %d)" % i)
-
-
-## Someone in the air next to a pulling hole is pulled down onto its floor, never through it.
-func test_the_black_hole_never_pulls_anyone_through_the_floor() -> void:
-	var rules := _rules()
-	var row := WeaponTable.ROWS[WeaponTable.BLACK_HOLE_BOMB]
-	var s := _standing(rules, [-3000, 200])
-	_put_hole(s, 0, row[WeaponTable.C_PULL_FRAMES])
-	s.fighters[1].pos_y = Fx.ratio(1, 2)
-	s.fighters[1].grounded = false
-	for i in 30:
-		_step(s, rules)
-		check(s.fighters[1].pos_y >= 0, "frame %d: above the floor" % i)
-	check(s.fighters[1].grounded, "landed on the floor")
 
 
 # ---- Rollback ----
@@ -411,19 +379,3 @@ func test_rollback_through_a_bucket_a_flatten_and_a_pulling_hole() -> void:
 		_step(replay, rules, inputs.call(replay))
 		if not check_eq(replay.checksum(), sums[i], "the replay %d frames after the save" % (i + 1)):
 			return
-
-
-# ---- The CPU and the hole ----
-
-func test_the_cpu_runs_from_a_pulling_hole_and_dodges_out_from_close() -> void:
-	var rules := _rules()
-	var row := WeaponTable.ROWS[WeaponTable.BLACK_HOLE_BOMB]
-	var far := _standing(rules, [-3000, 1500, 500])
-	_put_hole(far, 0, row[WeaponTable.C_PULL_FRAMES])
-	check_eq(SparringBot.think(far, rules, 1, SparringBot.Level.HARD), Buttons.RIGHT, "from 15 m it runs away")
-	var near := _standing(rules, [-3000, 600, 500])
-	_put_hole(near, 0, row[WeaponTable.C_PULL_FRAMES])
-	check_eq(SparringBot.think(near, rules, 1, SparringBot.Level.HARD), Buttons.DODGE | Buttons.RIGHT, "from 6 m it dodges away")
-	var calm := _standing(rules, [-3000, 1500, 500])
-	_put_hole(calm, 0, row[WeaponTable.C_PULL_FRAMES] + 1)
-	check(SparringBot.think(calm, rules, 1, SparringBot.Level.HARD) != Buttons.RIGHT, "a hole not pulling yet is no reason to run")

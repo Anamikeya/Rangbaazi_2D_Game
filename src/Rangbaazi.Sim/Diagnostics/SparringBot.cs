@@ -169,8 +169,9 @@ public static class SparringBot
             }
         }
 
-        // A black hole pulling at it (fun pass v1): run straight away, or, inside the distance a run
-        // can't get out from, dodge away (its intangible frames ignore the pull). Not off the stage.
+        // A black hole near it (fun pass v1; owner pass v2: any hole, its own and its team's too, from
+        // the moment it is thrown): run straight away, or, inside the distance a run can't get out
+        // from at the hole's pull now, dodge away (its intangible frames ignore the pull). Not off the stage.
         int hole = PullingHole(state, rules, self);
         if (hole >= 0)
         {
@@ -180,7 +181,8 @@ public static class SparringBot
             {
                 Buttons run = away < 0 ? Buttons.Left : Buttons.Right;
                 WeaponRow holeRow = Weapons.ShotRow(in hp);
-                Fix escape = holeRow.Reach - holeRow.Reach * t.RunSpeed / holeRow.Pull;
+                Fix pull = Weapons.HolePull(in hp, holeRow);
+                Fix escape = pull > t.RunSpeed ? holeRow.Reach - holeRow.Reach * t.RunSpeed / pull : Fix.Zero;
                 if (me.Grounded && canDodge && Fix.Abs(hp.Position.X - me.Position.X) <= escape) return Buttons.Dodge | run;
                 return run;
             }
@@ -470,14 +472,23 @@ public static class SparringBot
 
         for (int i = 0; i < fighters.Length; i++)
         {
-            if (Simulation.Allies(rules, self, i)) continue; // itself, or a teammate's swing
             ref readonly Fighter op = ref fighters[i];
+            // Only an attack in progress can be a threat (CurrentMove is null otherwise): asked first.
+            if (op.Action != FighterAction.Attack || op.AttackConnected || op.HitStop > 0) continue;
+            if (Simulation.Allies(rules, self, i)) continue; // itself, or a teammate's swing
             MoveData? m = Simulation.CurrentMove(in op, rules.Tuning);
-            if (m == null || op.AttackConnected || op.HitStop > 0) continue;
+            if (m == null) continue;
 
             int a = op.ActionFrame;
             int arrives = m.Startup;
             if (m.PlungeSpeed != Fix.Zero && !SlamArrival(in op, m, a, hurtbox, rules.Stage, out arrives)) continue;
+
+            // One chance per attack, on the frame it would press to parry. If it can't act then
+            // (or the roll says no), it doesn't get another try later in the same attack. Asked
+            // before the boxes below (both must pass, and neither has a side effect), so every
+            // other frame skips them.
+            int pressAt = Math32.Max(skill.Reaction, arrives - ParryLead);
+            if (a != pressAt || pressAt >= arrives) continue;
 
             // Is the bot in the way? It decides once, so judge where it could be by the time the
             // attack arrives (moving on as it is, then braking), not only where it stands now:
@@ -487,11 +498,6 @@ public static class SparringBot
             Fix bottom = m.PlungeSpeed != Fix.Zero ? hurtbox.MinY : box.MinY - pad; // a slam's height is SlamArrival's job
             var danger = new FixRect(box.MinX - pad, bottom, box.MaxX + pad, Fix.Max(box.MaxY + pad, hurtbox.MaxY));
             if (!danger.Overlaps(Reach(in me, hurtbox, arrives - a, rules.Tuning))) continue;
-
-            // One chance per attack, on the frame it would press to parry. If it can't act then
-            // (or the roll says no), it doesn't get another try later in the same attack.
-            int pressAt = Math32.Max(skill.Reaction, arrives - ParryLead);
-            if (a != pressAt || pressAt >= arrives) continue;
 
             if (DodgesAttack(state.Frame - a, i, self, skill.DodgeOdds)) return true;
         }
@@ -604,8 +610,8 @@ public static class SparringBot
     internal static int JabOdds(CpuLevel level) => SkillFor(level).AttackOdds;
 
     /// <summary>
-    /// The nearest black hole pulling at the bot (one that isn't its own side's, in its pull and
-    /// within its reach), or -1.
+    /// The nearest black hole within its reach of the bot, whoever threw it and whether it is open
+    /// yet or still flying (owner pass v2: a hole pulls everyone), or -1.
     /// </summary>
     private static int PullingHole(GameState state, MatchRules rules, int self)
     {
@@ -616,9 +622,7 @@ public static class SparringBot
         {
             ref readonly Prop p = ref state.Props[i];
             if (p.Kind != PropKind.Shot || p.Shot != ShotKind.Hole) continue;
-            if (p.Owner >= 0 && Simulation.Allies(rules, p.Owner, self)) continue;
             WeaponRow row = Weapons.ShotRow(in p);
-            if (p.Timer > row.PullFrames) continue;
             Fix d = Fix.Abs(p.Position.X - me.Position.X);
             if (d >= row.Reach) continue;
             if (best < 0 || d < bestDist)
@@ -644,12 +648,10 @@ public static class SparringBot
         {
             if (Simulation.Allies(rules, self, i) || !fighters[i].IsActive) continue;
             Fix d = (fighters[i].Position - at).LengthSquared;
+            if (best >= 0 && d >= bestDist) continue; // no nearer than the best so far: hidden or not doesn't matter
             if (d > Weapons.HiddenSeen * Weapons.HiddenSeen && Simulation.IsHidden(state, rules, i)) continue;
-            if (best < 0 || d < bestDist)
-            {
-                best = i;
-                bestDist = d;
-            }
+            best = i;
+            bestDist = d;
         }
         return best;
     }

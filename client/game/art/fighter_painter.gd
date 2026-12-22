@@ -26,10 +26,14 @@ const THROW_CLIP := "jab"
 ## where beside a round head they read as eyebrows. In these clips a fist stays at least
 ## GUARD_BELOW art pixels below the middle of the head, keeping GUARD_KEEP of any rise above that.
 const GUARD_CLIPS := ["idle", "idle_fidget_a", "idle_fidget_b", "select_pose"]
-## The art pack's other faces (smug, happy, effort, hurt, dizzy) are each fighter's own face with a
-## stock expression pasted on top: a second pair of eyes or brows and a second mouth. Until the
-## pack redraws them, every clip shows the fighter's own face. Set true to use the pack's faces.
-const PACK_FACES := false
+## The pack's faces (smug, happy, effort, hurt, dizzy, and flat for a fighter a hammer flattened):
+## since round-brawler-v9 each is a whole head, the fighter's own head with its own eyes and mouth
+## redrawn (the v6 ones pasted a stock expression over the fighter's eyes: two pairs of eyes). Each
+## clip names its faces; HitReact's clips wear hurt and effort. Set false to show only the
+## fighter's neutral face.
+const PACK_FACES := true
+## The head's slot while a hammer holds the fighter flat (whatever clip plays), if the rig has one.
+const FLAT_FACE := "flat"
 ## The pack's two spring pieces per fighter ("detail" and "secondary": a leaf, a hair lock, a tie
 ## tip) are mostly stock teardrops and domes pinned to the head at fixed spots, so they sit over an
 ## eye, an ear or an antenna; the head art already has its own hat. Set true to draw them again.
@@ -444,10 +448,16 @@ static func tumble_rate(speed: float) -> float:
 	return clampf(TUMBLE_MAX * minf(1.0, speed / 0.3), TUMBLE_MIN, TUMBLE_MAX)
 
 
-## Flattened by a hammer: stunned by a row whose effect is flatten (a room is sent stun_weapon too).
+## Flattened by a hammer: stunned by a row whose effect is flatten (a room is sent stun_weapon too),
+## or by a weapon thrown as a row that flattens (the Bowling Ball's road roller, recorded under the ball).
 static func is_flat(f: Fighter) -> bool:
-	return f.action == Fighter.Action.STUNNED and f.stun_weapon > 0 and f.stun_weapon < WeaponTable.COUNT \
-		and WeaponTable.ROWS[f.stun_weapon][WeaponTable.C_EFFECT] == WeaponTable.EFFECT_FLATTEN
+	if f.action != Fighter.Action.STUNNED or f.stun_weapon <= 0 or f.stun_weapon >= WeaponTable.COUNT:
+		return false
+	var row := WeaponTable.ROWS[f.stun_weapon]
+	if row[WeaponTable.C_EFFECT] == WeaponTable.EFFECT_FLATTEN:
+		return true
+	var thrown: int = row[WeaponTable.C_THROWN_AS]
+	return thrown > 0 and WeaponTable.ROWS[thrown][WeaponTable.C_EFFECT] == WeaponTable.EFFECT_FLATTEN
 
 
 ## The pancake's (x, y) scale `since` frames into the flattening.
@@ -475,6 +485,19 @@ static func pop_scale(since: int) -> Vector2:
 ## True while a hammer holds it flat (for the X eyes).
 func flattened() -> bool:
 	return _flat_from >= 0
+
+
+## True while the head wears the pack's flat face (X eyes of its own): drawn X eyes would double it.
+func wears_flat_face() -> bool:
+	return _flat_from >= 0 and _face_override() != ""
+
+
+## The head slot that replaces the clip's face: the flat face while flattened, else "" (none).
+func _face_override() -> String:
+	if not PACK_FACES or _flat_from < 0:
+		return ""
+	var head: Dictionary = _rig.get("parts", {}).get("head", {})
+	return FLAT_FACE if head.get("textures", {}).has(FLAT_FACE) else ""
 
 
 ## A turn's width through its frames, signed: -1 is the old way at full width, +1 the new; it
@@ -876,12 +899,18 @@ func draw(canvas: CanvasItem, feet: Vector2, px: float, facing: int, clip_name: 
 	head_valid = false
 	if _rig.is_empty():
 		return
-	var clip := _clip(clip_name)
-	if clip.is_empty():
-		clip = _clip("idle")
-		clip_name = "idle"
-	var d := maxi(1, int(clip.get("d", 1)))
-	var f := frame % d if bool(clip.get("loop", false)) else clampi(frame, 0, d - 1)
+	var meta_v: Variant = _metas.get(clip_name) if _clips_of == character_id else null
+	if meta_v == null:
+		meta_v = _meta(clip_name)
+		if meta_v == null:
+			clip_name = "idle"
+			meta_v = _meta("idle")
+			if meta_v == null:
+				return
+	var meta: Array = meta_v
+	var clip: Dictionary = meta[0]
+	var d: int = meta[1]
+	var f: int = frame % d if meta[2] else clampi(frame, 0, d - 1)
 	var base := Transform2D(0.0, Vector2(px * facing * stretch.x, px * stretch.y), 0.0, feet)
 	if spin != 0.0 or lean != 0.0:
 		var middle := Vector2(0.0, -BODY_CENTRE * px * stretch.y)
@@ -891,34 +920,40 @@ func draw(canvas: CanvasItem, feet: Vector2, px: float, facing: int, clip_name: 
 	# However flat the body is crushed, the hands and feet keep more of their own shape.
 	var limb := Vector2(1.0 / sqrt(maxf(0.1, stretch.x)), 1.0 / sqrt(maxf(0.1, stretch.y)))
 	var ease_limbs := stretch.y < 0.8 or stretch.x < 0.8
-	var plan := _plan(clip_name, clip, f)
+	# The flat face keeps as much of its shape as the hands do, or its X eyes would be a sliver.
+	var ease_head := ease_limbs and _face_override() != ""
 	if not ease_limbs and _springs.is_empty():
-		# The usual case: each part's transform was composed once with the plan.
-		for e: Array in plan:
-			if e[5]:
-				continue
-			var mm: Transform2D = base * (e[9] as Transform2D)
-			var mark: int = e[10]
-			if mark == 1:
-				hand_position = mm.origin
-				hand_valid = true
-			elif mark == 2:
-				head_position = mm.origin
-				head_valid = true
-			var t: Texture2D = e[6]
-			if t == null:
-				continue
-			canvas.draw_set_transform_matrix(mm)
-			canvas.draw_texture_rect(t, e[7], false, Color(tint.r, tint.g, tint.b, float(e[8]) * alpha))
-		canvas.draw_set_transform_matrix(Transform2D.IDENTITY)
+		# The usual case: each part's transform was composed once with the plan (_fast_plan: only what
+		# draws, with its texture's RID), so this is a loop of two RenderingServer calls a part.
+		var fast: Array = _fast_plan(clip_name, clip, f)
+		var hand: int = fast[0]
+		var head: int = fast[1]
+		var xf: Array[Transform2D] = fast[2]
+		if hand >= 0:
+			hand_position = base * xf[hand].origin
+			hand_valid = true
+		if head >= 0:
+			head_position = base * xf[head].origin
+			head_valid = true
+		var rids: Array[RID] = fast[3]
+		var rects: Array[Rect2] = fast[4]
+		var ops: PackedFloat32Array = fast[5]
+		var ci := canvas.get_canvas_item()
+		var col := Color(tint.r, tint.g, tint.b, alpha)
+		for n in rids.size():
+			RenderingServer.canvas_item_add_set_transform(ci, base * xf[n])
+			var o: float = ops[n]
+			RenderingServer.canvas_item_add_texture_rect(ci, rects[n], rids[n], false, col if o == 1.0 else Color(tint.r, tint.g, tint.b, o * alpha))
+		RenderingServer.canvas_item_add_set_transform(ci, Transform2D.IDENTITY)
 		return
+	var plan := _plan(clip_name, clip, f)
 	var world: Dictionary = {}
 	for e: Array in plan:
 		var part: String = e[0]
 		var pose: Array = e[1]
 		var sprung := _spring_angle(part) if not _springs.is_empty() else 0.0
 		var local: Transform2D = e[2] if sprung == 0.0 else Transform2D(pose[2] + sprung, Vector2(pose[3], pose[4]), 0.0, Vector2(pose[0], pose[1]))
-		if ease_limbs and LIMBS.has(part):
+		if ease_limbs and (LIMBS.has(part) or (ease_head and part == "head")):
 			local = Transform2D(Vector2(local.x.x * limb.x, local.x.y * limb.y), Vector2(local.y.x * limb.x, local.y.y * limb.y), local.origin)
 		var parent: String = e[3]
 		var m: Transform2D = ((world[parent] if world.has(parent) else e[4]) * local) if parent != "" else local
@@ -969,6 +1004,10 @@ var _clips_of := ""
 func _clip(clip_name: String) -> Dictionary:
 	if _clips_of != character_id:
 		_clips.clear()
+		_metas.clear()
+		_fasts.clear()
+		_looks.clear()
+		_rests.clear()
 		_clips_of = character_id
 	var c: Dictionary = _clips.get(clip_name, {})
 	if c.is_empty():
@@ -978,10 +1017,181 @@ func _clip(clip_name: String) -> Dictionary:
 	return c
 
 
+# Per clip name: [clip, its length (at least 1), loops]; cleared with _clips.
+var _metas: Dictionary = {}
+# Per plan key: an Array by frame of [hand index or -1, head index or -1, transforms, texture RIDs,
+# rects, opacities] for the parts that draw (the hand and head indexes are into transforms, which
+# also hold the hand's and head's own when they don't draw).
+var _fasts: Dictionary = {}
+
+
+func _meta(clip_name: String) -> Variant:
+	var clip := _clip(clip_name) # also clears _metas on a new character
+	if clip.is_empty():
+		return null
+	var m := [clip, maxi(1, int(clip.get("d", 1))), bool(clip.get("loop", false))]
+	_metas[clip_name] = m
+	return m
+
+
+func _fast_plan(clip_name: String, clip: Dictionary, f: int) -> Array:
+	var key := clip_name if _flat_from < 0 else _plan_key(clip_name)
+	var per: Variant = _fasts.get(key)
+	if per != null and f < (per as Array).size():
+		var got: Variant = per[f]
+		if got != null:
+			return got
+	var plan := _build_plan(clip_name, clip, f)
+	var xf: Array[Transform2D] = []
+	var rids: Array[RID] = []
+	var rects: Array[Rect2] = []
+	var ops := PackedFloat32Array()
+	var hand := -1
+	var head := -1
+	var marks: Array[Transform2D] = []
+	for e: Array in plan:
+		if e[5]:
+			continue
+		var t: Texture2D = e[6]
+		if t == null:
+			# Not drawn, but the hand and head still say where they are.
+			if e[10] != 0:
+				marks.append(e[9])
+				if e[10] == 1:
+					hand = -2 - (marks.size() - 1)
+				else:
+					head = -2 - (marks.size() - 1)
+			continue
+		if e[10] == 1:
+			hand = xf.size()
+		elif e[10] == 2:
+			head = xf.size()
+		xf.append(e[9])
+		rids.append(t.get_rid())
+		rects.append(e[7])
+		ops.append(e[8])
+	# Marks of undrawn parts go after the drawn ones (draw() loops over rids only).
+	var drawn := xf.size()
+	for m in marks:
+		xf.append(m)
+	if hand <= -2:
+		hand = drawn + (-2 - hand)
+	if head <= -2:
+		head = drawn + (-2 - head)
+	var out := [hand, head, xf, rids, rects, ops]
+	if _built_whole:
+		_make_room()
+		if per == null or _fasts.is_empty():
+			per = []
+			_fasts[key] = per
+		if (per as Array).size() <= f:
+			(per as Array).resize(f + 1)
+		per[f] = out
+		_planned += 1
+	return out
+
+
+# ---- made ahead of time (PlanWarmer) ----
+
+# Set while this painter is a worker's: everything it needs from ArtLibrary is already here.
+var _ahead := false
+## Set from the main thread to end build_ahead early.
+var stop_ahead := false
+
+
+## On the main thread, before build_ahead(clips): the clips, and every picture they can show.
+func ready_ahead(clips: Array) -> void:
+	_ahead = false
+	var parts: Dictionary = _rig.get("parts", {})
+	for clip_name: String in clips:
+		if _meta(clip_name) == null:
+			continue
+		var tex: Dictionary = _clips[clip_name].get("tex", {})
+		for part: String in parts.keys():
+			var spec: Dictionary = parts[part]
+			if spec.is_empty():
+				continue
+			var slots := ["", str(spec.get("texture", "normal"))]
+			for k: Array in tex.get(part, []):
+				slots.append(str(k[1]))
+			for slot: String in slots:
+				var look := _look(part, slot, spec)
+				if not look.is_empty() and look[0] == null:
+					_look_texture(look)
+	_ahead = true
+
+
+## On a worker: the plan of every frame of the clips.
+func build_ahead(clips: Array) -> void:
+	for clip_name: String in clips:
+		var meta: Variant = _metas.get(clip_name)
+		if meta == null:
+			continue
+		for f in int(meta[1]):
+			if stop_ahead:
+				return
+			_fast_plan(clip_name, meta[0], f)
+
+
+## On the main thread, once build_ahead is done: the plans this painter has not made itself.
+func take_ahead(from: FighterPainter) -> void:
+	_meta("idle") # a painter that hasn't drawn yet would drop them on its first clip
+	for key: String in from._fasts:
+		var made: Array = from._fasts[key]
+		if not _fasts.has(key):
+			_fasts[key] = made.duplicate()
+			_planned += made.size()
+			continue
+		var mine: Array = _fasts[key]
+		if mine.size() < made.size():
+			mine.resize(made.size())
+		for f in made.size():
+			if mine[f] == null and made[f] != null:
+				mine[f] = made[f]
+				_planned += 1
+
+
+func forget_ahead() -> void:
+	_fasts.clear()
+	_planned = 0
+
+
 func _plan(clip_name: String, clip: Dictionary, f: int) -> Array:
-	var per: Dictionary = _plans.get(clip_name, {})
-	if per.has(f):
+	var key := _plan_key(clip_name)
+	var per: Variant = _plans.get(key)
+	if per != null and (per as Dictionary).has(f):
 		return per[f]
+	var out := _build_plan(clip_name, clip, f)
+	if _built_whole:
+		_make_room()
+		if per == null or _plans.is_empty():
+			per = {}
+		per[f] = out
+		_plans[key] = per
+		_planned += 1
+	return out
+
+
+# A face the fighter's state puts on (the flat face) is planned apart from the clip's own.
+func _plan_key(clip_name: String) -> String:
+	var face := _face_override()
+	return clip_name if face == "" else clip_name + "|" + face
+
+
+# At PLAN_LIMIT frames kept, of either kind, both caches start afresh.
+func _make_room() -> void:
+	if _planned >= PLAN_LIMIT:
+		_plans.clear()
+		_fasts.clear()
+		_planned = 0
+
+
+# Whether every picture of the plan _build_plan last made had loaded (one that lacks some isn't kept).
+var _built_whole := false
+
+
+func _build_plan(clip_name: String, clip: Dictionary, f: int) -> Array:
+	var face := _face_override()
 	var parts: Dictionary = _rig["parts"]
 	var guard := GUARD_CLIPS.has(clip_name)
 	var guard_y := 0.0
@@ -989,42 +1199,37 @@ func _plan(clip_name: String, clip: Dictionary, f: int) -> Array:
 		guard_y = float(_sample(clip, "head", f, parts.get("head", {}))[1]) + GUARD_BELOW
 	var out: Array = []
 	var complete := true
+	var seen := {}
 	for part: String in _draw_order(clip, f, parts):
-		var spec: Dictionary = parts.get(part, {})
-		if spec.is_empty():
+		var spec_v: Variant = parts.get(part)
+		if spec_v == null or (spec_v as Dictionary).is_empty():
 			continue
+		var spec: Dictionary = spec_v
 		var pose := _sample(clip, part, f, spec)
 		if guard and (part == "frontHand" or part == "backHand") and pose[1] < guard_y:
 			pose[1] = guard_y + (pose[1] - guard_y) * GUARD_KEEP
 		var local := Transform2D(pose[2], Vector2(pose[3], pose[4]), 0.0, Vector2(pose[0], pose[1]))
 		var parent := str(spec.get("parent", ""))
-		var parent_own := _part_transform(clip, parent, f, parts) if parent != "" else Transform2D.IDENTITY
+		# The parent's own transform is only used when the parent comes later (or not at all).
+		var parent_own := _part_transform(clip, parent, f, parts) if parent != "" and not seen.has(parent) else Transform2D.IDENTITY
+		seen[part] = true
 		var skipped := not PACK_EXTRAS and spec.has("spring")
 		var tex: Texture2D = null
 		var rect := Rect2()
 		if not skipped:
 			var slot := _slot(clip, part, f, spec)
-			var textures: Dictionary = spec.get("textures", {})
 			if part == "head" and not PACK_FACES:
 				slot = "" # the head's own face, below
-			if not textures.has(slot):
-				slot = str(spec.get("texture", "normal"))
-			var file: Variant = textures.get(slot, null)
-			if file != null:
-				tex = ArtLibrary.character_texture(character_id, str(file))
+			elif part == "head" and face != "":
+				slot = face
+			var look := _look(part, slot, spec)
+			if not look.is_empty():
+				tex = look[0]
+				if tex == null:
+					tex = _look_texture(look)
 				complete = complete and tex != null
-				var w := float(spec.get("width", 32))
-				var h := float(spec.get("height", 32))
-				var pivot: Dictionary = spec.get("pivot", {"x": 0.5, "y": 0.5})
-				var geo: Dictionary = spec.get("textureGeometry", {}).get(slot, {})
-				if not geo.is_empty():
-					w = float(geo.get("width", w))
-					h = float(geo.get("height", h))
-					pivot = geo.get("pivot", pivot)
-				rect = Rect2(-w * float(pivot["x"]), -h * float(pivot["y"]), w, h)
+				rect = look[1]
 		out.append([part, pose, local, parent, parent_own, skipped, tex, rect, clampf(pose[5], 0.0, 1.0)])
-	# Each part's transform composed with its parent's, as draw() would without springs or eased
-	# limbs, and whether it is the hand or the head (draw() reports where those are).
 	var world := {}
 	for e: Array in out:
 		var m: Transform2D = e[2]
@@ -1033,24 +1238,66 @@ func _plan(clip_name: String, clip: Dictionary, f: int) -> Array:
 		world[e[0]] = m
 		e.append(m)
 		e.append(1 if e[0] == "frontHand" else (2 if e[0] == "head" else 0))
-	if complete:
-		if _planned >= PLAN_LIMIT:
-			_plans.clear()
-			_planned = 0
-		per[f] = out
-		_plans[clip_name] = per
-		_planned += 1
+	_built_whole = complete
 	return out
+
+# A part's picture in a slot: [texture (null until it loads), rect, file], worked out once per
+# painter (the rig never changes); [] when the part has no file for the slot.
+var _looks: Dictionary = {}
+
+
+func _look(part: String, slot: String, spec: Dictionary) -> Array:
+	var k := part + "|" + slot
+	var got: Variant = _looks.get(k)
+	if got != null:
+		return got
+	var textures: Dictionary = spec.get("textures", {})
+	var s := slot
+	if not textures.has(s):
+		s = str(spec.get("texture", "normal"))
+	var file: Variant = textures.get(s, null)
+	var look: Array = []
+	if file != null:
+		var w := float(spec.get("width", 32))
+		var h := float(spec.get("height", 32))
+		var pivot: Dictionary = spec.get("pivot", {"x": 0.5, "y": 0.5})
+		var geo: Dictionary = spec.get("textureGeometry", {}).get(s, {})
+		if not geo.is_empty():
+			w = float(geo.get("width", w))
+			h = float(geo.get("height", h))
+			pivot = geo.get("pivot", pivot)
+		look = [null, Rect2(-w * float(pivot["x"]), -h * float(pivot["y"]), w, h), str(file)]
+	_looks[k] = look
+	return look
+
+
+func _look_texture(look: Array) -> Texture2D:
+	if _ahead:
+		return null # on the worker: ArtLibrary is the main thread's
+	var tex := ArtLibrary.character_texture(character_id, look[2])
+	look[0] = tex
+	return tex
+
+
+# Each part's rest pose, for parts a clip has no keys for.
+var _rests: Dictionary = {}
 
 
 ## [x, y, rotation, scaleX, scaleY, opacity] of a part at a frame: keys eased with the next key's
 ## easing; rest_offset clips add the rig's rest position; parts without keys stand at rest.
 func _sample(clip: Dictionary, part: String, f: int, spec: Dictionary) -> Array:
+	var tracks_v: Variant = clip.get("tracks")
+	var keys_v: Variant = (tracks_v as Dictionary).get(part) if tracks_v != null else null
+	if keys_v == null or (keys_v as Array).is_empty():
+		var at: Variant = _rests.get(part)
+		if at == null:
+			var rest0: Dictionary = spec.get("rest", {})
+			at = [float(rest0.get("x", 0)), float(rest0.get("y", 0)), float(rest0.get("rotation", 0)),
+				float(rest0.get("scaleX", 1)), float(rest0.get("scaleY", 1)), float(rest0.get("opacity", 1))]
+			_rests[part] = at
+		return (at as Array).duplicate()
 	var rest: Dictionary = spec.get("rest", {})
-	var keys: Array = clip.get("tracks", {}).get(part, [])
-	if keys.is_empty():
-		return [float(rest.get("x", 0)), float(rest.get("y", 0)), float(rest.get("rotation", 0)),
-			float(rest.get("scaleX", 1)), float(rest.get("scaleY", 1)), float(rest.get("opacity", 1))]
+	var keys: Array = keys_v
 	var a: Array = keys[0]
 	var b: Array = []
 	for k: Array in keys:
@@ -1078,7 +1325,13 @@ func _part_transform(clip: Dictionary, part: String, f: int, parts: Dictionary) 
 
 func _slot(clip: Dictionary, part: String, f: int, spec: Dictionary) -> String:
 	var slot := str(spec.get("texture", "normal"))
-	for k: Array in clip.get("tex", {}).get(part, []):
+	var tex_v: Variant = clip.get("tex")
+	if tex_v == null:
+		return slot
+	var keys_v: Variant = (tex_v as Dictionary).get(part)
+	if keys_v == null:
+		return slot
+	for k: Array in keys_v:
 		if int(k[0]) <= f:
 			slot = str(k[1])
 	return slot

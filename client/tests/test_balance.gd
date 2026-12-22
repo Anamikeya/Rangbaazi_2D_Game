@@ -219,25 +219,25 @@ func test_the_big_level_spawns_fill_from_the_middle_out_and_nobody_starts_beside
 	var big := StageDefinition.by_id("rooftops", StageDefinition.SIZE_BIG)
 	var floor_rect := big.platforms[0]
 	check_eq(big.spawn_x.size(), 15, "15 spawn points")
-	var clear := Fx.ratio(28, 5) - 1 # 5.6 m, less a fixed-point step of rounding
+	var clear := Fx.ratio(29, 5) - 1 # 5.8 m, less a fixed-point step of rounding
 	var sorted: Array = []
 	for i in big.spawn_x.size():
 		var x := big.spawn_x[i]
 		sorted.append(x)
 		check(x >= floor_rect.min_x and x <= floor_rect.max_x, "spawn %d is over the floor" % i)
 		check_eq(big.spawn_y[i], Fx.from_int(2), "spawn %d's height" % i)
-		check(x - big.blast_zone.min_x >= clear and big.blast_zone.max_x - x >= clear, "spawn %d is 5.6 m or more from the blast line" % i)
+		check(x - big.blast_zone.min_x >= clear and big.blast_zone.max_x - x >= clear, "spawn %d is 5.8 m or more from the blast line" % i)
 	sorted.sort()
 	for i in range(1, sorted.size()):
-		check(absi(sorted[i] - sorted[i - 1] - Fx.ratio(14, 5)) <= 1, "2.8 m apart")
+		check(absi(sorted[i] - sorted[i - 1] - Fx.ratio(11, 5)) <= 1, "2.2 m apart")
 	# From the middle out: fighter 0 (the player, offline) starts in the centre, the first 9 still
 	# span the floor, and the two end slots are the last ones used.
 	var first9: Array = []
-	for tenths: int in [0, -112, 112, -56, 56, -168, 168, -140, 140]:
+	for tenths: int in [0, -88, 88, -44, 44, -132, 132, -110, 110]:
 		first9.append(Fx.ratio(tenths, 10))
 	check_eq(Array(big.spawn_x.slice(0, 9)), first9, "the first nine")
-	check_eq(big.spawn_x[13], Fx.ratio(-98, 5), "the left end is used last but one")
-	check_eq(big.spawn_x[14], Fx.ratio(98, 5), "the right end last")
+	check_eq(big.spawn_x[13], Fx.ratio(-77, 5), "the left end is used last but one")
+	check_eq(big.spawn_x[14], Fx.ratio(77, 5), "the right end last")
 	# The slots fill in mirrored pairs, so no first n leans to one side by more than one fighter.
 	for n in range(1, 16, 2):
 		var sum := 0
@@ -251,4 +251,4 @@ func test_the_big_level_spawns_fill_from_the_middle_out_and_nobody_starts_beside
 	var s := Simulation.create_initial_state(rules, 8, 1)
 	check_eq(s.fighters[0].pos_x, 0, "fighter 0 starts in the middle")
 	for f in s.fighters:
-		check(absi(f.pos_x) <= Fx.from_int(17), "nobody of eight starts within 8 m of the blast line")
+		check(absi(f.pos_x) <= Fx.from_int(14), "nobody of eight starts within 7 m of the blast line")

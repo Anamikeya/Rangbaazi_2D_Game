@@ -593,7 +593,17 @@ func _move_buttons(pos: Vector2) -> int:
 
 # ---- drawing ----
 
+## How long drawing the controls took (microseconds) since the scene last read it, for the [perf] line.
+static var draw_usec := 0
+
+
 func _draw() -> void:
+	var from := Time.get_ticks_usec()
+	_draw_controls()
+	draw_usec += Time.get_ticks_usec() - from
+
+
+func _draw_controls() -> void:
 	var font := ThemeDB.fallback_font
 	var held := buttons()
 
@@ -613,13 +623,12 @@ func _draw() -> void:
 		if dir < 0.0 and not lit:
 			continue # at rest the Up arrow has its own small disc, drawn over the pad below
 		var base_y := middle.y + dir * mr * 0.55
-		var pts := PackedVector2Array()
-		for step in 25:
-			var a := PI * step / 24.0
-			pts.append(Vector2(middle.x - cos(a) * half_w, base_y + dir * sin(a) * (depth + mr * 0.45)))
-		draw_colored_polygon(pts, FILL_PRESSED if lit else _faded(ZONE_FILL))
-		pts.append(pts[0])
-		draw_polyline(pts, Color(ring_colour, ring_colour.a * 0.6), 3.0, true)
+		var tall := dir * (depth + mr * 0.45)
+		var shape := ["moon", half_w, tall]
+		var points := _moon.bind(half_w, tall)
+		var place := Transform2D(0.0, Vector2(middle.x, base_y))
+		FlatShapes.fill(self, shape, points, place, FILL_PRESSED if lit else _faded(ZONE_FILL))
+		FlatShapes.outline(self, shape, points, 3.0, place, Color(ring_colour, ring_colour.a * 0.6))
 		var arrow_at := middle + Vector2(0, dir * (mr + depth * 0.5))
 		_draw_arrow(arrow_at, Vector2(0, dir), ARROW_SIZE * k / 1.6, Color.WHITE if lit else LABEL, true)
 
@@ -627,11 +636,11 @@ func _draw() -> void:
 	for half: Array in [[_left_center(), Vector2.LEFT, Buttons.LEFT], [_right_center(), Vector2.RIGHT, Buttons.RIGHT]]:
 		var c: Vector2 = half[0]
 		var lit := (held & (half[2] as int)) != 0
-		draw_circle(c, mr, FILL_PRESSED if lit else fill)
-		draw_circle(c, mr, ring_colour, false, 4.0, true)
+		DiscArt.fill(self, c, mr, FILL_PRESSED if lit else fill)
+		FlatShapes.ring(self, c, mr, 4.0, ring_colour)
 		_draw_arrow(c, half[1], mr * 0.42, LABEL, true)
 	for index: int in _move_fingers:
-		draw_circle(_move_fingers[index], mr * 0.3, FILL_PRESSED)
+		DiscArt.fill(self, _move_fingers[index], mr * 0.3, FILL_PRESSED)
 	var now := Time.get_ticks_msec()
 	var pulse := 0.5 + 0.5 * sin(now / 1000.0 * TAU * 2.0)
 	if (held & Buttons.UP) == 0:
@@ -640,7 +649,7 @@ func _draw() -> void:
 		# and pulsing, with "Up + Heavy", while you are off the stage and still have it.
 		var at := up_arrow_at()
 		var disc := mr * UP_DISC
-		draw_circle(at, disc, Color(0.05, 0.045, 0.07, minf(1.0, 0.62 * GameSettings.touch_alpha)))
+		DiscArt.fill(self, at, disc, Color(0.05, 0.045, 0.07, minf(1.0, 0.62 * GameSettings.touch_alpha)))
 		var up_ring := ring_colour
 		var up_colour := LABEL
 		if up_spent:
@@ -649,8 +658,8 @@ func _draw() -> void:
 		elif up_prompt:
 			up_ring = Color(ARMED_RING, 0.5 + 0.5 * pulse)
 			up_colour = ARMED_RING
-			draw_circle(at, disc + 6.0 + 8.0 * pulse, Color(ARMED_RING, 0.35 * (1.0 - pulse)), false, 5.0, true)
-		draw_circle(at, disc, up_ring, false, 3.0, true)
+			FlatShapes.ring(self, at, disc + 6.0 + 8.0 * pulse, 5.0, Color(ARMED_RING, 0.35 * (1.0 - pulse)), disc + 10.0)
+		FlatShapes.ring(self, at, disc, 3.0, up_ring)
 		_draw_arrow(at + Vector2(0, disc * 0.08), Vector2.UP, disc * 0.62, up_colour, true)
 		if up_prompt:
 			_label(font, Vector2(middle.x, at.y - disc - 16.0), "Up + Heavy", maxi(UiTheme.SMALL, int(34 * k)), ARMED_RING)
@@ -671,7 +680,7 @@ func _draw() -> void:
 			# A press that can't work (Dodge still cooling down) shakes instead of dipping.
 			center.x += sin(since_press / SHAKE_SEC * TAU * 2.0) * 5.0 * k
 		var cooling := button == Buttons.DODGE and (dodge_wait > 0.0 or dodge_spent)
-		draw_circle(center, radius, FILL_PRESSED if lit and not dead else fill)
+		DiscArt.fill(self, center, radius, FILL_PRESSED if lit and not dead else fill)
 		var ring := ring_colour
 		var last_charge := armed_now and ammo_full > 0 and ammo <= 1
 		if armed_now and (button == Buttons.LIGHT or button == Buttons.DROP_WEAPON):
@@ -680,19 +689,19 @@ func _draw() -> void:
 			ring = Color(ARMED_RING, 0.5 + 0.5 * pulse)
 		elif cooling:
 			ring = Color(ring_colour, ring_colour.a * 0.45)
-		draw_circle(center, radius, ring, false, 4.0 if button != Buttons.DROP_WEAPON else 5.0, true)
+		FlatShapes.ring(self, center, radius, 4.0 if button != Buttons.DROP_WEAPON else 5.0, ring, rest)
 		if cooling:
-			# The cooldown as a dark wedge that drains clockwise (one thick arc: no polygon to build).
+			# The cooldown as a dark wedge that drains clockwise.
 			var part := 1.0 if dodge_spent and dodge_wait <= 0.0 else dodge_wait
-			draw_arc(center, radius * 0.5, -PI / 2.0, -PI / 2.0 + TAU * part, 28, COOL_FILL, radius - 3.0)
+			FlatShapes.wedge(self, center, radius - 1.5, part, COOL_FILL)
 		elif button == Buttons.DODGE:
 			var back := (now - _dodge_ready_msec) / (READY_SEC * 1000.0)
 			if back >= 0.0 and back < 1.0:
-				draw_circle(center, radius + 10.0 * back, Color(1, 1, 1, 0.8 * (1.0 - back)), false, 5.0, true)
+				FlatShapes.ring(self, center, radius + 10.0 * back, 5.0, Color(1, 1, 1, 0.8 * (1.0 - back)), rest)
 		# The ring a press sends out.
 		if since_press >= 0.0 and since_press < RIPPLE_SEC and not dead:
 			var out := since_press / RIPPLE_SEC
-			draw_circle(center, rest * lerpf(1.0, 1.35, out), Color(1, 1, 1, 0.5 * (1.0 - out)), false, 4.0, true)
+			FlatShapes.ring(self, center, rest * lerpf(1.0, 1.35, out), 4.0, Color(1, 1, 1, 0.5 * (1.0 - out)), rest)
 		var text: String = PAD_BUTTONS[i][1]
 		var font_size := maxi(30, int(radius * 0.34)) # the small buttons' labels stay readable
 		var text_y := font_size * 0.35
@@ -730,8 +739,8 @@ const EMPTY_VERB := "Throw it"
 ## The weapon's charges left, in a small badge on Kick's shoulder (red on the last one).
 func _draw_charges(font: Font, at: Vector2, k: float, last: bool) -> void:
 	var r := 26.0 * k
-	draw_circle(at, r, Color(0.05, 0.045, 0.07, 0.9))
-	draw_circle(at, r, LAST_RING if last else ARMED_RING, false, 3.0, true)
+	DiscArt.fill(self, at, r, Color(0.05, 0.045, 0.07, 0.9))
+	FlatShapes.ring(self, at, r, 3.0, LAST_RING if last else ARMED_RING)
 	var text := str(mini(ammo, 99))
 	var font_size := int(30 * k) if text.length() < 2 else int(24 * k)
 	_label(font, at + Vector2(0, font_size * 0.36), text, font_size, Color.WHITE)
@@ -765,11 +774,23 @@ static func verb_font_size() -> int:
 ## A filled triangle centred on c, pointing along dir, `half` from its centre to its tip, with a
 ## dark rim when `rim` is set.
 func _draw_arrow(c: Vector2, dir: Vector2, half: float, color: Color, rim := false) -> void:
-	var side := Vector2(-dir.y, dir.x) * half * 0.9
-	var tip := c + dir * half
-	var base := c - dir * half * 0.6
-	var pts := PackedVector2Array([tip, base + side, base - side])
-	draw_colored_polygon(pts, color)
+	var place := Transform2D(dir, Vector2(-dir.y, dir.x), c)
+	var shape := ["arrow", half]
+	var points := _arrow.bind(half)
+	FlatShapes.fill(self, shape, points, place, color)
 	if rim:
-		pts.append(tip)
-		draw_polyline(pts, LABEL_OUTLINE, 2.5, true)
+		FlatShapes.outline(self, shape, points, 2.5, place, LABEL_OUTLINE)
+
+
+## An arrowhead pointing along +x.
+static func _arrow(half: float) -> PackedVector2Array:
+	return PackedVector2Array([Vector2(half, 0.0), Vector2(-half * 0.6, half * 0.9), Vector2(-half * 0.6, -half * 0.9)])
+
+
+## A half-moon about the middle of its flat side: `tall` up (negative) or down.
+static func _moon(half_w: float, tall: float) -> PackedVector2Array:
+	var pts := PackedVector2Array()
+	for step in 25:
+		var a := PI * step / 24.0
+		pts.append(Vector2(-cos(a) * half_w, sin(a) * tall))
+	return pts

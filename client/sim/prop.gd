@@ -8,7 +8,7 @@ extends RefCounted
 ## to empty one. copy_from() and add_to() rely on it, so a table of mostly empty slots costs little
 ## (client/tests/test_state_coverage.gd checks it over a whole match).
 
-const FIELDS := 17
+const FIELDS := 18
 static var _EMPTY_HASH := StateHasher.prime_power(FIELDS * 8)
 
 var kind := 0           # Weapons.PROP_*
@@ -28,6 +28,7 @@ var hit_mask := 0       # one bit per fighter already hit
 var hits := 0
 var ignore_fighter := 0 # a box or item: 1 + the fighter who just dropped it, or 0. A shot: swings a breakable prop has taken (its wear)
 var ignore_timer := 0   # a box or item: frames left of that. A shot: screen-edge bounces done
+var target := 0         # a locked missile (the RPG): 1 + the fighter it steers at, or 0
 
 
 ## Back to C#'s default(Prop): every field zero.
@@ -49,6 +50,7 @@ func clear() -> void:
 	hits = 0
 	ignore_fighter = 0
 	ignore_timer = 0
+	target = 0
 
 
 func copy_from(o: Prop) -> void:
@@ -73,11 +75,12 @@ func copy_from(o: Prop) -> void:
 	hits = o.hits
 	ignore_fighter = o.ignore_fighter
 	ignore_timer = o.ignore_timer
+	target = o.target
 
 
 func add_to(h: StateHasher) -> void:
 	if kind == 0:
-		h.add_zeros(_EMPTY_HASH) # seventeen zeros
+		h.add_zeros(_EMPTY_HASH) # eighteen zeros
 		return
 	h.add_int(kind)
 	h.add_int(weapon)
@@ -96,3 +99,4 @@ func add_to(h: StateHasher) -> void:
 	h.add_int(hits)
 	h.add_int(ignore_fighter)
 	h.add_int(ignore_timer)
+	h.add_int(target)

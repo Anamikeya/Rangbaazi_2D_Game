@@ -14,8 +14,8 @@ enum Phase { CONNECTING, LOBBY, PLAYING, ENDED }
 const INPUT := 1
 const STATE := 2
 const HEADER_BYTES := 12
-const FIGHTER_BYTES := 34
-const PROP_BYTES := 17
+const FIGHTER_BYTES := 37
+const PROP_BYTES := 20
 ## The arena protocol version sent as v= (ArenaLimits.ProtocolVersion): 2 added weapons, 3 the last hit and main weapon,
 ## 4 five more weapons and each prop's timer, 5 the layout for all 100 weapons (combat spec v0.4,
 ## section 3.4): statuses on a fighter, and a prop's 16-bit timer, owner, supply and wear; and
@@ -25,8 +25,12 @@ const PROP_BYTES := 17
 ## 8 battle royale in rooms (battle-royale-v1.md, section 2): mode and lives in lobby and start, and
 ## the order fighters are knocked out in ("out"). STATE is as it was. 9 fun pass v1: the bucket
 ## status bit in STATE, and the server's sim has the bucket, flattening hammers, crowd hits and the
-## new black hole (sim version 12).
-const PROTOCOL_VERSION := 9
+## new black hole (sim version 12). 10 owner pass v2: a prop's target byte and age in STATE (20 bytes a
+## prop: the RPG's lock, the Chicken's growth), two stuck bytes and the burst count a fighter (37
+## bytes a fighter: the weapon that has them stuck, who to, the Pichkari's reach), and the server's
+## sim has the v2 weapons (sim version 13). 11: the same messages, but the server's big level is 40 m
+## wide, not 48 (sim version 14).
+const PROTOCOL_VERSION := 11
 # A fighter's status bits (byte 31 of a fighter in STATE).
 const STATUS_SLOWED := 1
 const STATUS_ROOTED := 2
@@ -652,6 +656,11 @@ static func decode_state(p: PackedByteArray, into: GameState, mains: PackedInt32
 		f.bucket_frames = 1 if (status & STATUS_BUCKET) != 0 else 0
 		f.dot_weapon = p[o + 32]
 		f.stun_weapon = p[o + 33]
+		# Owner pass v2, batch 4: what has them stuck, and who to (a rider's ball is not sent).
+		f.stuck_weapon = p[o + 34]
+		f.stuck_frames = 1 if f.stuck_weapon > 0 else 0
+		f.stuck_to = p[o + 35]
+		f.burst_shots = p[o + 36] # how far a growing stream (the Pichkari) reaches
 	# The props in use, into the first slots; the rest are cleared.
 	var at := HEADER_BYTES + FIGHTER_BYTES * n
 	var count := p[at] if p.size() > at else 0
@@ -671,12 +680,14 @@ static func decode_state(p: PackedByteArray, into: GameState, mains: PackedInt32
 		prop.owner = -1 if p[at + 14] == 255 else p[at + 14]
 		prop.supply = p.decode_s8(at + 15)
 		prop.ignore_fighter = p[at + 16] # a shot's wear; 0 on a box
+		prop.target = p[at + 17] # a locked missile's: 1 + the fighter it steers at, or 0
+		prop.age = p.decode_u16(at + 18) # a growing shot's size (the Chicken), a mine's blink
 		at += PROP_BYTES
 	return true
 
 
 ## Whether a STATE frame is one this game can draw: `fighters` fighters, exactly as long as its
-## layout says (12 + 34 a fighter + 1 + 17 a prop, at most `prop_slots` props), with every action,
+## layout says (12 + 37 a fighter + 1 + 20 a prop, at most `prop_slots` props), with every action,
 ## move, weapon and prop kind one this game knows. A frame from another protocol version, or a
 ## damaged one, fails, instead of filling the state with values that break the view.
 static func frame_ok(p: PackedByteArray, fighters: int, prop_slots: int) -> bool:
@@ -699,7 +710,8 @@ static func frame_ok(p: PackedByteArray, fighters: int, prop_slots: int) -> bool
 				or (action == Fighter.Action.ATTACK and move == MoveData.Id.NONE):
 			return false
 		if p[o + 26] >= WeaponTable.COUNT or (p[o + 28] & 127) >= WeaponTable.COUNT \
-				or p[o + 32] >= WeaponTable.COUNT or p[o + 33] >= WeaponTable.COUNT:
+				or p[o + 32] >= WeaponTable.COUNT or p[o + 33] >= WeaponTable.COUNT \
+				or p[o + 34] >= WeaponTable.COUNT or p[o + 35] > fighters:
 			return false
 		var main := p[o + 30] & 127
 		if main >= WeaponTable.COUNT and main != MAIN_ALL_ROUNDER:

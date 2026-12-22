@@ -223,7 +223,7 @@ func _cpu_seat(room: String, host: RoomSession, guest: RoomSession) -> String:
 
 ## The relay's refusals reach the game with their codes, though Godot's socket drops the error text
 ## that comes before the close (RoomSession.REFUSALS): an unknown code is "no_room", a client older
-## than the server lets in (ArenaLimits.MinProtocolVersion, 9) "old_client" (a room of 15 people is "full": the relay's tests cover it,
+## than the server lets in (ArenaLimits.MinProtocolVersion, 11) "old_client" (a room of 15 people is "full": the relay's tests cover it,
 ## since a room with CPUs now lets a person in). "" when both hold.
 ## `others` keep ticking meanwhile.
 func _refusals(room: String, others: Array) -> String:
@@ -253,15 +253,15 @@ func _refusals(room: String, others: Array) -> String:
 
 
 ## "" when the session plays the level it should (big or not), its fighters are where that level
-## puts them (one more than 17 m out on the big level, none on the normal one), else what is wrong.
+## puts them (one more than 12 m out on the big level, none on the normal one: they reach 13.75 m and 11 m), else what is wrong.
 func _level_problem(s: RoomSession, big: bool) -> String:
 	var want := StageDefinition.SIZE_BIG if big else StageDefinition.SIZE_NORMAL
-	if s.rules.stage.size != want or s.rules.stage.platforms[0].max_x != Fx.from_int(24 if big else 16):
+	if s.rules.stage.size != want or s.rules.stage.platforms[0].max_x != Fx.from_int(20 if big else 16):
 		return "[size %d, floor to %d]" % [s.rules.stage.size, s.rules.stage.platforms[0].max_x / Fx.ONE]
 	var widest := 0
 	for f in s.state.fighters:
 		widest = maxi(widest, absi(f.pos_x))
-	if (widest > Fx.from_int(17)) != big:
+	if (widest > Fx.from_int(12)) != big:
 		return "[the widest fighter is %.1f m out]" % Fx.to_float(widest)
 	return ""
 

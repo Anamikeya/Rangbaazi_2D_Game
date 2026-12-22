@@ -19,7 +19,7 @@ const NAMES: Array[String] = [
 	"ready", "beep", "go", "thud", "sub_drop", "tick", "ting", "zap", "slice", "launch",
 	"spawn", "empty", "ko_reward", "out", "last_life", "heartbeat", "siren", "freeze", "sizzle",
 	"drop_whistle", "crate_pop", "join", "leave", "start", "final_ko", "victory", "defeat", "result",
-	"last_few", "final_duel", "clang", "boing", "roar", "suck",
+	"last_few", "final_duel", "clang", "boing", "roar", "suck", "crack",
 ]
 
 static var _streams: Dictionary = {} # name -> AudioStreamWAV (main thread only)
@@ -275,6 +275,13 @@ static func samples(name: String) -> PackedFloat32Array:
 			_tone(b, 0.1, 0.6, 330.0, 392.0, 0.25, 2.5, SOFT_SQUARE, 0.08)
 			_tone(b, 0.1, 0.6, 494.0, 587.0, 0.18, 2.5, SOFT_SQUARE, 0.08)
 			_tremolo(b, 7.0, 0.2)
+		"crack": # wood splitting (the Plank): a sharp snap, a hollow knock and a few splinter ticks
+			b = _buffer(0.3)
+			_noise(b, rng, 0.0, 0.05, 1.0, 70.0, true)
+			_tone(b, 0.0, 0.16, 240.0, 150.0, 0.8, 18.0, TRIANGLE, 0.001)
+			_tone(b, 0.0, 0.12, 620.0, 410.0, 0.35, 26.0, SOFT_SQUARE, 0.001)
+			for k in 4:
+				_noise(b, rng, 0.05 + 0.045 * k, 0.015, 0.5 - 0.1 * k, 120.0, true)
 		"suck": # a black hole drawing in: a rising whoosh
 			b = _buffer(0.9)
 			_wind(b, rng, 0.02, 0.1, 0.45)

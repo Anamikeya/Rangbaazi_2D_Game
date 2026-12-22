@@ -316,7 +316,7 @@ func test_the_chimtas_tip_disarms_and_a_close_pinch_does_not() -> void:
 	check_eq(s.fighters[1].weapon, Weapons.NONE, "disarmed")
 	var dropped := false
 	for p in s.props:
-		dropped = dropped or (p.kind == Weapons.PROP_ITEM and p.weapon == WeaponTable.BELAN and p.supply == 12)
+		dropped = dropped or (p.kind == Weapons.PROP_ITEM and p.weapon == WeaponTable.BELAN and p.supply == WeaponTable.ROWS[WeaponTable.BELAN][WeaponTable.C_SUPPLY])
 	check(dropped, "the Belan lies at their feet with its supply")
 
 	var t := _standing(rules, [0, 100])

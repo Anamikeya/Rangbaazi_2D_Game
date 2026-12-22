@@ -323,7 +323,7 @@ public class HazardAndRecordTests
             HitWith(s, w);
             Assert.Equal((int)WeaponId.Bow, Simulation.MainWeapon(s, 0, out _));
         }
-        Assert.Equal(0, Stat(s, 0, WeaponId.Belan, 0)); // slots were lost on the way
+        Assert.Equal(0, Stat(s, 0, WeaponId.Uzi, 0)); // slots were lost on the way (the Uzi's throw is among the least)
     }
 
     [Fact]

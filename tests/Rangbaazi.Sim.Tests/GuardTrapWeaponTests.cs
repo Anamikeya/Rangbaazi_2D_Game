@@ -421,7 +421,7 @@ public class GuardTrapWeaponTests
     {
         GameState s = Standing(0, 5000);
         Arm(s, 0, swing);
-        int pad = Put(s, WeaponId.Trampoline, ShotKind.Pad, 100, owner: 1);
+        int pad = Put(s, WeaponId.Trampoline, ShotKind.Pad, 300, owner: 1); // 2.4 m wide: it reaches into the swing, not under the swinger
         int mine = Put(s, WeaponId.Mines, ShotKind.Mine, swing == WeaponId.Lathi ? -100 : 70, owner: 1);
         int wall = Put(s, WeaponId.Matka, ShotKind.Wall, 190, owner: 1);
         Fire(s, swing);
@@ -635,6 +635,7 @@ public class GuardTrapWeaponTests
         Assert.Equal(expected.Hits, actual.Hits);
         Assert.Equal(expected.IgnoreFighter, actual.IgnoreFighter);
         Assert.Equal(expected.IgnoreTimer, actual.IgnoreTimer);
+        Assert.Equal(expected.Target, actual.Target);
     }
 
     [Fact]
@@ -721,11 +722,12 @@ public class GuardTrapWeaponTests
         Assert.Equal(ShotKind.Mine, s.Props[trap].Shot);
         Step(s);
         Assert.Equal(PropKind.None, s.Props[trap].Kind);
-        int damage = Weapons.Get(WeaponId.MouseTrap).Damage;
-        Assert.Equal(damage, s.Fighters[1].Josh);
-        Assert.Equal(45, s.Fighters[1].RootFrames);
+        // Owner pass v2: no damage, stuck for 5 s (each attack press still cuts 12 frames off).
+        Assert.Equal(0, Weapons.Get(WeaponId.MouseTrap).Damage);
+        Assert.Equal(0, s.Fighters[1].Josh);
+        Assert.Equal(300, s.Fighters[1].RootFrames);
         Assert.Equal((int)WeaponId.MouseTrap, s.Fighters[1].StunWeapon);
-        Assert.Equal(damage, Simulation.WeaponStat(s, 0, WeaponId.MouseTrap, 0)); // credited to the setter
+        Assert.Equal(1, s.Fighters[1].HitCount); // still a hit, credited to the setter's trap
     }
 
     [Fact]
@@ -808,7 +810,7 @@ public class GuardTrapWeaponTests
         for (int f = 0; f < 100; f++)
         {
             Step(s);
-            Assert.Equal(Weapons.Get(WeaponId.GlueGun).EffectN, s.Fighters[1].SlowFrames);
+            Assert.Equal(Weapons.GlueZoneSlow, s.Fighters[1].SlowFrames); // owner pass v2: the gun's own hit glues; its patch only slows
         }
         Hold(s, 1, Fix.FromInt(20));
         Wait(s, 46);
@@ -927,7 +929,7 @@ public class GuardTrapWeaponTests
         Assert.Equal(WeaponId.None, s.Fighters[1].Weapon);
         int item = Array.FindIndex(s.Props, p => p.Kind == PropKind.Item && p.Weapon == WeaponId.Belan);
         Assert.True(item >= 0);
-        Assert.Equal(12, s.Props[item].Supply);
+        Assert.Equal(Weapons.Get(WeaponId.Belan).Supply, s.Props[item].Supply);
         Fix at = s.Props[item].Position.X;
         for (int f = 0; f < Weapons.NoSwapBackFrames - 2; f++)
         {
@@ -1148,7 +1150,7 @@ public class GuardTrapWeaponTests
         for (int f = 0; f < 10 && s.Props[peel].Kind != PropKind.None; f++) Step(s, Buttons.Right);
         Assert.Equal(PropKind.None, s.Props[peel].Kind);
         Assert.Equal(FighterAction.Stunned, s.Fighters[0].Action);
-        Assert.Equal(Weapons.SlipSpeed, s.Fighters[0].Velocity.X);
+        Assert.True(s.Fighters[0].Velocity.X > Weapons.SlipSpeed, "running onto it slides faster (owner pass v2)");
         Assert.Equal(1, s.Fighters[0].Josh);
 
         var rules = new MatchRules { Stage = Arena, Weapons = true, Guts = false };
@@ -1193,7 +1195,7 @@ public class GuardTrapWeaponTests
         s.Props[slot].Velocity = new FixVec2(orb.Vx, Fix.Zero);
         for (int f = 0; f < 70; f++) Step(s);
         Assert.Equal(0, s.Fighters[0].Josh); // never its caster
-        for (int i = 1; i <= 4; i++) Assert.Equal(12, s.Fighters[i].Josh);
+        for (int i = 1; i <= 4; i++) Assert.Equal(orb.Damage, s.Fighters[i].Josh); // 16 since owner pass v2
         Assert.Equal(0, s.Fighters[5].Josh); // gone after its fourth
         Assert.Equal(0, Count(s, ShotKind.Arrow));
 
