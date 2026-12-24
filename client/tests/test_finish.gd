@@ -146,3 +146,17 @@ func test_vibration_off_sends_nothing() -> void:
 	check_eq(UiFx.haptics_sent, sent + 1, "on: one pulse")
 	check_eq(UiFx.last_haptic, "ko", "the knock-out's")
 	GameSettings.haptics = was
+
+
+## Without the permission every pulse on Android fails with a log warning, so vibration silently
+## never worked in the app (found by the phone bench, 2026-12-23).
+func test_every_android_build_may_vibrate() -> void:
+	var cfg := ConfigFile.new()
+	check_eq(cfg.load("res://export_presets.cfg"), OK, "the export presets load")
+	var android := 0
+	for section in cfg.get_sections():
+		if section.ends_with(".options") or cfg.get_value(section, "platform", "") != "Android":
+			continue
+		android += 1
+		check(cfg.get_value(section + ".options", "permissions/vibrate", false) == true, "%s has the vibrate permission" % cfg.get_value(section, "name"))
+	check(android == 2, "both Android presets are checked (%d)" % android)
