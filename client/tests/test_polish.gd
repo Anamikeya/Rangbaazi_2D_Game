@@ -228,6 +228,8 @@ func test_the_phone_bench_reads_its_launch_text() -> void:
 	var b := PhoneBench.parse("")
 	check(b.fighters == PhoneBench.DEFAULT_FIGHTERS and b.seconds == PhoneBench.DEFAULT_SECONDS and b.arena == PhoneBench.DEFAULT_ARENA, "defaults")
 	b = PhoneBench.parse("8,30,bazaar")
+	check_eq(b.cast.size(), 0, "nobody named")
+	check_eq(Array(PhoneBench.parse("15,40,veer,veer+dewashish+nobody+veer").cast), ["veer", "dewashish"], "the fighters named, known ones once each")
 	check(b.fighters == 8 and b.seconds == 30 and b.arena == "bazaar", "all three parts")
 	b = PhoneBench.parse("99,1")
 	check(b.fighters == GameSettings.ROYALE_FIGHTERS_MAX and b.seconds == 5, "kept in range: %d fighters, %d s" % [b.fighters, b.seconds])

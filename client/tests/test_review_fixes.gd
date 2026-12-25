@@ -42,8 +42,8 @@ func test_a_free_for_all_draw_says_who_drew() -> void:
 
 func test_a_cut_name_ends_in_an_ellipsis() -> void:
 	check_eq(ArenaView.short_tag_name("Shraddha"), "Shraddha", "every cast name fits whole")
-	check_eq(ArenaView.short_tag_name("Abhipray"), "Abhipray", "8 letters fit")
-	check_eq(ArenaView.short_tag_name("Tiger9999"), "Tiger99…", "a longer one is cut with an ellipsis")
+	check_eq(ArenaView.short_tag_name("Dewashish"), "Dewashish", "9 letters fit (the longest name of the 38)")
+	check_eq(ArenaView.short_tag_name("Tiger99999"), "Tiger999…", "a longer one is cut with an ellipsis")
 	for row: Array in ArenaStages.IDS:
 		check(ArtLibrary.fighter_name(row[1]).length() <= ArenaView.TAG_NAME_MAX, "%s fits a tag" % ArtLibrary.fighter_name(row[1]))
 

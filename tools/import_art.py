@@ -1,9 +1,12 @@
 """Copies the finished art pack into the game in a compact form.
 
     python tools/import_art.py <art pack folder> [<delta pack folder> ...] [--skip <path> ...]
-    (e.g. .../game-art/round-brawler-v6 .../game-art/round-brawler-v7 .../round-brawler-v9)
+    (the game's art: .../game-art/round-brawler-v6 .../round-brawler-v7 .../round-brawler-v9
+    .../round-brawler-v11)
 
-A delta pack holds only the files that changed; its files win over the packs before it.
+A delta pack holds only the files that changed; its files win over the packs before it, whole
+files at a time. A delta may also replace a fighter or an arena whole (REPLACES below: v11's new
+Harsh), so that nothing of the old one under it is left to be picked up.
 --skip <path> (repeatable) leaves out a file a review rejected: <path> is relative to the pack and
 names the delta's file (e.g. round-brawler-v9/fx/road-roller.webp, or just fx/road-roller.webp for
 every pack), so the file underneath it from an earlier pack is used instead, if there is one.
@@ -12,9 +15,11 @@ Paths listed one per line in tools/import_art_skip.txt (# starts a comment) are 
 Writes client/assets/:
     characters/<id>/clips.json   the rig (parts, rest poses, texture slots, springs) and the 24 own
                                  moves plus any shared moves the fighter replaces, as compact arrays
+                                 (Veer and Dewashish have four more, special_*, with a "hold" track
+                                 for the fighter they carry: nothing plays them yet)
     characters/<id>/*.wbin       the fighter's images (WebP, renamed so Godot doesn't re-import and
                                  re-encode them: the game decodes them itself, keeping them small)
-    shared/clips.json            the 18 shared moves
+    shared/clips.json            the 18 shared moves (and held, thrown: for the carried fighter, not played yet)
     arenas/<id>/arena.json       the painted layers, the three platform kinds and which platform uses
                                  which (in the sim's platform order, see tools/gen_arena_stages.py),
                                  the three hazards with a picture for each of their states, and
@@ -27,7 +32,8 @@ Writes client/assets/:
                                  have blank top rows cut off by tools/trim_hazards.gd, and the
                                  HAZARD_CLEAR ones their white backdrop by tools/clear_white.gd,
                                  both in Godot; a hazard picture still mostly white makes this
-                                 script end with exit code 1)
+                                 script end with exit code 1; a painted layer wider than
+                                 LAYER_MAX_WIDTH is scaled down to it by tools/shrink_layers.gd)
     effects/<id>-<kind>.wbin     each fighter's hit, dodge and landing effect sprites
     fx/<key>.wbin                weapon and status effect strips (frames laid left to right)
     fx/manifest.json             fx-manifest.json of the last pack that has one, its "file" fields
@@ -55,11 +61,11 @@ def r2(v):
     return round(float(v), 2)
 
 
-def compact_clip(d):
+def compact_clip(d, opacity_floor=0.0):
     tracks = {}
     for part, keys in d.get("tracks", {}).items():
         tracks[part] = [[k["frame"], r2(k.get("x", 0)), r2(k.get("y", 0)), round(float(k.get("rotation", 0)), 4),
-                         r2(k.get("scaleX", 1)), r2(k.get("scaleY", 1)), r2(k.get("opacity", 1)),
+                         r2(k.get("scaleX", 1)), r2(k.get("scaleY", 1)), max(r2(k.get("opacity", 1)), opacity_floor),
                          EASINGS.index(k.get("easing", "linear")) if k.get("easing", "linear") in EASINGS else 0]
                         for k in keys]
     textures = {}
@@ -88,6 +94,17 @@ def copy_image(pack, rel, out_dir, used):
     return name
 
 
+# Spring pieces the game draws (FighterPainter draws no spring piece otherwise, see its PACK_EXTRAS:
+# the older packs' are stock shapes pinned over the face). The v11 fighters' "secondary" is part
+# of the look, drawn behind the head: Veer's shoulder caps, Harsh's crest, Shalini's scarf tail.
+# Their "detail" is a stock diamond again and stays off.
+SHOWN_EXTRAS = {cid: ["secondary"] for cid in ("veer", "dewashish", "harsh", "sanjana", "shalini", "shruti", "raj", "jisoo")}
+
+# The least opacity a fighter's dodge clips may reach: Shalini's (v11) fade to 0.06 for 14 of
+# their 24 frames, which hides the player's own fighter.
+DODGE_OPACITY_FLOOR = {"shalini": 0.35}
+
+
 def import_character(pack, cid, out_root):
     out = os.path.join(out_root, "characters", cid)
     os.makedirs(out, exist_ok=True)
@@ -105,12 +122,15 @@ def import_character(pack, cid, out_root):
             tex = "normal"
         q["textures"] = slots
         q["texture"] = tex
+        if pname in SHOWN_EXTRAS.get(cid, ()):
+            q["show"] = True
         parts[pname] = q
     clips = {}
     anim_dir = os.path.join(pack, "characters", cid, "anim")
     for f in sorted(os.listdir(anim_dir)):
         if f.endswith(".json"):
-            clips[f[:-5]] = compact_clip(json.load(open(os.path.join(anim_dir, f), encoding="utf-8")))
+            floor = DODGE_OPACITY_FLOOR.get(cid, 0.0) if f.startswith("dodge_") else 0.0
+            clips[f[:-5]] = compact_clip(json.load(open(os.path.join(anim_dir, f), encoding="utf-8")), floor)
     data = {"id": cid, "parts": parts, "clips": clips}
     json.dump(data, open(os.path.join(out, "clips.json"), "w", encoding="utf-8"), separators=(",", ":"))
 
@@ -209,6 +229,48 @@ def trim_hazards(root, out_root):
             print(l)
 
 
+# The widest an arena's painted layer is kept (0: as the pack has it). The v11 arenas' layers are
+# 2560x1440 where every older arena's are 1280x720, drawn in the same 1280x720 place: four times
+# the pixels to decode at the start of a match and to hold in memory (43 MB against 10.7 MB as
+# RGBA; 62 ms against 24 ms to decode on the PC, 2026-12-25), not measured on the phone. So they
+# are halved to the size the other 30 arenas have always had. To try the full size, set this to 0,
+# import again and run tools/phone_bench.ps1 on one of the eight (-Arena veer).
+LAYER_MAX_WIDTH = 1280
+
+
+def layer_files(out_root):
+    """Every arena's painted layer pictures, as <arena>/<file>, sorted."""
+    arenas = os.path.join(out_root, "arenas")
+    files = []
+    for sid in sorted(os.listdir(arenas)) if os.path.isdir(arenas) else []:
+        path = os.path.join(arenas, sid, "arena.json")
+        if os.path.exists(path):
+            files += [sid + "/" + layer["file"] for layer in json.load(open(path, encoding="utf-8")).get("layers", [])]
+    return files
+
+
+def shrink_layers(root, out_root):
+    """Runs tools/shrink_layers.gd on every arena's layers (it leaves alone the ones narrow enough)."""
+    if LAYER_MAX_WIDTH <= 0:
+        return
+    exe = godot_exe()
+    if exe is None:
+        print(f"Godot not found (set GODOT): arena layers wider than {LAYER_MAX_WIDTH} are not scaled down")
+        return
+    run = subprocess.run([exe, "--headless", "--path", os.path.join(root, "client"), "-s", "../tools/shrink_layers.gd", "--",
+                          os.path.join(out_root, "arenas"), str(LAYER_MAX_WIDTH)] + layer_files(out_root),
+                         capture_output=True, text=True, encoding="utf-8", errors="replace")
+    lines = [l for l in run.stdout.splitlines() if l.startswith("SHRINK")]
+    if not lines:
+        print("tools/shrink_layers.gd printed nothing: " + run.stdout + run.stderr)
+    done = [l for l in lines if not l.startswith("SHRINK_SKIP")]
+    if done:
+        print(f"{len(done)} arena layers scaled down to {LAYER_MAX_WIDTH} wide")
+    for l in lines:
+        if l.startswith("SHRINK_SKIP") and " already " not in l:
+            print(l)
+
+
 # Hazard pictures exported on a solid white backdrop: tools/clear_white.gd takes it out (and leaves a
 # picture alone that has none, so a fixed pack needs no change here).
 #   nikhil/shutter (v6): 43 to 60% white. The v10 pack's redrawn shutters are clean.
@@ -254,12 +316,23 @@ def skipped(pack, rel, skip):
     return rel in skip or (os.path.basename(os.path.normpath(pack)) + "/" + rel) in skip
 
 
+# Folders a delta pack replaces whole, by the pack's folder name: what the packs before it put there
+# is thrown away first, so no old picture, clip or hazard of the same fighter or arena survives.
+#   round-brawler-v11: the new Harsh (a sprinter, with the Rush-Hour Flyover) replaces the monkey
+#   and his Laughing Ring (the owner's decision, 2026-12-25). His three effects/harsh-*.webp are
+#   replaced by name.
+REPLACES = {"round-brawler-v11": ["characters/harsh", "levels/harsh"]}
+
+
 def merged(packs, skip=frozenset()):
     """One pack: as it is. A pack plus deltas: a temporary folder with the deltas laid over it."""
     if len(packs) == 1 and not skip:
         return packs[0]
     out = tempfile.mkdtemp(prefix="rangbaazi-pack-")
     for pack in packs:
+        for rel in REPLACES.get(os.path.basename(os.path.normpath(pack)), []):
+            if os.path.isdir(os.path.join(pack, rel)):
+                shutil.rmtree(os.path.join(out, rel), ignore_errors=True)
         for name in ("characters", "levels", "shared", "effects", "fx"):
             src = os.path.join(pack, name)
             if os.path.isdir(src):
@@ -353,6 +426,7 @@ def main():
 
     add_arena_colours(root, out_root)
     trim_hazards(root, out_root)
+    shrink_layers(root, out_root)
     clean = clear_white(root, out_root)
 
     # Each fighter's hit, dodge and landing effect sprites (the game animates them itself).

@@ -11,6 +11,10 @@ class_name SparringBot
 ## dodge). Jabs by default; heavies to punish and as finishers: at high Josh, or at less on a target
 ## near the stage's end, at jab range or with the side heavy's lunge from just outside it. Spot-dodges attacks
 ## about to hit it, timed to parry. Levels set attack odds, reaction time and dodge odds.
+##
+## With a special power (special powers v1, 1.9): empty-handed it sometimes grabs instead of
+## attacking, a hurt opponent or any opponent when it is near the floor's end; carries them to the
+## nearer end and throws them out; and, held itself, mashes Light.
 
 enum Level { EASY, NORMAL, HARD }
 
@@ -28,10 +32,26 @@ const PARRY_LEAD := 3
 const HESITATE_SALT := -6510698340416275396 # 0xA5A55A5AC3C33C3C
 const HEAVY_SALT := -7046029254386353131    # 0x9E3779B97F4A7C15
 const DODGE_SALT := 4354685564936845355     # 0x3C6EF372FE94F82B
+const GRAB_SALT := 7640891576956012809      # 0x6A09E667F3BCC909
+
+## The special power (special powers v1, 1.9). It grabs, instead of attacking, an opponent at
+## GRAB_JOSH or more, or anyone when it stands within GRAB_EDGE_REACH of the end of the floor it is
+## on: 1 time in GRAB_ODDS[level]. Carrying, it walks to the nearer end and throws outward once
+## within CARRY_THROW_WITHIN[power] of it, or when the grip has GRIP_LOW frames or fewer left.
+## Held, it presses Light afresh every MASH_EVERY[level] frames of the carry.
+const GRAB_JOSH := 30
+const GRIP_LOW := 20
+const GRAB_ODDS: Array[int] = [6, 3, 2]
+const MASH_EVERY: Array[int] = [20, 12, 8]
+static var GRAB_EDGE_REACH := Fx.from_int(8)
+static var CARRY_STOP := Fx.ONE
+static var CARRY_THROW_WITHIN: Array[int] = [0, Fx.from_int(5), Fx.from_int(4)]
 
 const A_IDLE := Fighter.Action.IDLE
 const A_ATTACK := Fighter.Action.ATTACK
 const A_STUNNED := Fighter.Action.STUNNED
+const A_GRAB := Fighter.Action.GRAB
+const A_HELD := Fighter.Action.HELD
 
 static var JAB_RANGE := Fx.ratio(6, 5)
 ## Jump after an opponent standing this much higher or more: the height gap past which the bot no
@@ -98,6 +118,11 @@ static func _think(state: GameState, rules: MatchRules, self_index: int, level: 
 		if repeats and me.burst_shots < firing[WeaponTable.C_CPU_BURST]:
 			return Buttons.LIGHT
 		return _steer_during_move(me, stage, t)
+	if me.action == A_HELD:
+		return _mash(state, me, self_index, level)
+	if me.action == A_GRAB:
+		var carry_ring := ring if shared else Simulation.ring_half(rules, state.frame)
+		return _carry(state, rules, me, self_index, carry_ring)
 	if me.action != A_IDLE:
 		return Buttons.NONE
 
@@ -200,7 +225,10 @@ static func _think(state: GameState, rules: MatchRules, self_index: int, level: 
 		elif absi(dy) < Fx.ONE and not _hesitates(state.frame, self_index, skill[0]):
 			# Lunge room is measured on whatever it stands on: a floating platform's end is an edge too.
 			var ground: FxRect = rules.stage.platforms[floor_index] if floor_index >= 0 else stage
-			b |= _attack(me, op, ground, stage, t, state.frame, self_index, toward, can_jab, can_heavy)
+			if _wants_grab(state, rules, me, op, ground, self_index, level):
+				b |= Buttons.DROP_WEAPON
+			else:
+				b |= _attack(me, op, ground, stage, t, state.frame, self_index, toward, can_jab, can_heavy)
 	elif floor_index >= 0 and can_heavy and me.weapon == Weapons.NONE and absi(dx) <= LUNGE_REACH and absi(dy) < Fx.ONE \
 			and _lunge_finisher(me, op, dir, rules.stage.platforms[floor_index], stage, state.frame, self_index, skill[0]):
 		b |= Buttons.HEAVY | toward # past jab range: the side heavy's lunge as a finisher
@@ -217,6 +245,56 @@ static func _think(state: GameState, rules: MatchRules, self_index: int, level: 
 	if me.grounded and can_jump and op.grounded and dy >= CHASE_HEIGHT and absi(dx) < CHASE_DISTANCE:
 		b |= Buttons.JUMP
 	return b
+
+
+## Whether to grab the opponent in reach instead of attacking them (the caller has checked the
+## reach, the height and the facing): it has a power, is on the ground with empty, free hands and
+## the cooldown over, can press Throw afresh, the opponent can be grabbed (not dodging, armored, held,
+## carrying, riding or just let go), and they have GRAB_JOSH or more or the bot stands within
+## GRAB_EDGE_REACH of an end of its floor; then 1 time in GRAB_ODDS.
+static func _wants_grab(state: GameState, rules: MatchRules, me: Fighter, op: Fighter, ground: FxRect, self_index: int, level: int) -> bool:
+	if rules.power_of(self_index) == Powers.NONE or not me.grounded or me.weapon != Weapons.NONE or me.power_cooldown > 0:
+		return false
+	if (me.previous_buttons & Buttons.DROP_WEAPON) != 0 or me.bucket_frames > 0 or Simulation.hands_tied(me):
+		return false
+	if Simulation.is_intangible(op, rules.tuning) or op.armor_frames > 0 or op.grab_immune > 0 or op.held_by != 0 or op.holding != 0 			or (op.stuck_frames > 0 and op.stuck_to < 0):
+		return false
+	var to_end := mini(me.pos_x - ground.min_x, ground.max_x - me.pos_x)
+	if op.josh < GRAB_JOSH and to_end > GRAB_EDGE_REACH:
+		return false
+	var roll := SimRandom.new(((state.frame & 0xFFFFFFFF) << 8) ^ (self_index & 0xFFFFFFFF) ^ GRAB_SALT)
+	return roll.chance(1, GRAB_ODDS[level])
+
+
+## Mid-grab. Only the carry takes buttons: walk to the nearer end of the floor it stands on (in a
+## battle royale, the nearer of that and the ring's edge), stopping CARRY_STOP short of it, and throw
+## outward (the direction is held on the press, which turns it first) once within
+## CARRY_THROW_WITHIN of the end, or when the grip is about to give.
+static func _carry(state: GameState, rules: MatchRules, me: Fighter, self_index: int, ring: int) -> int:
+	if me.grab_phase != Powers.PHASE_CARRY or me.holding == 0:
+		return Buttons.NONE
+	var floor_index := _standing_on(me, rules.stage)
+	var ground: FxRect = rules.stage.platforms[floor_index] if floor_index >= 0 else rules.stage.platforms[0]
+	var left_end := ground.min_x
+	var right_end := ground.max_x
+	if rules.ring_close_frames > 0:
+		left_end = maxi(left_end, -ring)
+		right_end = mini(right_end, ring)
+	var to_left := me.pos_x - left_end
+	var to_right := right_end - me.pos_x
+	var out := Buttons.LEFT if to_left < to_right else Buttons.RIGHT
+	var to_end := mini(to_left, to_right)
+	var power := rules.power_of(self_index)
+	if to_end <= CARRY_THROW_WITHIN[power] or state.fighters[me.holding - 1].grip_frames <= GRIP_LOW:
+		return out | Buttons.DROP_WEAPON if (me.previous_buttons & Buttons.DROP_WEAPON) == 0 else out
+	return out if to_end > CARRY_STOP else Buttons.NONE
+
+
+## Held: in the carry, a fresh Light press every MASH_EVERY frames (the lift is closed to mashing).
+static func _mash(state: GameState, me: Fighter, self_index: int, level: int) -> int:
+	if me.held_by == 0 or state.fighters[me.held_by - 1].grab_phase != Powers.PHASE_CARRY:
+		return Buttons.NONE
+	return Buttons.LIGHT if (state.frame + self_index) % MASH_EVERY[level] == 0 else Buttons.NONE
 
 
 ## The finisher's odds on this target, launched in direction dir: EDGE_FINISHER_ODDS, FINISHER_ODDS,

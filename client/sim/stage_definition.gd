@@ -47,7 +47,7 @@ static func graybox() -> StageDefinition:
 	return s
 
 
-## Rookie Rooftops (Shan's arena), the default room arena (Stages.Rooftops); all 31 arenas are in
+## Rookie Rooftops (Shan's arena), the default room arena (Stages.Rooftops); all 38 arenas are in
 ## ArenaStages, generated from the art pack's layouts.
 static func rooftops() -> StageDefinition:
 	return ArenaStages.by_id("rooftops")

@@ -14,7 +14,7 @@ namespace Rangbaazi.Relay.Tests;
 /// </summary>
 public sealed class ArenaRoyaleTests : IDisposable
 {
-    private const int OldGame = ArenaLimits.MinProtocolVersion - 1; // 10: before the 40 m big level, turned away from every room
+    private const int OldGame = ArenaLimits.MinProtocolVersion - 1; // 12: before the special powers' bytes in STATE, turned away from every room
 
     private readonly ArenaServer _server = new(RelayHost.TestOptions, NullLogger<ArenaServer>.Instance);
 
@@ -121,7 +121,7 @@ public sealed class ArenaRoyaleTests : IDisposable
         JsonElement lobby = Json(ArenaMessages.Lobby(room, me));
         Assert.Equal("timed", Mode(lobby));
         Assert.Equal(3, Lives(lobby));
-        Assert.Equal((11, 11, 11), (ArenaLimits.MinProtocolVersion, ArenaLimits.ProtocolVersion, ArenaLimits.RoyaleProtocolVersion));
+        Assert.Equal((13, 13, 13), (ArenaLimits.MinProtocolVersion, ArenaLimits.ProtocolVersion, ArenaLimits.RoyaleProtocolVersion));
     }
 
     [Fact]

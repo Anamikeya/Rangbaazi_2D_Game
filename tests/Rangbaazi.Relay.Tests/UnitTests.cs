@@ -11,6 +11,10 @@ public sealed class UnitTests
 {
     [Theory]
     [InlineData("rajat", "rajat")]
+    [InlineData("veer", "veer")] // art pack v11: the cast is 38
+    [InlineData("jisoo", "jisoo")]
+    [InlineData("harsh", "harsh")]
+    [InlineData("mix.shalini.raj.dewashish.sanjana.Mixed", "mix.shalini.raj.dewashish.sanjana.Mixed")]
     [InlineData("nobody", "shahn")]
     [InlineData(null, "shahn")]
     [InlineData("mix.rajat.shahn.akshat.suhani.Rocky", "mix.rajat.shahn.akshat.suhani.Rocky")]
@@ -22,6 +26,18 @@ public sealed class UnitTests
     public void Characters_are_one_of_the_cast_or_a_well_formed_mix(string? raw, string expected)
     {
         Assert.Equal(expected, ArenaLimits.CleanCharacter(raw));
+    }
+
+    [Fact]
+    public void The_cast_is_the_38_fighters_each_once()
+    {
+        Assert.Equal(38, ArenaLimits.Characters.Length);
+        Assert.Equal(38, ArenaLimits.Characters.Distinct().Count());
+        foreach (string id in new[] { "veer", "dewashish", "harsh", "sanjana", "shalini", "shruti", "raj", "jisoo" })
+        {
+            Assert.Contains(id, ArenaLimits.Characters);
+            Assert.True(ArenaLimits.IsStage(id), id + " has an arena stage");
+        }
     }
 
     [Fact]

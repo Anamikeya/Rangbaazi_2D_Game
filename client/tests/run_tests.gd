@@ -19,6 +19,8 @@ const TEST_SCRIPTS := [
 	"res://tests/test_room_royale_ui.gd",
 	"res://tests/test_health.gd",
 	"res://tests/test_balance.gd",
+	"res://tests/test_special_powers.gd",
+	"res://tests/test_special_power_view.gd",
 	"res://tests/test_state_coverage.gd",
 	"res://tests/test_rollback.gd",
 	"res://tests/test_protocol.gd",
@@ -38,6 +40,7 @@ const TEST_SCRIPTS := [
 	"res://tests/test_anim_juice.gd",
 	"res://tests/test_fx_sprites.gd",
 	"res://tests/test_draw_caches.gd",
+	"res://tests/test_art_pack_v11.gd",
 ]
 
 

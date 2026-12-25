@@ -311,7 +311,8 @@ public sealed class ArenaTests
 
     /// <summary>
     /// The state behind <see cref="SharedFrame"/>: two fighters and five props, with a value in
-    /// every field protocol 5 added. client/tests/test_protocol.gd decodes the same bytes.
+    /// every field protocol 5 added, and in the four bytes of protocol 13 (the special power: not a
+    /// pair the sim would make, a value in every byte). client/tests/test_protocol.gd decodes the same bytes.
     /// </summary>
     private static GameState SharedState(MatchRules rules)
     {
@@ -322,6 +323,9 @@ public sealed class ArenaTests
         a.Facing = 1;
         a.Grounded = true;
         Record(state, 0, 0, WeaponId.Bow, 40, 1, 3); // a bow master
+        a.GrabPhase = GrabPhase.Carry;    // protocol 13: carrying fighter 2, the cooldown at its most
+        a.Holding = 2;
+        a.PowerCooldown = Powers.CooldownFrames;
         ref Fighter b = ref state.Fighters[1];
         b.Position = new FixVec2(Fix.FromRatio(-13, 4), Fix.FromInt(2));
         b.Facing = -1;
@@ -339,6 +343,9 @@ public sealed class ArenaTests
         b.DotWeapon = (int)WeaponId.VenomDartLauncher;
         b.MarkFrames = 9;
         b.StunWeapon = (int)WeaponId.FreezeRay;
+        b.HeldBy = 1;                     // protocol 13: in fighter 1's hands, the grip at its most (sent halved)
+        b.GripFrames = 389;
+        b.ThrownBy = 1;                   // and the thrown flag
         state.Props[0] = new Prop { Kind = PropKind.Box, Weapon = WeaponId.Matka, Supply = 3, Owner = -1, Position = new FixVec2(Fix.FromInt(2), Fix.Zero), Grounded = true, Timer = 300, IgnoreFighter = 2, IgnoreTimer = 40 };
         state.Props[8] = new Prop { Kind = PropKind.Shot, Shot = ShotKind.Zone, Weapon = WeaponId.Lota, Owner = 1, Position = new FixVec2(Fix.FromInt(-4), Fix.Zero), Grounded = true, Timer = 300 };
         state.Props[9] = new Prop { Kind = PropKind.Shot, Shot = ShotKind.Arrow, Weapon = WeaponId.Bow, Owner = 0, Position = new FixVec2(Fix.FromInt(3), Fix.One), Velocity = new FixVec2(-Fix.Half, Fix.Zero) };
@@ -349,7 +356,7 @@ public sealed class ArenaTests
     }
 
     /// <summary>The STATE frame of <see cref="SharedState"/>, as hex. The same string is in client/tests/test_protocol.gd.</summary>
-    private const string SharedFrame = "02D2040000CE87000000FF020080010000000000010000010000000000000000000000000000000000008700000000000000C0FCFF00000200FF04000000005700000000000000000014003407CE037F0D494E000000050120000000020000000000002C01FF0300000000041B0C0000FCFF00000000002C010100000000000407040000030000000100FF0000000000000000045E0E000006000000000000580201FF0100000004200D0000F8FF0000000000F000000002000000";
+    private const string SharedFrame = "02D2040000CE87000000FF02008001000000000001000001000000000000000000000000000000000000870000000000000302B40000C0FCFF00000200FF04000000005700000000000000000014003407CE037F0D494E00000008FF00C3050120000000020000000000002C01FF0300000000041B0C0000FCFF00000000002C010100000000000407040000030000000100FF0000000000000000045E0E000006000000000000580201FF0100000004200D0000F8FF0000000000F000000002000000";
 
     [Fact]
     public void A_bucket_over_the_head_is_status_bit_128()
@@ -406,8 +413,8 @@ public sealed class ArenaTests
     [Fact]
     public void State_frames_have_the_protocol_5_layout()
     {
-        Assert.Equal(11, ArenaLimits.ProtocolVersion); // 11 is the 40 m big level; 9 (fun pass v1) added the bucket's status bit, 10 (owner pass v2) a prop's target and age and a fighter's two stuck bytes and burst count
-        Assert.Equal((37, 20), (ArenaBinary.FighterBytes, ArenaBinary.PropBytes));
+        Assert.Equal(13, ArenaLimits.ProtocolVersion); // 13 is the special powers' four bytes a fighter (special powers v1); 12 is the cast of 38 and the new harsh arena (art pack v11); 11 is the 40 m big level; 9 (fun pass v1) added the bucket's status bit, 10 (owner pass v2) a prop's target and age and a fighter's two stuck bytes and burst count
+        Assert.Equal((41, 20), (ArenaBinary.FighterBytes, ArenaBinary.PropBytes));
         MatchRules rules = MatchRules.Room(Stages.Rooftops, 10);
         byte[] bytes = ArenaBinary.EncodeState(SharedState(rules), rules);
         Assert.Equal(ArenaBinary.HeaderBytes + 2 * ArenaBinary.FighterBytes + 1 + 5 * ArenaBinary.PropBytes, bytes.Length);
@@ -418,7 +425,9 @@ public sealed class ArenaTests
         int o = ArenaBinary.HeaderBytes;
         Assert.Equal((byte)WeaponId.Bow | ArenaBinary.MasterBit, bytes[o + 30]);
         Assert.Equal((0, 0, 0, 0, 0), (bytes[o + 31], bytes[o + 32], bytes[o + 33], bytes[o + 34], bytes[o + 35]));
+        Assert.Equal((3, 2, 180, 0), (bytes[o + 37], (sbyte)bytes[o + 38], bytes[o + 39], bytes[o + 40])); // carrying fighter 2
         o += ArenaBinary.FighterBytes;
+        Assert.Equal((ArenaBinary.GrabThrown, -1, 0, 195), (bytes[o + 37], (sbyte)bytes[o + 38], bytes[o + 39], bytes[o + 40])); // held by fighter 1, thrown, 389 frames of grip
         Assert.Equal((byte)WeaponId.Katana, bytes[o + 26]);
         Assert.Equal(7, bytes[o + 27]);
         Assert.Equal((byte)WeaponId.FreezeRay | 128, bytes[o + 28]); // the last hit: a sweet spot
@@ -527,9 +536,9 @@ public sealed class ArenaTests
         for (int i = 0; i < state.Props.Length; i++)
             state.Props[i] = new Prop { Kind = PropKind.Shot, Shot = ShotKind.Mine, Weapon = WeaponId.Mines, Owner = i % 15, Timer = 900 };
         byte[] bytes = ArenaBinary.EncodeState(state, rules);
-        Assert.Equal(12 + 15 * 37 + 1 + 64 * 20, bytes.Length);
-        Assert.Equal(64, bytes[12 + 15 * 37]);
-        Assert.True(bytes.Length <= 12 + 16 * 37 + 1 + 64 * 20); // 1,885: the largest frame a 16-fighter match could send
+        Assert.Equal(12 + 15 * 41 + 1 + 64 * 20, bytes.Length);
+        Assert.Equal(64, bytes[12 + 15 * 41]);
+        Assert.True(bytes.Length <= 12 + 16 * 41 + 1 + 64 * 20); // 1,949: the largest frame a 16-fighter match could send
     }
 
     [Fact]

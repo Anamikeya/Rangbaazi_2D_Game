@@ -2,9 +2,10 @@ extends TestCase
 ## The binary messages between players (NetProtocol), and a room's STATE frame (RoomSession).
 
 ## A STATE frame of arena protocol 5, as the server encodes it: two fighters and five props, with a
-## value in every field that protocol added. The same bytes, and the state they come from, are in
+## value in every field that protocol added, and in the four bytes a fighter of protocol 13 (the
+## special power). The same bytes, and the state they come from, are in
 ## tests/Rangbaazi.Relay.Tests/ArenaTests.cs (SharedFrame, SharedState): change both together.
-const SHARED_FRAME := "02D2040000CE87000000FF020080010000000000010000010000000000000000000000000000000000008700000000000000C0FCFF00000200FF04000000005700000000000000000014003407CE037F0D494E000000050120000000020000000000002C01FF0300000000041B0C0000FCFF00000000002C010100000000000407040000030000000100FF0000000000000000045E0E000006000000000000580201FF0100000004200D0000F8FF0000000000F000000002000000"
+const SHARED_FRAME := "02D2040000CE87000000FF02008001000000000001000001000000000000000000000000000000000000870000000000000302B40000C0FCFF00000200FF04000000005700000000000000000014003407CE037F0D494E00000008FF00C3050120000000020000000000002C01FF0300000000041B0C0000FCFF00000000002C010100000000000407040000030000000100FF0000000000000000045E0E000006000000000000580201FF0100000004200D0000F8FF0000000000F000000002000000"
 
 
 func test_messages_round_trip() -> void:
@@ -51,8 +52,8 @@ func test_relay_url() -> void:
 
 
 func test_a_state_frame_of_protocol_5_is_read() -> void:
-	check_eq(RoomSession.PROTOCOL_VERSION, 11, "the arena protocol version (10, owner pass v2: a prop's target and age, a fighter's two stuck bytes and burst count; 11, the 40 m big level)")
-	check_eq([RoomSession.FIGHTER_BYTES, RoomSession.PROP_BYTES], [37, 20], "a fighter's and a prop's bytes")
+	check_eq(RoomSession.PROTOCOL_VERSION, 13, "the arena protocol version (10, owner pass v2: a prop's target and age, a fighter's two stuck bytes and burst count; 11, the 40 m big level; 12, 38 fighters and arenas and the new harsh arena; 13, the special powers' four bytes a fighter)")
+	check_eq([RoomSession.FIGHTER_BYTES, RoomSession.PROP_BYTES], [41, 20], "a fighter's and a prop's bytes")
 	var frame := SHARED_FRAME.hex_decode()
 	check_eq(frame.size(), RoomSession.HEADER_BYTES + 2 * RoomSession.FIGHTER_BYTES + 1 + 5 * RoomSession.PROP_BYTES, "the frame's size")
 	var state := GameState.new(2, 0)
@@ -77,6 +78,10 @@ func test_a_state_frame_of_protocol_5_is_read() -> void:
 	check_eq([b.slow_frames, b.root_frames, b.dot_frames, b.mark_frames, b.stun_immune], [1, 0, 1, 1, 0], "a bit sets its status's frames to 1")
 	check_eq([b.dot_weapon, b.stun_weapon], [WeaponTable.VENOM_DART_LAUNCHER, WeaponTable.FREEZE_RAY], "the weapons of the poison and of the hold")
 	check_eq([a.stuck_frames, a.stuck_weapon, a.stuck_to, b.stuck_frames], [0, 0, 0, 0], "nothing stuck")
+	# Protocol 13, the special power: the grab's stage and the thrown flag, who holds whom, the
+	# cooldown, and the grip, which is sent halved (389 frames come back as 390).
+	check_eq([a.grab_phase, a.holding, a.held_by, a.power_cooldown, a.grip_frames, a.thrown_by], [Powers.PHASE_CARRY, 2, 0, Powers.COOLDOWN_FRAMES, 0, 0], "fighter 1 carries fighter 2")
+	check_eq([b.grab_phase, b.holding, b.held_by, b.power_cooldown, b.grip_frames, b.thrown_by], [0, 0, 1, 0, 390, 1], "fighter 2 is in their hands, and flagged thrown")
 
 	# The props in use, in the first slots: kind, weapon, shot, x, facing, timer, owner, supply, wear.
 	var want := [
@@ -111,6 +116,61 @@ func test_the_stuck_bytes_are_read() -> void:
 	frame[RoomSession.HEADER_BYTES + 35] = 0
 	frame[RoomSession.HEADER_BYTES + 34] = WeaponTable.COUNT
 	check(not RoomSession.decode_state(frame, state, mains, statuses), "a weapon past the table: refused")
+
+
+func test_the_grab_bytes_are_read_and_checked() -> void:
+	# Special powers v1 (protocol 13): bytes 37 to 40 of a fighter.
+	var grab := RoomSession.HEADER_BYTES + 37
+	var state := GameState.new(2, 0)
+	var mains := PackedInt32Array([0, 0])
+	var statuses := PackedInt32Array([0, 0])
+	var frame := SHARED_FRAME.hex_decode()
+	# Every stage, with and without the thrown flag.
+	for phase in Powers.PHASE_THROW + 1:
+		for thrown: int in [0, RoomSession.GRAB_THROWN]:
+			frame[grab] = phase | thrown
+			check(RoomSession.decode_state(frame, state, mains, statuses), "stage %d is read" % phase)
+			check_eq([state.fighters[0].grab_phase, state.fighters[0].thrown_by], [phase, 1 if thrown != 0 else 0], "stage %d, thrown %d" % [phase, thrown])
+	frame[grab] = 5
+	check(not RoomSession.decode_state(frame, state, mains, statuses), "a stage this game doesn't know: refused")
+	frame[grab] = Powers.PHASE_CARRY
+	# The link: 1 + who is in the hands, or minus (1 + who holds), never the fighter itself or one who isn't there.
+	frame.encode_s8(grab + 1, -2)
+	check(RoomSession.decode_state(frame, state, mains, statuses), "held by fighter 2")
+	check_eq([state.fighters[0].holding, state.fighters[0].held_by], [0, 2], "the link below 0 is who holds them")
+	for bad: int in [1, -1, 3, -3, 127, -128]:
+		frame.encode_s8(grab + 1, bad)
+		check(not RoomSession.decode_state(frame, state, mains, statuses), "a link of %d: refused" % bad)
+	frame.encode_s8(grab + 1, 0)
+	check(RoomSession.decode_state(frame, state, mains, statuses), "no link")
+	check_eq([state.fighters[0].holding, state.fighters[0].held_by], [0, 0], "nobody in the hands")
+	# The grip at its most with health off (90 + 300): 195 on the wire, 390 here.
+	frame[grab + 3] = (Powers.GRIP_FRAMES + 300 + 1) / 2
+	frame[grab + 2] = 255
+	check(RoomSession.decode_state(frame, state, mains, statuses), "read")
+	check_eq([state.fighters[0].grip_frames, state.fighters[0].power_cooldown], [390, 255], "the grip doubled, the cooldown as sent")
+	# The two new actions are known ones.
+	for action: int in [Fighter.Action.GRAB, Fighter.Action.HELD]:
+		frame[RoomSession.HEADER_BYTES + 9] = action
+		check(RoomSession.decode_state(frame, state, mains, statuses), "action %d is read" % action)
+		check_eq(state.fighters[0].action, action, "and kept")
+	frame[RoomSession.HEADER_BYTES + 9] = Fighter.Action.HELD + 1
+	check(not RoomSession.decode_state(frame, state, mains, statuses), "an action past HELD: refused")
+
+
+func test_a_room_works_each_fighters_power_out_from_its_id() -> void:
+	check_eq(Array(RoomSession.powers_of(PackedStringArray(["veer", "shahn", "dewashish", "mix.shahn.simran.raj.veer.Tiny", "mix.veer.simran.raj.shahn.Big"]))),
+		[Powers.PRESS, Powers.NONE, Powers.HAMMER, Powers.PRESS, Powers.NONE], "by the moves piece")
+	for mode: String in [RoomSession.MODE_TIMED, RoomSession.MODE_ROYALE]:
+		var s := _offline_session()
+		s._on_text(JSON.stringify({"type": "start", "mode": mode, "lives": 3, "stage": "rooftops", "minutes": 10, "time_limit_frames": 0 if mode == RoomSession.MODE_ROYALE else 36000,
+			"you": 1, "teams": 0, "size": "big" if mode == RoomSession.MODE_ROYALE else "normal", "out": [],
+			"fighters": [{"id": 0, "name": "A", "cpu": false, "character": "shahn", "team": 0}, {"id": 1, "name": "B", "cpu": false, "character": "dewashish", "team": 0},
+				{"id": 2, "name": "C", "cpu": true, "character": "mix.shahn.simran.raj.veer.Tiny", "team": 0}]}))
+		if not check(s.phase == RoomSession.Phase.PLAYING and s.rules != null, "%s: the match starts" % mode):
+			continue
+		check_eq([s.rules.power_of(0), s.rules.power_of(1), s.rules.power_of(2)], [Powers.NONE, Powers.HAMMER, Powers.PRESS], "%s: the rules carry the powers" % mode)
+		check(s.rules.has_powers(), "%s: and say so" % mode)
 
 
 func test_the_burst_count_and_a_prop_age_are_read() -> void:
@@ -285,8 +345,10 @@ func test_a_royale_start_builds_the_royale_rules() -> void:
 	s._on_text(_royale_text("start", 4))
 	check_eq(s.phase, RoomSession.Phase.PLAYING, "playing")
 	check(Standings.is_royale(s.rules), "a stock match with a ring")
-	check_eq(s.rules.fingerprint(), MatchRules.battle_royale(StageDefinition.by_id("rooftops", StageDefinition.SIZE_BIG), 2).fingerprint(),
-		"the same rules as the sim's own factory, on the big level")
+	# Every fighter's power is given (none here), as the server gives its own sim (special powers v1).
+	check_eq(s.rules.fingerprint(), MatchRules.battle_royale(StageDefinition.by_id("rooftops", StageDefinition.SIZE_BIG), 2, PackedInt32Array(), PackedInt32Array(),
+		PackedInt32Array([Powers.NONE, Powers.NONE, Powers.NONE, Powers.NONE])).fingerprint(), "the same rules as the sim's own factory, on the big level")
+	check(not s.rules.has_powers(), "nobody here has a power")
 	check_eq(s.state.fighters.map(func(f: Fighter) -> int: return f.stocks), [2, 2, 2, 2], "everyone starts with the room's lives")
 	check_eq(s.frames_left, 0, "no clock")
 

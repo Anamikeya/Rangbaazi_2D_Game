@@ -1227,7 +1227,8 @@ public static partial class Simulation
                 if (p.Shot == ShotKind.Boomerang && d == p.Owner)
                 {
                     // Back to the hand: caught on the way back, empty-handed. Otherwise it flies past.
-                    if (p.Timer == 0 || def.Weapon != WeaponId.None) continue;
+                    // Nor into a hand that is grabbing, or the hand of a fighter who is held.
+                    if (p.Timer == 0 || def.Weapon != WeaponId.None || def.Action == FighterAction.Grab || def.Action == FighterAction.Held) continue;
                     def.Weapon = p.Weapon;
                     def.WeaponSupply = p.Supply;
                     def.BurstShots = 0;
@@ -1304,6 +1305,7 @@ public static partial class Simulation
         f.FlurryNext = MoveId.None;
         f.ActionFrame = 0;
         f.HitstunFrames = Math32.Max(f.HitstunFrames, 2);
+        f.ThrownBy = 0;
     }
 
     /// <summary>
@@ -1954,6 +1956,7 @@ public static partial class Simulation
                 ref Fighter f = ref fighters[d];
                 if (!box.Overlaps(Hurtbox(in f, rules.Tuning))) continue; // the touch first: it rules most out
                 if (!f.IsActive || f.Action == FighterAction.Attack || p.IgnoreFighter == d + 1 || f.BucketFrames > 0 || HandsTied(in f)) continue;
+                if (f.Action == FighterAction.Grab || f.Action == FighterAction.Held) continue; // a strongman mid-grab and the fighter in their hands pick nothing up
                 Fix dist = Fix.Abs(f.Position.X - p.Position.X) + Fix.Abs(f.Position.Y + rules.Tuning.Height / 2 - cy);
                 if (best < 0 || dist < bestDist)
                 {

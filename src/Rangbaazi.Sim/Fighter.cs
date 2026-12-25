@@ -20,6 +20,14 @@ public enum FighterAction : byte
 
     Respawning,
     Eliminated,
+
+    // Special powers v1, added last so the older numbers keep their values.
+
+    /// <summary>A strongman's grab: <see cref="Fighter.GrabPhase"/> says which stage (reach, lift, carry, throw).</summary>
+    Grab,
+
+    /// <summary>In a strongman's hands (<see cref="Fighter.HeldBy"/>): no movement of their own, only mashing.</summary>
+    Held,
 }
 
 /// <summary>
@@ -146,6 +154,30 @@ public struct Fighter
     public int StuckWeapon;
     public int StuckTo;
 
+    // The special power (docs/design/special-powers-v1.md, section 1.8): a strongman's grab, lift,
+    // carry and throw. Cleared on a spawn and on a KO; a pair's links are also cleared by the grab pass.
+
+    /// <summary>Frames until the power can be used again.</summary>
+    public int PowerCooldown;
+
+    /// <summary><see cref="Sim.GrabPhase"/>: 0 none, 1 reach, 2 lift, 3 carry, 4 throw (while the action is Grab).</summary>
+    public int GrabPhase;
+
+    /// <summary>1 + the fighter in this one's hands, or 0.</summary>
+    public int Holding;
+
+    /// <summary>1 + the fighter holding this one, or 0.</summary>
+    public int HeldBy;
+
+    /// <summary>On the held fighter: frames left before they break free.</summary>
+    public int GripFrames;
+
+    /// <summary>Frames in which this fighter cannot be grabbed.</summary>
+    public int GrabImmune;
+
+    /// <summary>1 + who threw them, while the throw's hitstun lasts (for the picture); 0 after, or on any other hit.</summary>
+    public int ThrownBy;
+
     public readonly bool IsActive => Action != FighterAction.Respawning && Action != FighterAction.Eliminated;
 
     internal readonly void AddTo(ref StateHasher h)
@@ -200,6 +232,13 @@ public struct Fighter
         h.Add(StuckFrames);
         h.Add(StuckWeapon);
         h.Add(StuckTo);
+        h.Add(PowerCooldown);
+        h.Add(GrabPhase);
+        h.Add(Holding);
+        h.Add(HeldBy);
+        h.Add(GripFrames);
+        h.Add(GrabImmune);
+        h.Add(ThrownBy);
     }
 
     /// <summary>Clears every status: on a spawn, and when the fighter is knocked out.</summary>
@@ -218,5 +257,12 @@ public struct Fighter
         StuckFrames = 0;
         StuckWeapon = 0;
         StuckTo = 0;
+        PowerCooldown = 0;
+        GrabPhase = 0;
+        Holding = 0;
+        HeldBy = 0;
+        GripFrames = 0;
+        GrabImmune = 0;
+        ThrownBy = 0;
     }
 }

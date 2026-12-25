@@ -3,7 +3,7 @@ extends Control
 ## Arena select: a slider of painted arena cards. Swipe or drag the row (it snaps to a card), tap a
 ## card, drag the slider bar underneath, or use the arrows; the card in the middle is the pick.
 ## No drop-down lists: you see every arena as you slide past it. Each card shows the painting with
-## the arena's platforms and hazards drawn over it to scale, and "n / 31" says where you are (rooms
+## the arena's platforms and hazards drawn over it to scale, and "n / 38" says where you are (rooms
 ## v1, fix 29). Opened for practice it also shows the CPU's skill as chips (Easy / Normal / Hard,
 ## fix 28). Android's back and Esc close it through main.gd's back chain.
 
@@ -81,7 +81,7 @@ func _ready() -> void:
 	_owner.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	add_child(_owner)
 
-	# The slider (96 tall, a thumb-sized handle), with "n / 31" at its right end.
+	# The slider (96 tall, a thumb-sized handle), with "n / 38" at its right end.
 	_slider = HSlider.new()
 	_slider.min_value = 0
 	_slider.max_value = maxi(0, _arenas.size() - 1)
@@ -260,7 +260,7 @@ func current_id() -> String:
 	return str(_arenas[clampi(roundi(_target), 0, _arenas.size() - 1)]["id"])
 
 
-## "n / 31": where the pick is in the row.
+## "n / 38": where the pick is in the row.
 func count_text() -> String:
 	return "%d / %d" % [clampi(roundi(_target), 0, maxi(0, _arenas.size() - 1)) + 1, _arenas.size()]
 

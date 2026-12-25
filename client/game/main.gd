@@ -750,7 +750,7 @@ func _open_help() -> void:
 			+ "Right thumb: Kick, Jump, Heavy, Dodge and Combo. Each is named before your first match."
 	else:
 		_help_controls.text = "A / D or the arrows move   Space, W or Up jump (twice)   J or Z Kick: attack or use your weapon\n" \
-			+ "K or X Heavy (W + K leaps back)   L or C Dodge   I Combo (a flurry)   U or V Throw your weapon   Esc pause"
+			+ "K or X Heavy (W + K leaps back)   L or C Dodge   I Combo (a flurry)   U or V Throw your weapon (with Veer's or Dewashish's moves: grab)   Esc pause"
 		if not Input.get_connected_joypads().is_empty():
 			_help_controls.text += "\nGamepad: stick or d-pad move   A jump   X Kick   Y Heavy   RB Dodge   B Combo   LB Throw   Start pause"
 	_help_callouts.visible = touch
@@ -961,6 +961,8 @@ func _restart_practice() -> void:
 			_cpu_character = ids[_rng.randi_range(0, ids.size() - 1)]
 		# Each fighter's own weapon hits a little harder for them.
 		_rules.signatures = PackedInt32Array([Weapons.signature_for(ArtLibrary.look(GameSettings.character)), Weapons.signature_for(_cpu_character)])
+		# The special power comes with a fighter's moves (special powers v1): the strongmen grab and throw.
+		_rules.powers = PackedInt32Array([Powers.for_fighter(GameSettings.character), Powers.for_fighter(_cpu_character)])
 	_rules.guts = _guts
 	var match_seed: int = SceneSmoke.SEED if _smoke != null else _rng.randi()
 	_state = Simulation.create_initial_state(_rules, PLAYERS, match_seed)
@@ -976,6 +978,12 @@ func _restart_royale() -> void:
 	var ids: Array = ArtLibrary.fighters().map(func(f: Dictionary) -> String: return str(f["id"]))
 	ids.erase(ArtLibrary.look(GameSettings.character))
 	var cast := PackedStringArray([GameSettings.character])
+	if _bench != null:
+		# The frame-rate test can name who is in the match (PhoneBench.cast: you, then the first CPUs).
+		for k in range(1, _bench.cast.size()):
+			if cast.size() < count:
+				cast.append(_bench.cast[k])
+				ids.erase(_bench.cast[k])
 	var pool := ids.duplicate()
 	while cast.size() < count:
 		if pool.is_empty():
@@ -983,12 +991,14 @@ func _restart_royale() -> void:
 		cast.append(str(pool.pop_at(_rng.randi_range(0, pool.size() - 1))))
 	_royale_cast = cast
 	var signatures := PackedInt32Array()
+	var powers := PackedInt32Array() # special powers v1: by each fighter's moves
 	for id in cast:
 		signatures.append(Weapons.signature_for(ArtLibrary.look(id)))
+		powers.append(Powers.for_fighter(id))
 	var stage := StageDefinition.by_id(GameSettings.arena, StageDefinition.SIZE_BIG)
 	if stage == null:
 		stage = StageDefinition.by_id("rooftops", StageDefinition.SIZE_BIG)
-	_rules = MatchRules.battle_royale(stage, GameSettings.royale_lives, signatures)
+	_rules = MatchRules.battle_royale(stage, GameSettings.royale_lives, signatures, PackedInt32Array(), powers)
 	_rules.guts = _guts
 	_inputs = PackedInt32Array()
 	_inputs.resize(count)
@@ -2028,8 +2038,10 @@ func _refresh() -> void:
 	# ...and its charges, Dodge's cooldown and the recovery (TouchControls.show_fighter: reading only).
 	# A recovery only counts towards dropping the Up + Heavy prompt when a person did it on the touch
 	# controls (not a CPU, Auto play or the smoke test, which would also write the settings file).
-	_touch.show_fighter(shown.fighters[mine] if shown != null and mine >= 0 and mine < shown.fighters.size() else null, _arena.rules,
-		_smoke == null and not _auto and _touch.visible)
+	# A strongman's Throw button is Grab, then Throw (special powers v1).
+	var mine_shown := shown != null and mine >= 0 and mine < shown.fighters.size()
+	_touch.show_fighter(shown.fighters[mine] if mine_shown else null, _arena.rules,
+		_smoke == null and not _auto and _touch.visible, _arena.rules.power_of(mine) if mine_shown and _arena.rules != null else Powers.NONE)
 	# ...and the phone buzzes for that fighter's hits, knock-outs and pick-ups (CombatHaptics; with
 	# two people at one keyboard nobody is "you").
 	if _smoke == null and GameSettings.haptics:

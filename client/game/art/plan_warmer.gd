@@ -11,11 +11,14 @@ extends RefCounted
 ## is still worked out when it is drawn, as it is where there are no threads (some browsers).
 
 ## The clips a brawl shows most, the commonest first. A round goes over the whole cast before the
-## next one starts. Together about 540 frames a fighter.
+## next one starts. Together about 600 frames a fighter (130 more for a strongman).
 const ROUNDS := [
 	["idle", "run_start", "run_loop", "skid_stop", "ground_jump", "rising", "apex", "falling_loop", "land_soft"],
 	["side_heavy", "jab", "neutral_heavy", "launch_tumble", "react_pop", "react_pop_back"],
 	["react_slam", "air_jump", "dodge_spot", "react_slam_back", "land_hard", "dodge_dash", "turn_around"],
+	# The special power: the strongmen's four clips (skipped for a fighter whose moves have none),
+	# and held and thrown for anyone they catch.
+	["special_grab", "special_lift", "special_carry", "special_throw", "held", "thrown"],
 ]
 
 var _jobs: Array = []           # [character id, clips]

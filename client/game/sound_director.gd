@@ -129,6 +129,11 @@ class Seen:
 	var odd_shot := false
 	var bucket := 0
 	var flat := false
+	var grab_phase := 0 # special powers v1
+	var holding := 0
+	var held_by := 0
+	var grip := 0
+	var thrown := false
 
 	func take(f: Fighter) -> void:
 		action = f.action
@@ -148,6 +153,11 @@ class Seen:
 		dot = f.dot_frames
 		bucket = f.bucket_frames
 		flat = FighterPainter.is_flat(f)
+		grab_phase = f.grab_phase
+		holding = f.holding
+		held_by = f.held_by
+		grip = f.grip_frames
+		thrown = f.thrown_by != 0
 
 
 func _ready() -> void:
@@ -232,13 +242,39 @@ func set_suspended(on: bool) -> void:
 		_ambience.volume_db = -30.0
 
 
+## Art pack v11 brought eight fighters and eight arenas and no sound. Until they have their own,
+## each borrows another's: a fighter its footstep, whoosh and victory jingle, an arena (by its art
+## folder) its music and ambience. The new Harsh is among them: the monkey's own sounds, which his
+## id used to name, are gone from client/audio (tools/import_audio.py, DROPPED). Take an entry out
+## when its own files arrive.
+const FIGHTER_SOUNDS := {
+	"veer": "sarthak", "dewashish": "siraj", "harsh": "devanshu", "sanjana": "artha",
+	"shalini": "akmal", "shruti": "manish", "raj": "rajat", "jisoo": "rishabh",
+}
+const ARENA_SOUNDS := {
+	"veer": "siraj", "dewashish": "unnati", "harsh": "devanshu", "sanjana": "simran",
+	"shalini": "akmal", "shruti": "manish", "raj": "ankit", "jisoo": "faizal",
+}
+
+
+## The fighter whose footstep, whoosh and jingle this one (or a mixed fighter's head) uses.
+static func fighter_sounds(character: String) -> String:
+	var id := ArtLibrary.look(character)
+	return str(FIGHTER_SOUNDS.get(id, id))
+
+
+## The art folder whose music and ambience an arena uses.
+static func arena_sounds(folder: String) -> String:
+	return str(ARENA_SOUNDS.get(folder, folder))
+
+
 ## Sets the background: "menu", or an arena's art folder (its music and ambience). Restarts the
 ## loops only when the place changes.
 func set_scene(scene: String) -> void:
 	if scene == _scene:
 		return
 	_scene = scene
-	var folder := "shahn" if scene == "menu" else scene
+	var folder := "shahn" if scene == "menu" else arena_sounds(scene)
 	_loop(_music, "res://audio/music/%s.wav" % folder)
 	if scene == "menu":
 		_ambience.stop()
@@ -433,7 +469,7 @@ func _cheer(character: String, volume_db: float) -> void:
 		trace.append("cheer")
 	if suspended or _jingle == null:
 		return
-	var stream := _stream("res://audio/cheer/%s.wav" % ArtLibrary.look(character))
+	var stream := _stream("res://audio/cheer/%s.wav" % fighter_sounds(character))
 	if stream == null:
 		return
 	_jingle.stop()
@@ -464,7 +500,7 @@ func _foley_at(character: String, kind: String, pool: int, volume_db: float, pit
 		_foley[kind] = {}
 	var by_character: Dictionary = _foley[kind]
 	if not by_character.has(character):
-		by_character[character] = _stream("res://audio/foley/%s.%s.wav" % [ArtLibrary.look(character), kind])
+		by_character[character] = _stream("res://audio/foley/%s.%s.wav" % [fighter_sounds(character), kind])
 	_start(by_character[character], pool, volume_db, pitch, pan)
 
 
@@ -871,8 +907,11 @@ func _watch(state: GameState, i: int, characters: PackedStringArray, is_you: boo
 				if speed > LAUNCH_SPEED:
 					var fast := clampf((speed - LAUNCH_SPEED) / 0.4, 0.0, 1.0)
 					_emit("launch", Pool.MAIN, near - 4.0 + 4.0 * fast, lerpf(1.15, 0.75, fast), pan)
+		_watch_power(f, s, who, is_you, near, pan, state.frame)
 		if f.action == Fighter.Action.STUNNED and s.action != Fighter.Action.STUNNED:
-			if f.stun_weapon == 0:
+			if f.stun_weapon == 0 and s.holding > 0:
+				pass # their catch broke free: _watch_power's pop, not a parry's ring
+			elif f.stun_weapon == 0:
 				_emit("parry", Pool.MAIN, near + 2.0, 1.0, pan)
 				_emit("ting", Pool.MAIN, near - 3.0, 1.2, pan)
 			elif FighterPainter.is_flat(f):
@@ -944,6 +983,35 @@ func _watch(state: GameState, i: int, characters: PackedStringArray, is_you: boo
 
 ## A hit's sounds: the sample pitched and levelled by strength, a body under a middling one, the
 ## big hit and a low drop under a heavy one, an edge for a shot, a ring for a sweet spot.
+## The special power's sounds (special powers v1, section 4), from sounds the game already has:
+## the reach is a low swish; the catch a clap of hands (the pick-up) on a thud; the lift a low
+## whoosh; each carried step a soft footfall; the throw a heavy swish (its launch whoosh comes with
+## the hit, as for any launch); breaking free a pop and a boing; and each mash that counted a tick
+## for the one who is held. Read from the grab's stage and who holds whom, which a room is sent.
+func _watch_power(f: Fighter, s: Seen, who: String, is_you: bool, near: float, pan: float, frame: int) -> void:
+	if f.grab_phase != s.grab_phase:
+		match f.grab_phase:
+			Powers.PHASE_REACH:
+				_foley_at(who, "swish", Pool.MAIN, near - 1.0, randf_range(0.6, 0.66), pan)
+			Powers.PHASE_LIFT:
+				_emit("pickup", Pool.MAIN, near, 0.8, pan)
+				_emit("thud", Pool.MAIN, near - 2.0, 1.1, pan)
+				_emit("whoosh", Pool.MAIN, near - 5.0, 0.7, pan)
+			Powers.PHASE_THROW:
+				_foley_at(who, "swish", Pool.MAIN, near + 1.0, randf_range(0.52, 0.58), pan)
+	elif f.grab_phase == Powers.PHASE_CARRY and f.grounded and f.pos_x != s.x and frame % CARRY_STEP == 0:
+		_emit("land", Pool.LOW, near - 8.0, randf_range(0.7, 0.8), pan)
+	if s.holding > 0 and f.holding == 0 and f.action == Fighter.Action.STUNNED and f.stun_weapon == 0:
+		_emit("pop", Pool.MAIN, near, 0.9, pan)
+		_emit("boing", Pool.MAIN, near - 3.0, 1.2, pan)
+	# Each press that counted takes Powers.MASH_FRAMES off the grip, over the one a frame it loses anyway.
+	if is_you and f.held_by != 0 and s.held_by == f.held_by and s.grip - f.grip_frames >= Powers.MASH_FRAMES / 2:
+		_emit("tick", Pool.LOW, -5.0, randf_range(1.3, 1.5))
+
+
+const CARRY_STEP := 20 # frames between a carrier's footfalls
+
+
 func _hit(f: Fighter, s: Seen, is_you: bool, near: float, pan: float) -> void:
 	var strength := hit_strength(f.hit_stop, f.josh - s.josh)
 	var level := near - 4.0 + 6.0 * strength

@@ -6,17 +6,21 @@ extends SceneTree
 ## CPUs and starts. Then, in real time (60 ticks a second): the guest holds right and must move
 ## right, both must see the same 5 fighters and frames from the server, the guest's auto play must
 ## press buttons and attack over ten seconds, a quick-chat line must
-## reach the host, and the host ends the match, which must bring both back to the lobby.
+## reach the host, the host's Veer must walk up to someone and grab them (special powers v1: the
+## grab and the throw are read from the guest's frames), and the host ends the match, which must bring both back to the lobby.
 ## Exit code 0 = pass.
 
-const TIMEOUT_MS := 60_000
+const TIMEOUT_MS := 100_000 # the grab step alone may take 30 s
 
 
 func _initialize() -> void:
 	var rng := RandomNumberGenerator.new()
 	rng.randomize()
 	var room := "RE%04d" % rng.randi_range(0, 9999)
-	var host := RoomSession.new(room, true, 10, "Host")
+	var host := RoomSession.new(room, true, 10, "Host", "veer") # a strongman: the grab step below
+	var grab_ticks := 0
+	var caught := -1
+	var thrown := false
 	var guest: RoomSession = null
 	var started := Time.get_ticks_msec()
 	var next_tick := started
@@ -28,7 +32,7 @@ func _initialize() -> void:
 	var auto_ticks := 0
 	var auto_pressed := 0
 	var auto_attacks := 0
-	print("room e2e: %s" % RoomSession.url_for_room(room, true, 10, "Host"))
+	print("room e2e: %s" % RoomSession.url_for_room(room, true, 10, "Host", "veer"))
 
 	while result == "":
 		var now := Time.get_ticks_msec()
@@ -41,7 +45,7 @@ func _initialize() -> void:
 			guest_buttons = guest.autopilot_buttons(SparringBot.Level.NORMAL)
 			auto_pressed += 1 if guest_buttons != 0 else 0
 			auto_attacks += 1 if (guest_buttons & (Buttons.LIGHT | Buttons.HEAVY)) != 0 else 0
-		host.tick(Buttons.NONE)
+		host.tick(_chase(host, grab_ticks) if step == "grab" else Buttons.NONE)
 		if guest != null:
 			guest.tick(guest_buttons)
 		if host.phase == RoomSession.Phase.ENDED or (guest != null and guest.phase == RoomSession.Phase.ENDED):
@@ -102,7 +106,29 @@ func _initialize() -> void:
 					if str(line["text"]) != RoomSession.PHRASES[0] or int(line["fighter"]) != 1:
 						result = "FAIL chat arrived as %s" % str(line)
 						break
-					step = "weapons"
+					step = "grab"
+			"grab":
+				# Special powers v1 (protocol 13): the host plays Veer, walks up to someone and presses
+				# Throw; the grab, who holds whom and the throw reach the guest in the STATE frames.
+				grab_ticks += 1
+				if host.rules.power_of(0) != Powers.PRESS or guest.rules.power_of(0) != Powers.PRESS or guest.rules.power_of(1) != Powers.NONE:
+					result = "FAIL the host's Veer has power %d here and %d on the guest's side" % [host.rules.power_of(0), guest.rules.power_of(0)]
+					break
+				var veer := guest.state.fighters[0]
+				if caught < 0 and veer.holding > 0:
+					caught = veer.holding - 1
+					var held := guest.state.fighters[caught]
+					if veer.action != Fighter.Action.GRAB or held.action != Fighter.Action.HELD or held.held_by != 1 or held.grip_frames <= 0:
+						result = "FAIL the guest sees a grab as action %d holding %d, the held fighter as action %d held by %d with grip %d" % [
+							veer.action, veer.holding, held.action, held.held_by, held.grip_frames]
+						break
+				if caught >= 0 and guest.state.fighters[caught].thrown_by != 0:
+					thrown = true
+				if caught >= 0 and (thrown or (veer.holding == 0 and veer.action != Fighter.Action.GRAB)):
+					step = "weapons" # thrown, or they broke free or were knocked loose: the grab was seen
+				elif grab_ticks > 30 * 60:
+					result = "FAIL Veer caught nobody in 30 s"
+					break
 			"weapons":
 				# Prop Boxes drop within seconds and reach every client in the STATE frames.
 				for prop in guest.state.props:
@@ -122,5 +148,40 @@ func _initialize() -> void:
 		if guest != null:
 			guest.tick(0)
 		OS.delay_msec(10)
+	if result.begins_with("PASS"):
+		result += "; Veer grabbed fighter %d (%s)" % [caught, "and threw them" if thrown else "who got loose"]
 	print("ROOM E2E " + result)
 	quit(0 if result.begins_with("PASS") else 1)
+
+
+## The host's buttons for the grab step: walk up to the nearest fighter who can be caught, face
+## them, and press Throw (a press every other tick, so the server sees presses); with someone in
+## the hands, Throw again once they are overhead.
+func _chase(host: RoomSession, ticks: int) -> int:
+	if host.state == null or host.my_fighter < 0:
+		return Buttons.NONE
+	var me := host.state.fighters[host.my_fighter]
+	if me.action == Fighter.Action.GRAB:
+		return Buttons.DROP_WEAPON if me.grab_phase == Powers.PHASE_CARRY and ticks % 2 == 0 else Buttons.NONE
+	var best := -1
+	var best_d := 1 << 60
+	for i in host.state.fighters.size():
+		var f := host.state.fighters[i]
+		if i == host.my_fighter or not f.is_active():
+			continue
+		var d := absi(f.pos_x - me.pos_x) + 3 * absi(f.pos_y - me.pos_y)
+		if d < best_d:
+			best_d = d
+			best = i
+	if best < 0:
+		return Buttons.NONE
+	var target := host.state.fighters[best]
+	var dx := target.pos_x - me.pos_x
+	var buttons := Buttons.RIGHT if dx > 0 else Buttons.LEFT
+	if absi(dx) < Fx.ratio(6, 10):
+		buttons = Buttons.NONE if (dx > 0) == (me.facing > 0) else buttons
+	if target.pos_y > me.pos_y + Fx.ONE and me.grounded and ticks % 30 == 0:
+		buttons |= Buttons.JUMP
+	if absi(dx) < Fx.ratio(12, 10) and absi(target.pos_y - me.pos_y) < Fx.ONE and me.power_cooldown == 0 and ticks % 2 == 0:
+		buttons |= Buttons.DROP_WEAPON
+	return buttons

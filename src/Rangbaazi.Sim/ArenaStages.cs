@@ -6,7 +6,7 @@ using Rangbaazi.Sim.FixedMath;
 namespace Rangbaazi.Sim;
 
 /// <summary>
-/// The 31 arena stages (one per fighter's home arena), converted from the art pack's layouts at
+/// The 38 arena stages (one per fighter's home arena), converted from the art pack's layouts at
 /// 40 px per metre. Same numbers as client/sim/arena_stages.gd.
 /// </summary>
 public static class ArenaStages
@@ -292,6 +292,30 @@ public static class ArenaStages
             new Hazard(HazardKind.Launch, new FixRect(Fix.FromRatio(-437, 40), Fix.FromRatio(257, 40), Fix.FromRatio(-61, 8), Fix.FromRatio(337, 40)), 1), // lift
             new Hazard(HazardKind.Push, new FixRect(Fix.FromRatio(-327, 200), Fix.FromRatio(21, 2), Fix.FromRatio(333, 200), Fix.FromRatio(25, 2)), -1), // water
         } },
+        // Strongman Mela (dewashish)
+        new StageDefinition { Id = "dewashish", SpawnPoints = Spawns, BlastZone = Blast, Platforms = new[]
+        {
+            new FixRect(Fix.FromInt(-16), Fix.FromRatio(-11, 10), Fix.FromInt(16), Fix.FromInt(0)), // floor
+            new FixRect(Fix.FromRatio(-67, 5), Fix.FromRatio(67, 20), Fix.FromRatio(-93, 20), Fix.FromInt(4)), // lower
+            new FixRect(Fix.FromRatio(189, 40), Fix.FromRatio(39, 10), Fix.FromRatio(267, 20), Fix.FromRatio(91, 20)), // middle
+            new FixRect(Fix.FromRatio(-29, 2), Fix.FromRatio(63, 8), Fix.FromRatio(-233, 40), Fix.FromRatio(341, 40)), // upper
+            new FixRect(Fix.FromRatio(21, 8), Fix.FromRatio(339, 40), Fix.FromRatio(117, 10), Fix.FromRatio(73, 8)), // far
+            new FixRect(Fix.FromRatio(-74, 5), Fix.FromRatio(61, 40), Fix.FromRatio(-239, 20), Fix.FromRatio(79, 40)), // step1
+            new FixRect(Fix.FromRatio(-249, 40), Fix.FromRatio(81, 40), Fix.FromRatio(-27, 8), Fix.FromRatio(99, 40)), // step2
+            new FixRect(Fix.FromRatio(63, 40), Fix.FromRatio(77, 40), Fix.FromRatio(177, 40), Fix.FromRatio(19, 8)), // step3
+            new FixRect(Fix.FromRatio(23, 2), Fix.FromRatio(33, 20), Fix.FromRatio(287, 20), Fix.FromRatio(21, 10)), // step4
+            new FixRect(Fix.FromRatio(-57, 4), Fix.FromRatio(117, 20), Fix.FromRatio(-57, 5), Fix.FromRatio(63, 10)), // step5
+            new FixRect(Fix.FromRatio(39, 5), Fix.FromRatio(25, 4), Fix.FromRatio(213, 20), Fix.FromRatio(67, 10)), // step6
+            new FixRect(Fix.FromRatio(-35, 8), Fix.FromRatio(59, 10), Fix.FromRatio(-61, 40), Fix.FromRatio(127, 20)), // step7
+            new FixRect(Fix.FromRatio(11, 20), Fix.FromRatio(233, 40), Fix.FromRatio(17, 5), Fix.FromRatio(251, 40)), // step8
+            new FixRect(Fix.FromRatio(-417, 40), Fix.FromRatio(397, 40), Fix.FromRatio(-303, 40), Fix.FromRatio(83, 8)), // step9
+            new FixRect(Fix.FromRatio(493, 40), Fix.FromRatio(379, 40), Fix.FromRatio(607, 40), Fix.FromRatio(397, 40)), // step10
+        }, Hazards = new[]
+        {
+            new Hazard(HazardKind.Hit, new FixRect(Fix.FromRatio(-427, 40), Fix.FromInt(4), Fix.FromRatio(-59, 8), Fix.FromInt(6)), 1), // bell
+            new Hazard(HazardKind.Launch, new FixRect(Fix.FromRatio(33, 4), Fix.FromRatio(91, 20), Fix.FromRatio(231, 20), Fix.FromRatio(131, 20)), -1), // hay
+            new Hazard(HazardKind.Launch, new FixRect(Fix.FromRatio(11, 2), Fix.FromRatio(73, 8), Fix.FromRatio(44, 5), Fix.FromRatio(89, 8)), -1), // bounce
+        } },
         // Tracking Yard (faiz)
         new StageDefinition { Id = "faiz", SpawnPoints = Spawns, BlastZone = Blast, Platforms = new[]
         {
@@ -340,29 +364,53 @@ public static class ArenaStages
             new Hazard(HazardKind.Hit, new FixRect(Fix.FromRatio(17, 2), Fix.FromRatio(13, 2), Fix.FromRatio(59, 5), Fix.FromRatio(17, 2)), -1), // glass
             new Hazard(HazardKind.Push, new FixRect(Fix.FromRatio(-181, 100), Fix.FromRatio(21, 2), Fix.FromRatio(149, 100), Fix.FromRatio(25, 2)), 1), // gust
         } },
-        // Laughing Ring (harsh)
+        // Rush-Hour Flyover (harsh)
         new StageDefinition { Id = "harsh", SpawnPoints = Spawns, BlastZone = Blast, Platforms = new[]
         {
             new FixRect(Fix.FromInt(-16), Fix.FromRatio(-11, 10), Fix.FromInt(16), Fix.FromInt(0)), // floor
-            new FixRect(Fix.FromRatio(-581, 40), Fix.FromRatio(141, 40), Fix.FromRatio(-231, 40), Fix.FromRatio(167, 40)), // lower
-            new FixRect(Fix.FromRatio(231, 40), Fix.FromRatio(237, 40), Fix.FromRatio(581, 40), Fix.FromRatio(263, 40)), // middle
-            new FixRect(Fix.FromRatio(-211, 40), Fix.FromRatio(197, 20), Fix.FromRatio(169, 40), Fix.FromRatio(21, 2)), // upper
-            new FixRect(Fix.FromRatio(-31, 2), Fix.FromRatio(37, 40), Fix.FromRatio(-51, 4), Fix.FromRatio(11, 8)), // l1
-            new FixRect(Fix.FromRatio(-113, 8), Fix.FromRatio(23, 10), Fix.FromRatio(-89, 8), Fix.FromRatio(11, 4)), // l2
-            new FixRect(Fix.FromRatio(-93, 20), Fix.FromRatio(97, 20), Fix.FromRatio(-33, 20), Fix.FromRatio(53, 10)), // c1
-            new FixRect(Fix.FromRatio(1, 4), Fix.FromRatio(121, 20), Fix.FromRatio(13, 4), Fix.FromRatio(13, 2)), // c2
-            new FixRect(Fix.FromInt(12), Fix.FromRatio(37, 40), Fix.FromInt(15), Fix.FromRatio(11, 8)), // r1
-            new FixRect(Fix.FromRatio(85, 8), Fix.FromRatio(23, 10), Fix.FromRatio(109, 8), Fix.FromRatio(11, 4)), // r2
-            new FixRect(Fix.FromRatio(37, 4), Fix.FromRatio(147, 40), Fix.FromRatio(49, 4), Fix.FromRatio(33, 8)), // r3
-            new FixRect(Fix.FromRatio(351, 40), Fix.FromRatio(61, 8), Fix.FromRatio(461, 40), Fix.FromRatio(323, 40)), // r4
-            new FixRect(Fix.FromRatio(211, 40), Fix.FromRatio(357, 40), Fix.FromRatio(321, 40), Fix.FromRatio(75, 8)), // r5
-            new FixRect(Fix.FromRatio(-321, 40), Fix.FromRatio(229, 40), Fix.FromRatio(-221, 40), Fix.FromRatio(247, 40)), // l3
-            new FixRect(Fix.FromRatio(-271, 40), Fix.FromRatio(317, 40), Fix.FromRatio(-171, 40), Fix.FromRatio(67, 8)), // l4
+            new FixRect(Fix.FromRatio(-283, 20), Fix.FromRatio(31, 8), Fix.FromRatio(-93, 20), Fix.FromRatio(181, 40)), // lower
+            new FixRect(Fix.FromRatio(-47, 20), Fix.FromRatio(167, 40), Fix.FromRatio(143, 20), Fix.FromRatio(193, 40)), // middle
+            new FixRect(Fix.FromRatio(22, 5), Fix.FromRatio(177, 20), Fix.FromRatio(139, 10), Fix.FromRatio(19, 2)), // upper
+            new FixRect(Fix.FromRatio(-171, 20), Fix.FromRatio(173, 20), Fix.FromRatio(19, 20), Fix.FromRatio(93, 10)), // far
+            new FixRect(Fix.FromRatio(-119, 8), Fix.FromRatio(8, 5), Fix.FromRatio(-481, 40), Fix.FromRatio(41, 20)), // step1
+            new FixRect(Fix.FromRatio(-37, 8), Fix.FromRatio(79, 40), Fix.FromRatio(-71, 40), Fix.FromRatio(97, 40)), // step2
+            new FixRect(Fix.FromRatio(247, 40), Fix.FromRatio(71, 40), Fix.FromRatio(361, 40), Fix.FromRatio(89, 40)), // step3
+            new FixRect(Fix.FromRatio(207, 20), Fix.FromRatio(127, 40), Fix.FromRatio(66, 5), Fix.FromRatio(29, 8)), // step4
+            new FixRect(Fix.FromRatio(203, 20), Fix.FromRatio(29, 5), Fix.FromInt(13), Fix.FromRatio(25, 4)), // step5
+            new FixRect(Fix.FromInt(4), Fix.FromRatio(271, 40), Fix.FromRatio(137, 20), Fix.FromRatio(289, 40)), // step6
+            new FixRect(Fix.FromRatio(-127, 40), Fix.FromRatio(33, 5), Fix.FromRatio(-13, 40), Fix.FromRatio(141, 20)), // step7
+            new FixRect(Fix.FromRatio(-101, 8), Fix.FromRatio(257, 40), Fix.FromRatio(-391, 40), Fix.FromRatio(55, 8)), // step8
+            new FixRect(Fix.FromRatio(-549, 40), Fix.FromRatio(87, 10), Fix.FromRatio(-87, 8), Fix.FromRatio(183, 20)), // step9
+            new FixRect(Fix.FromRatio(47, 40), Fix.FromRatio(199, 20), Fix.FromRatio(161, 40), Fix.FromRatio(52, 5)), // step10
         }, Hazards = new[]
         {
-            new Hazard(HazardKind.Push, new FixRect(Fix.FromRatio(-93, 8), Fix.FromRatio(167, 40), Fix.FromRatio(-333, 40), Fix.FromRatio(247, 40)), 1), // banana
-            new Hazard(HazardKind.Launch, new FixRect(Fix.FromRatio(347, 40), Fix.FromRatio(263, 40), Fix.FromRatio(479, 40), Fix.FromRatio(343, 40)), -1), // swing
-            new Hazard(HazardKind.Launch, new FixRect(Fix.FromRatio(-397, 200), Fix.FromRatio(21, 2), Fix.FromRatio(263, 200), Fix.FromRatio(25, 2)), 1), // spring
+            new Hazard(HazardKind.Push, new FixRect(Fix.FromRatio(-47, 5), Fix.FromRatio(181, 40), Fix.FromRatio(-61, 10), Fix.FromRatio(261, 40)), 1), // conveyor
+            new Hazard(HazardKind.Launch, new FixRect(Fix.FromRatio(-3, 8), Fix.FromRatio(193, 40), Fix.FromRatio(117, 40), Fix.FromRatio(273, 40)), -1), // spring
+            new Hazard(HazardKind.Push, new FixRect(Fix.FromRatio(15, 2), Fix.FromRatio(19, 2), Fix.FromRatio(54, 5), Fix.FromRatio(23, 2)), -1), // gust
+        } },
+        // Neon Tag Arena (jisoo)
+        new StageDefinition { Id = "jisoo", SpawnPoints = Spawns, BlastZone = Blast, Platforms = new[]
+        {
+            new FixRect(Fix.FromInt(-16), Fix.FromRatio(-11, 10), Fix.FromInt(16), Fix.FromInt(0)), // floor
+            new FixRect(Fix.FromRatio(-64, 5), Fix.FromRatio(18, 5), Fix.FromRatio(-17, 5), Fix.FromRatio(17, 4)), // lower
+            new FixRect(Fix.FromRatio(17, 5), Fix.FromRatio(18, 5), Fix.FromRatio(64, 5), Fix.FromRatio(17, 4)), // middle
+            new FixRect(Fix.FromRatio(-151, 10), Fix.FromRatio(331, 40), Fix.FromRatio(-251, 40), Fix.FromRatio(357, 40)), // upper
+            new FixRect(Fix.FromRatio(251, 40), Fix.FromRatio(331, 40), Fix.FromRatio(151, 10), Fix.FromRatio(357, 40)), // far
+            new FixRect(Fix.FromRatio(-309, 20), Fix.FromRatio(33, 20), Fix.FromRatio(-63, 5), Fix.FromRatio(21, 10)), // step1
+            new FixRect(Fix.FromRatio(-65, 8), Fix.FromRatio(27, 20), Fix.FromRatio(-211, 40), Fix.FromRatio(9, 5)), // step2
+            new FixRect(Fix.FromRatio(53, 10), Fix.FromRatio(27, 20), Fix.FromRatio(163, 20), Fix.FromRatio(9, 5)), // step3
+            new FixRect(Fix.FromRatio(63, 5), Fix.FromRatio(33, 20), Fix.FromRatio(309, 20), Fix.FromRatio(21, 10)), // step4
+            new FixRect(Fix.FromInt(-15), Fix.FromRatio(247, 40), Fix.FromRatio(-243, 20), Fix.FromRatio(53, 8)), // step5
+            new FixRect(Fix.FromRatio(243, 20), Fix.FromRatio(247, 40), Fix.FromInt(15), Fix.FromRatio(53, 8)), // step6
+            new FixRect(Fix.FromRatio(-111, 20), Fix.FromRatio(127, 20), Fix.FromRatio(-27, 10), Fix.FromRatio(34, 5)), // step7
+            new FixRect(Fix.FromRatio(27, 10), Fix.FromRatio(127, 20), Fix.FromRatio(111, 20), Fix.FromRatio(34, 5)), // step8
+            new FixRect(Fix.FromRatio(-47, 10), Fix.FromRatio(181, 20), Fix.FromRatio(-37, 20), Fix.FromRatio(19, 2)), // step9
+            new FixRect(Fix.FromRatio(37, 20), Fix.FromRatio(181, 20), Fix.FromRatio(47, 10), Fix.FromRatio(19, 2)), // step10
+        }, Hazards = new[]
+        {
+            new Hazard(HazardKind.Hit, new FixRect(Fix.FromRatio(-171, 20), Fix.FromRatio(17, 4), Fix.FromRatio(-21, 4), Fix.FromRatio(25, 4)), 1), // laser
+            new Hazard(HazardKind.Hit, new FixRect(Fix.FromRatio(21, 4), Fix.FromRatio(17, 4), Fix.FromRatio(171, 20), Fix.FromRatio(25, 4)), -1), // phase
+            new Hazard(HazardKind.Hit, new FixRect(Fix.FromRatio(361, 40), Fix.FromRatio(357, 40), Fix.FromRatio(493, 40), Fix.FromRatio(437, 40)), -1), // mirror
         } },
         // Rangbaazi Grand Finale (maaz)
         new StageDefinition { Id = "maaz", SpawnPoints = Spawns, BlastZone = Blast, Platforms = new[]
@@ -435,6 +483,30 @@ public static class ArenaStages
             new Hazard(HazardKind.Hit, new FixRect(Fix.FromRatio(61, 8), Fix.FromRatio(167, 40), Fix.FromRatio(437, 40), Fix.FromRatio(247, 40)), -1), // laser
             new Hazard(HazardKind.Hit, new FixRect(Fix.FromRatio(-423, 40), Fix.FromRatio(263, 40), Fix.FromRatio(-291, 40), Fix.FromRatio(343, 40)), 1), // shutter
             new Hazard(HazardKind.Push, new FixRect(Fix.FromRatio(-397, 200), Fix.FromRatio(21, 2), Fix.FromRatio(263, 200), Fix.FromRatio(25, 2)), 1), // vine
+        } },
+        // Balloon Shooting Gallery (raj)
+        new StageDefinition { Id = "raj", SpawnPoints = Spawns, BlastZone = Blast, Platforms = new[]
+        {
+            new FixRect(Fix.FromInt(-16), Fix.FromRatio(-11, 10), Fix.FromInt(16), Fix.FromInt(0)), // floor
+            new FixRect(Fix.FromRatio(-303, 20), Fix.FromRatio(159, 40), Fix.FromRatio(-233, 40), Fix.FromRatio(37, 8)), // lower
+            new FixRect(Fix.FromRatio(233, 40), Fix.FromRatio(159, 40), Fix.FromRatio(303, 20), Fix.FromRatio(37, 8)), // middle
+            new FixRect(Fix.FromRatio(-101, 10), Fix.FromRatio(17, 2), Fix.FromRatio(-13, 20), Fix.FromRatio(183, 20)), // upper
+            new FixRect(Fix.FromRatio(13, 20), Fix.FromRatio(17, 2), Fix.FromRatio(101, 10), Fix.FromRatio(183, 20)), // far
+            new FixRect(Fix.FromRatio(-55, 4), Fix.FromRatio(7, 4), Fix.FromRatio(-109, 10), Fix.FromRatio(11, 5)), // step1
+            new FixRect(Fix.FromRatio(-131, 20), Fix.FromRatio(41, 20), Fix.FromRatio(-37, 10), Fix.FromRatio(5, 2)), // step2
+            new FixRect(Fix.FromRatio(37, 10), Fix.FromRatio(41, 20), Fix.FromRatio(131, 20), Fix.FromRatio(5, 2)), // step3
+            new FixRect(Fix.FromRatio(109, 10), Fix.FromRatio(7, 4), Fix.FromRatio(55, 4), Fix.FromRatio(11, 5)), // step4
+            new FixRect(Fix.FromInt(-15), Fix.FromRatio(263, 40), Fix.FromRatio(-243, 20), Fix.FromRatio(281, 40)), // step5
+            new FixRect(Fix.FromRatio(-57, 8), Fix.FromRatio(129, 20), Fix.FromRatio(-171, 40), Fix.FromRatio(69, 10)), // step6
+            new FixRect(Fix.FromRatio(171, 40), Fix.FromRatio(129, 20), Fix.FromRatio(57, 8), Fix.FromRatio(69, 10)), // step7
+            new FixRect(Fix.FromRatio(243, 20), Fix.FromRatio(263, 40), Fix.FromInt(15), Fix.FromRatio(281, 40)), // step8
+            new FixRect(Fix.FromRatio(-57, 4), Fix.FromRatio(389, 40), Fix.FromRatio(-57, 5), Fix.FromRatio(407, 40)), // step9
+            new FixRect(Fix.FromRatio(57, 5), Fix.FromRatio(389, 40), Fix.FromRatio(57, 4), Fix.FromRatio(407, 40)), // step10
+        }, Hazards = new[]
+        {
+            new Hazard(HazardKind.Launch, new FixRect(Fix.FromRatio(-64, 5), Fix.FromRatio(37, 8), Fix.FromRatio(-19, 2), Fix.FromRatio(53, 8)), 1), // bounce
+            new Hazard(HazardKind.Launch, new FixRect(Fix.FromRatio(379, 40), Fix.FromRatio(37, 8), Fix.FromRatio(511, 40), Fix.FromRatio(53, 8)), -1), // launcher
+            new Hazard(HazardKind.Hit, new FixRect(Fix.FromRatio(-281, 40), Fix.FromRatio(183, 20), Fix.FromRatio(-149, 40), Fix.FromRatio(223, 20)), 1), // bell
         } },
         // Sports Rooftops (rajat)
         new StageDefinition { Id = "rajat", SpawnPoints = Spawns, BlastZone = Blast, Platforms = new[]
@@ -532,6 +604,30 @@ public static class ArenaStages
             new Hazard(HazardKind.Hit, new FixRect(Fix.FromRatio(319, 40), Fix.FromRatio(263, 40), Fix.FromRatio(451, 40), Fix.FromRatio(343, 40)), -1), // burner
             new Hazard(HazardKind.Hit, new FixRect(Fix.FromRatio(-257, 200), Fix.FromRatio(21, 2), Fix.FromRatio(403, 200), Fix.FromRatio(25, 2)), -1), // alarm
         } },
+        // Checkmate Courtyard (sanjana)
+        new StageDefinition { Id = "sanjana", SpawnPoints = Spawns, BlastZone = Blast, Platforms = new[]
+        {
+            new FixRect(Fix.FromInt(-16), Fix.FromRatio(-11, 10), Fix.FromInt(16), Fix.FromInt(0)), // floor
+            new FixRect(Fix.FromRatio(-68, 5), Fix.FromRatio(77, 20), Fix.FromRatio(-26, 5), Fix.FromRatio(9, 2)), // lower
+            new FixRect(Fix.FromRatio(26, 5), Fix.FromRatio(77, 20), Fix.FromRatio(68, 5), Fix.FromRatio(9, 2)), // middle
+            new FixRect(Fix.FromRatio(-383, 40), Fix.FromRatio(163, 20), Fix.FromRatio(-57, 40), Fix.FromRatio(44, 5)), // upper
+            new FixRect(Fix.FromRatio(57, 40), Fix.FromRatio(163, 20), Fix.FromRatio(383, 40), Fix.FromRatio(44, 5)), // far
+            new FixRect(Fix.FromRatio(-517, 40), Fix.FromRatio(9, 5), Fix.FromRatio(-403, 40), Fix.FromRatio(9, 4)), // step1
+            new FixRect(Fix.FromRatio(-47, 8), Fix.FromRatio(9, 5), Fix.FromRatio(-121, 40), Fix.FromRatio(9, 4)), // step2
+            new FixRect(Fix.FromRatio(121, 40), Fix.FromRatio(9, 5), Fix.FromRatio(47, 8), Fix.FromRatio(9, 4)), // step3
+            new FixRect(Fix.FromRatio(403, 40), Fix.FromRatio(9, 5), Fix.FromRatio(517, 40), Fix.FromRatio(9, 4)), // step4
+            new FixRect(Fix.FromRatio(-323, 40), Fix.FromRatio(249, 40), Fix.FromRatio(-209, 40), Fix.FromRatio(267, 40)), // step5
+            new FixRect(Fix.FromRatio(209, 40), Fix.FromRatio(249, 40), Fix.FromRatio(323, 40), Fix.FromRatio(267, 40)), // step6
+            new FixRect(Fix.FromRatio(-287, 20), Fix.FromRatio(167, 20), Fix.FromRatio(-23, 2), Fix.FromRatio(44, 5)), // step7
+            new FixRect(Fix.FromRatio(23, 2), Fix.FromRatio(167, 20), Fix.FromRatio(287, 20), Fix.FromRatio(44, 5)), // step8
+            new FixRect(Fix.FromRatio(-287, 20), Fix.FromRatio(249, 40), Fix.FromRatio(-23, 2), Fix.FromRatio(267, 40)), // step9
+            new FixRect(Fix.FromRatio(23, 2), Fix.FromRatio(249, 40), Fix.FromRatio(287, 20), Fix.FromRatio(267, 40)), // step10
+        }, Hazards = new[]
+        {
+            new Hazard(HazardKind.Hit, new FixRect(Fix.FromRatio(-97, 8), Fix.FromRatio(9, 2), Fix.FromRatio(-353, 40), Fix.FromRatio(13, 2)), 1), // shield
+            new Hazard(HazardKind.Hit, new FixRect(Fix.FromRatio(353, 40), Fix.FromRatio(9, 2), Fix.FromRatio(97, 8), Fix.FromRatio(13, 2)), -1), // shutter
+            new Hazard(HazardKind.Hit, new FixRect(Fix.FromRatio(77, 20), Fix.FromRatio(44, 5), Fix.FromRatio(143, 20), Fix.FromRatio(54, 5)), -1), // decoy
+        } },
         // Scrapyard Showdown (sarthak)
         new StageDefinition { Id = "sarthak", SpawnPoints = Spawns, BlastZone = Blast, Platforms = new[]
         {
@@ -580,6 +676,30 @@ public static class ArenaStages
             new Hazard(HazardKind.Hit, new FixRect(Fix.FromRatio(347, 40), Fix.FromRatio(127, 20), Fix.FromRatio(479, 40), Fix.FromRatio(167, 20)), -1), // shutter
             new Hazard(HazardKind.Hit, new FixRect(Fix.FromRatio(-397, 200), Fix.FromRatio(21, 2), Fix.FromRatio(263, 200), Fix.FromRatio(25, 2)), 1), // crate
         } },
+        // Floating Library (shalini)
+        new StageDefinition { Id = "shalini", SpawnPoints = Spawns, BlastZone = Blast, Platforms = new[]
+        {
+            new FixRect(Fix.FromInt(-16), Fix.FromRatio(-11, 10), Fix.FromInt(16), Fix.FromInt(0)), // floor
+            new FixRect(Fix.FromRatio(-589, 40), Fix.FromRatio(181, 40), Fix.FromRatio(-279, 40), Fix.FromRatio(207, 40)), // lower
+            new FixRect(Fix.FromRatio(33, 5), Fix.FromRatio(17, 5), Fix.FromRatio(74, 5), Fix.FromRatio(81, 20)), // middle
+            new FixRect(Fix.FromRatio(-28, 5), Fix.FromRatio(69, 10), Fix.FromRatio(17, 8), Fix.FromRatio(151, 20)), // upper
+            new FixRect(Fix.FromRatio(157, 40), Fix.FromRatio(77, 8), Fix.FromRatio(469, 40), Fix.FromRatio(411, 40)), // far
+            new FixRect(Fix.FromRatio(-111, 8), Fix.FromRatio(43, 20), Fix.FromRatio(-441, 40), Fix.FromRatio(13, 5)), // step1
+            new FixRect(Fix.FromInt(-8), Fix.FromRatio(49, 40), Fix.FromRatio(-103, 20), Fix.FromRatio(67, 40)), // step2
+            new FixRect(Fix.FromRatio(-3, 8), Fix.FromRatio(11, 5), Fix.FromRatio(99, 40), Fix.FromRatio(53, 20)), // step3
+            new FixRect(Fix.FromRatio(447, 40), Fix.FromRatio(67, 40), Fix.FromRatio(561, 40), Fix.FromRatio(17, 8)), // step4
+            new FixRect(Fix.FromRatio(-197, 20), Fix.FromRatio(57, 8), Fix.FromInt(-7), Fix.FromRatio(303, 40)), // step5
+            new FixRect(Fix.FromRatio(-271, 20), Fix.FromRatio(47, 5), Fix.FromRatio(-107, 10), Fix.FromRatio(197, 20)), // step6
+            new FixRect(Fix.FromRatio(-123, 20), Fix.FromRatio(381, 40), Fix.FromRatio(-33, 10), Fix.FromRatio(399, 40)), // step7
+            new FixRect(Fix.FromRatio(45, 8), Fix.FromRatio(49, 8), Fix.FromRatio(339, 40), Fix.FromRatio(263, 40)), // step8
+            new FixRect(Fix.FromRatio(46, 5), Fix.FromRatio(301, 40), Fix.FromRatio(241, 20), Fix.FromRatio(319, 40)), // step9
+            new FixRect(Fix.FromRatio(-81, 20), Fix.FromRatio(9, 2), Fix.FromRatio(-6, 5), Fix.FromRatio(99, 20)), // step10
+        }, Hazards = new[]
+        {
+            new Hazard(HazardKind.Push, new FixRect(Fix.FromRatio(-567, 40), Fix.FromRatio(207, 40), Fix.FromRatio(-87, 8), Fix.FromRatio(287, 40)), 1), // gravity
+            new Hazard(HazardKind.Launch, new FixRect(Fix.FromRatio(181, 20), Fix.FromRatio(81, 20), Fix.FromRatio(247, 20), Fix.FromRatio(121, 20)), -1), // portal
+            new Hazard(HazardKind.Push, new FixRect(Fix.FromRatio(-17, 5), Fix.FromRatio(151, 20), Fix.FromRatio(-1, 10), Fix.FromRatio(191, 20)), 1), // paper
+        } },
         // Mohalla Mayhem (shraddha)
         new StageDefinition { Id = "shraddha", SpawnPoints = Spawns, BlastZone = Blast, Platforms = new[]
         {
@@ -603,6 +723,30 @@ public static class ArenaStages
             new Hazard(HazardKind.Push, new FixRect(Fix.FromRatio(163, 20), Fix.FromRatio(167, 40), Fix.FromRatio(229, 20), Fix.FromRatio(247, 40)), -1), // gravity
             new Hazard(HazardKind.Push, new FixRect(Fix.FromRatio(-111, 10), Fix.FromRatio(263, 40), Fix.FromRatio(-39, 5), Fix.FromRatio(343, 40)), 1), // gust
             new Hazard(HazardKind.Launch, new FixRect(Fix.FromRatio(-73, 50), Fix.FromRatio(21, 2), Fix.FromRatio(46, 25), Fix.FromRatio(25, 2)), -1), // spring
+        } },
+        // Monsoon Music Terrace (shruti)
+        new StageDefinition { Id = "shruti", SpawnPoints = Spawns, BlastZone = Blast, Platforms = new[]
+        {
+            new FixRect(Fix.FromInt(-16), Fix.FromRatio(-11, 10), Fix.FromInt(16), Fix.FromInt(0)), // floor
+            new FixRect(Fix.FromRatio(-61, 4), Fix.FromRatio(71, 20), Fix.FromRatio(-307, 40), Fix.FromRatio(21, 5)), // lower
+            new FixRect(Fix.FromRatio(-24, 5), Fix.FromRatio(28, 5), Fix.FromRatio(73, 20), Fix.FromRatio(25, 4)), // middle
+            new FixRect(Fix.FromRatio(99, 20), Fix.FromRatio(31, 4), Fix.FromRatio(51, 4), Fix.FromRatio(42, 5)), // upper
+            new FixRect(Fix.FromRatio(-203, 20), Fix.FromRatio(193, 20), Fix.FromRatio(-49, 20), Fix.FromRatio(103, 10)), // far
+            new FixRect(Fix.FromRatio(-147, 10), Fix.FromRatio(13, 8), Fix.FromRatio(-237, 20), Fix.FromRatio(83, 40)), // step1
+            new FixRect(Fix.FromRatio(-37, 5), Fix.FromRatio(41, 20), Fix.FromRatio(-91, 20), Fix.FromRatio(5, 2)), // step2
+            new FixRect(Fix.FromRatio(-13, 4), Fix.FromRatio(71, 20), Fix.FromRatio(-2, 5), Fix.FromInt(4)), // step3
+            new FixRect(Fix.FromRatio(19, 4), Fix.FromRatio(7, 4), Fix.FromRatio(38, 5), Fix.FromRatio(11, 5)), // step4
+            new FixRect(Fix.FromRatio(117, 10), Fix.FromRatio(9, 4), Fix.FromRatio(291, 20), Fix.FromRatio(27, 10)), // step5
+            new FixRect(Fix.FromRatio(41, 5), Fix.FromInt(5), Fix.FromRatio(221, 20), Fix.FromRatio(109, 20)), // step6
+            new FixRect(Fix.FromRatio(487, 40), Fix.FromInt(5), Fix.FromRatio(601, 40), Fix.FromRatio(109, 20)), // step7
+            new FixRect(Fix.FromRatio(-77, 8), Fix.FromRatio(117, 20), Fix.FromRatio(-271, 40), Fix.FromRatio(63, 10)), // step8
+            new FixRect(Fix.FromRatio(-47, 10), Fix.FromRatio(157, 20), Fix.FromRatio(-37, 20), Fix.FromRatio(83, 10)), // step9
+            new FixRect(Fix.FromRatio(6, 5), Fix.FromRatio(65, 8), Fix.FromRatio(81, 20), Fix.FromRatio(343, 40)), // step10
+        }, Hazards = new[]
+        {
+            new Hazard(HazardKind.Launch, new FixRect(Fix.FromRatio(-513, 40), Fix.FromRatio(21, 5), Fix.FromRatio(-381, 40), Fix.FromRatio(31, 5)), 1), // beatPad
+            new Hazard(HazardKind.Push, new FixRect(Fix.FromRatio(-89, 40), Fix.FromRatio(25, 4), Fix.FromRatio(43, 40), Fix.FromRatio(33, 4)), 1), // speaker
+            new Hazard(HazardKind.Push, new FixRect(Fix.FromRatio(-159, 20), Fix.FromRatio(103, 10), Fix.FromRatio(-93, 20), Fix.FromRatio(123, 10)), 1), // sprinkler
         } },
         // Gully Stadium (shubham)
         new StageDefinition { Id = "shubham", SpawnPoints = Spawns, BlastZone = Blast, Platforms = new[]
@@ -747,6 +891,30 @@ public static class ArenaStages
             new Hazard(HazardKind.Push, new FixRect(Fix.FromRatio(319, 40), Fix.FromRatio(22, 5), Fix.FromRatio(451, 40), Fix.FromRatio(32, 5)), -1), // paint
             new Hazard(HazardKind.Push, new FixRect(Fix.FromRatio(-437, 40), Fix.FromRatio(127, 20), Fix.FromRatio(-61, 8), Fix.FromRatio(167, 20)), 1), // sprinkler
             new Hazard(HazardKind.Launch, new FixRect(Fix.FromRatio(-327, 200), Fix.FromRatio(21, 2), Fix.FromRatio(333, 200), Fix.FromRatio(25, 2)), -1), // bounce
+        } },
+        // Iron Terrace (veer)
+        new StageDefinition { Id = "veer", SpawnPoints = Spawns, BlastZone = Blast, Platforms = new[]
+        {
+            new FixRect(Fix.FromInt(-16), Fix.FromRatio(-11, 10), Fix.FromInt(16), Fix.FromInt(0)), // floor
+            new FixRect(Fix.FromRatio(-291, 20), Fix.FromRatio(151, 40), Fix.FromRatio(-213, 40), Fix.FromRatio(177, 40)), // lower
+            new FixRect(Fix.FromRatio(27, 5), Fix.FromRatio(151, 40), Fix.FromRatio(291, 20), Fix.FromRatio(177, 40)), // middle
+            new FixRect(Fix.FromRatio(-473, 40), Fix.FromRatio(161, 20), Fix.FromRatio(-27, 8), Fix.FromRatio(87, 10)), // upper
+            new FixRect(Fix.FromRatio(27, 8), Fix.FromRatio(161, 20), Fix.FromRatio(473, 40), Fix.FromRatio(87, 10)), // far
+            new FixRect(Fix.FromRatio(-281, 20), Fix.FromRatio(9, 5), Fix.FromRatio(-56, 5), Fix.FromRatio(9, 4)), // step1
+            new FixRect(Fix.FromRatio(-149, 20), Fix.FromRatio(9, 5), Fix.FromRatio(-23, 5), Fix.FromRatio(9, 4)), // step2
+            new FixRect(Fix.FromRatio(87, 20), Fix.FromRatio(9, 5), Fix.FromRatio(36, 5), Fix.FromRatio(9, 4)), // step3
+            new FixRect(Fix.FromRatio(89, 8), Fix.FromRatio(9, 5), Fix.FromRatio(559, 40), Fix.FromRatio(9, 4)), // step4
+            new FixRect(Fix.FromRatio(-157, 20), Fix.FromRatio(123, 20), Fix.FromInt(-5), Fix.FromRatio(33, 5)), // step5
+            new FixRect(Fix.FromRatio(97, 20), Fix.FromRatio(123, 20), Fix.FromRatio(77, 10), Fix.FromRatio(33, 5)), // step6
+            new FixRect(Fix.FromRatio(-153, 10), Fix.FromRatio(25, 4), Fix.FromRatio(-249, 20), Fix.FromRatio(67, 10)), // step7
+            new FixRect(Fix.FromRatio(249, 20), Fix.FromRatio(25, 4), Fix.FromRatio(153, 10), Fix.FromRatio(67, 10)), // step8
+            new FixRect(Fix.FromRatio(-137, 20), Fix.FromRatio(201, 20), Fix.FromInt(-4), Fix.FromRatio(21, 2)), // step9
+            new FixRect(Fix.FromInt(4), Fix.FromRatio(201, 20), Fix.FromRatio(137, 20), Fix.FromRatio(21, 2)), // step10
+        }, Hazards = new[]
+        {
+            new Hazard(HazardKind.Launch, new FixRect(Fix.FromRatio(-59, 5), Fix.FromRatio(177, 40), Fix.FromRatio(-17, 2), Fix.FromRatio(257, 40)), 1), // lift
+            new Hazard(HazardKind.Hit, new FixRect(Fix.FromRatio(333, 40), Fix.FromRatio(177, 40), Fix.FromRatio(93, 8), Fix.FromRatio(257, 40)), -1), // crusher
+            new Hazard(HazardKind.Hit, new FixRect(Fix.FromRatio(-87, 8), Fix.FromRatio(87, 10), Fix.FromRatio(-303, 40), Fix.FromRatio(107, 10)), 1), // crack
         } },
         // Water-Tank Terrace (vinayak)
         new StageDefinition { Id = "vinayak", SpawnPoints = Spawns, BlastZone = Blast, Platforms = new[]

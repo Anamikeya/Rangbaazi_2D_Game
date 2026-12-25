@@ -1,6 +1,6 @@
 class_name CharacterCreator
 extends Control
-## The character creator: build your own fighter from the 31 fighters' pieces. Four strips to slide
+## The character creator: build your own fighter from the 38 fighters' pieces. Four strips to slide
 ## through, one each for the head (with its hat and faces), the hands, the feet and the moves (whose
 ## animations it uses), a name, and a live preview you can make stand, run, punch and celebrate.
 ## The result is a "mix" id (ArtLibrary.make_mix) that works anywhere a fighter's id does. Looks
@@ -338,8 +338,9 @@ class PartStrip:
 					var k := minf(box.size.x / tex.get_width(), box.size.y / tex.get_height())
 					var s := Vector2(tex.get_width(), tex.get_height()) * k
 					draw_texture_rect(tex, Rect2(box.position + (box.size - s) / 2.0, s), false)
-			draw_string(font, Vector2(cell.position.x, cell.end.y - 8), ArtLibrary.fighter_name(ids[i]),
-				HORIZONTAL_ALIGNMENT_CENTER, cell.size.x, NAME_SIZE, colour)
+			var who := ArtLibrary.fighter_name(ids[i])
+			draw_string(font, Vector2(cell.position.x, cell.end.y - 8), who,
+				HORIZONTAL_ALIGNMENT_CENTER, cell.size.x, UiTheme.fit_size(font, who, cell.size.x - 6, NAME_SIZE), colour)
 		# The title sits over the left end, on its own dark block.
 		draw_rect(Rect2(0, 0, LABEL, size.y), Color(0.07, 0.06, 0.1))
 		draw_string(font, Vector2(0, size.y / 2.0 + 12), title, HORIZONTAL_ALIGNMENT_CENTER, LABEL, 34, UiTheme.TEXT)

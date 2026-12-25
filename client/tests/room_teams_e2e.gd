@@ -223,7 +223,7 @@ func _cpu_seat(room: String, host: RoomSession, guest: RoomSession) -> String:
 
 ## The relay's refusals reach the game with their codes, though Godot's socket drops the error text
 ## that comes before the close (RoomSession.REFUSALS): an unknown code is "no_room", a client older
-## than the server lets in (ArenaLimits.MinProtocolVersion, 11) "old_client" (a room of 15 people is "full": the relay's tests cover it,
+## than the server lets in (ArenaLimits.MinProtocolVersion, 13) "old_client" (a room of 15 people is "full": the relay's tests cover it,
 ## since a room with CPUs now lets a person in). "" when both hold.
 ## `others` keep ticking meanwhile.
 func _refusals(room: String, others: Array) -> String:

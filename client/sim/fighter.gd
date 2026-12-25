@@ -4,7 +4,9 @@ extends RefCounted
 ## Fix (see Fx). New fields must be added to copy_from() and add_to(), in the same order as the
 ## C# reference, or the golden traces and the online checksum stop matching.
 
-enum Action { IDLE, ATTACK, DODGE, HITSTUN, STUNNED, RESPAWNING, ELIMINATED }
+## GRAB and HELD (special powers v1) come last, so the older numbers keep their values: GRAB is a
+## strongman's grab (grab_phase says which stage), HELD a fighter in a strongman's hands.
+enum Action { IDLE, ATTACK, DODGE, HITSTUN, STUNNED, RESPAWNING, ELIMINATED, GRAB, HELD }
 
 var pos_x := 0           # feet, y up
 var pos_y := 0
@@ -62,6 +64,15 @@ var bucket_by := 0       # 1 + who put it on, or 0
 var stuck_frames := 0
 var stuck_weapon := 0
 var stuck_to := 0
+# The special power (docs/design/special-powers-v1.md, section 1.8): a strongman's grab, lift, carry
+# and throw. Cleared on a spawn and on a KO; a pair's links are also cleared by Simulation._grabs.
+var power_cooldown := 0  # frames until the power can be used again
+var grab_phase := 0      # Powers.PHASE_*: 0 none, 1 reach, 2 lift, 3 carry, 4 throw (while the action is GRAB)
+var holding := 0         # 1 + the fighter in this one's hands, or 0
+var held_by := 0         # 1 + the fighter holding this one, or 0
+var grip_frames := 0     # on the held fighter: frames left before they break free
+var grab_immune := 0     # frames in which this fighter cannot be grabbed
+var thrown_by := 0       # 1 + who threw them, while the throw's hitstun lasts; 0 after, or on any other hit
 
 
 func is_active() -> bool:
@@ -119,6 +130,13 @@ func copy_from(o: Fighter) -> void:
 	stuck_frames = o.stuck_frames
 	stuck_weapon = o.stuck_weapon
 	stuck_to = o.stuck_to
+	power_cooldown = o.power_cooldown
+	grab_phase = o.grab_phase
+	holding = o.holding
+	held_by = o.held_by
+	grip_frames = o.grip_frames
+	grab_immune = o.grab_immune
+	thrown_by = o.thrown_by
 
 
 ## Clears every status: on a spawn, and when the fighter is knocked out.
@@ -136,6 +154,13 @@ func clear_statuses() -> void:
 	stuck_frames = 0
 	stuck_weapon = 0
 	stuck_to = 0
+	power_cooldown = 0
+	grab_phase = 0
+	holding = 0
+	held_by = 0
+	grip_frames = 0
+	grab_immune = 0
+	thrown_by = 0
 
 
 func add_to(h: StateHasher) -> void:
@@ -189,3 +214,10 @@ func add_to(h: StateHasher) -> void:
 	h.add_int(stuck_frames)
 	h.add_int(stuck_weapon)
 	h.add_int(stuck_to)
+	h.add_int(power_cooldown)
+	h.add_int(grab_phase)
+	h.add_int(holding)
+	h.add_int(held_by)
+	h.add_int(grip_frames)
+	h.add_int(grab_immune)
+	h.add_int(thrown_by)

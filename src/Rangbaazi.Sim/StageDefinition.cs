@@ -185,7 +185,7 @@ public static class Stages
 
     /// <summary>
     /// Rookie Rooftops (Shan's arena), the default room arena: see <see cref="ArenaStages"/>, which
-    /// holds all 31 arenas converted from the art pack's layouts.
+    /// holds all 38 arenas converted from the art pack's layouts.
     /// </summary>
     public static StageDefinition Rooftops => ArenaStages.ById("rooftops")!;
 }

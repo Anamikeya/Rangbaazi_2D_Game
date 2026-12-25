@@ -8,7 +8,7 @@ const FPS_CHOICES := [60, 30]
 const SETTINGS_VERSION := 2
 
 static var player_name := ""
-## The fighter picked in the character circle (one of the 31 ids), and the arena for practice.
+## The fighter picked in the character circle (one of the 38 ids), and the arena for practice.
 static var character := "shahn"
 static var arena := "rooftops"
 ## The fighter made in the character creator (a "mix" id, see ArtLibrary), or "" for none yet.

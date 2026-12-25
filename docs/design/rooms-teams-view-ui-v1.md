@@ -792,7 +792,7 @@ One review of batches 1 to 5 raised 19 points. 17 were real and are fixed. Of th
 - **Leader lines across your tag (low).** Tags draw in two passes: every leader line first, then the pills, yours last.
 - **Practice keys hint (low).** The hint sits 8 px under the buttons' real bottom; the buttons move up by its height when it shows.
 - **The strip touching Chat (low).** The room strip stops 12 px before Chat (`HUD_GAP`). 16 px collapsed a four-team room of 15 at 1920 px; `test_review_fixes.gd` checks that 12 keeps every chip.
-- **Cut names (low).** A teammate's crowded tag keeps names of up to 8 letters whole, which covers every display name in the cast. Longer names are cut to 7 letters and "…" (`short_tag_name`).
+- **Cut names (low).** A teammate's crowded tag keeps names of up to 9 letters whole (8 until art pack v11 brought Dewashish), which covers every display name in the cast. Longer names are cut to 8 letters and "…" (`short_tag_name`).
 - **P1 / P2 labels (low).** When two fighters are closer than a label's width, the labels are pushed apart, each to its fighter's side (`_label_x`).
 - **shot_weapons.gd (low).** A room now shows main.gd's result panel (ResultScreen, layer 3) once it is over, so its "over" frame has the result.
 
@@ -910,3 +910,4 @@ The owner asked for a slightly smaller level, so that characters look bigger on 
 - Under touch the whole-level view fits **12 m** above the floor (`FIT_TOP_TOUCH`) instead of 14. The pull-back to 0.85 of the fit shows the old 14 m whenever a fighter is up there. Without touch it is still 14.
 - On a 2400 x 1080 phone: the room view goes from 46 to 54 px a metre, and the widest offline view from 50 to 60.
 - The arena protocol is **11** (oldest game let in: 11). The messages are those of 10, but a game with the 48 m level would draw the server's 40 m one with the wrong floor and edges.
+- Since then: protocol **12** with the v11 art import (eight new fighters and arenas, `SIM_VERSION` 15), and **13** with the first special power (`SIM_VERSION` 16; a fighter's block of a STATE frame is 41 bytes, was 37). The oldest game let in is 13. See `docs/design/special-powers-v1.md`, section 2.

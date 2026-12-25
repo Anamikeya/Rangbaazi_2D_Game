@@ -121,6 +121,22 @@ public static class SparringBot
     private static readonly Fix CrateNear = Fix.FromRatio(3, 2);
 
     /// <summary>
+    /// The special power (special powers v1, 1.9). It grabs, instead of attacking, an opponent at
+    /// <see cref="GrabJosh"/> or more, or anyone when it stands within <see cref="GrabEdgeReach"/> of
+    /// the end of the floor it is on: 1 time in <see cref="GrabOdds"/> by level. Carrying, it walks
+    /// to the nearer end and throws outward once within <see cref="CarryThrowWithin"/> of it (by
+    /// power), or when the grip has <see cref="GripLow"/> frames or fewer left. Held, it presses
+    /// Light afresh every <see cref="MashEvery"/> frames of the carry (by level).
+    /// </summary>
+    public const int GrabJosh = 30;
+    public const int GripLow = 20;
+    internal static readonly int[] GrabOdds = { 6, 3, 2 };
+    internal static readonly int[] MashEvery = { 20, 12, 8 };
+    public static readonly Fix GrabEdgeReach = Fix.FromInt(8);
+    public static readonly Fix CarryStop = Fix.One;
+    public static readonly Fix[] CarryThrowWithin = { Fix.Zero, Fix.FromInt(5), Fix.FromInt(4) };
+
+    /// <summary>
     /// The bot's buttons for this frame. <paramref name="level"/> defaults to
     /// <see cref="CpuLevel.Hard"/>, which is what <see cref="SmokeScript"/> plays.
     /// </summary>
@@ -144,6 +160,8 @@ public static class SparringBot
             return firing != null && (firing.Interval > 0 || firing.Use == WeaponUse.Spray) && me.BurstShots < firing.CpuBurst
                 ? Buttons.Light : SteerDuringMove(in me, stage, t);
         }
+        if (me.Action == FighterAction.Held) return Mash(state, in me, self, level);
+        if (me.Action == FighterAction.Grab) return Carry(state, rules, in me, self, Simulation.RingHalf(rules, state.Frame));
         if (me.Action != FighterAction.Idle) return Buttons.None; // dodging, in hitstun, stunned or out
 
         Buttons last = me.PreviousButtons; // jump, attacks and dodge only fire on a fresh press
@@ -262,7 +280,8 @@ public static class SparringBot
             {
                 // Lunge room is measured on whatever it stands on: a floating platform's end is an edge too.
                 FixRect ground = floor >= 0 ? rules.Stage.Platforms[floor] : stage;
-                b |= Attack(in me, in op, ground, stage, t, state.Frame, self, toward, canJab, canHeavy);
+                if (WantsGrab(state, rules, in me, in op, ground, self, level)) b |= Buttons.DropWeapon;
+                else b |= Attack(in me, in op, ground, stage, t, state.Frame, self, toward, canJab, canHeavy);
             }
         }
         else if (floor >= 0 && canHeavy && me.Weapon == WeaponId.None && Fix.Abs(dx) <= LungeReach && Fix.Abs(dy) < Fix.One
@@ -285,6 +304,60 @@ public static class SparringBot
         // because the height gap changes faster than the jab comes out.
         if (me.Grounded && canJump && op.Grounded && dy >= ChaseHeight && Fix.Abs(dx) < ChaseDistance) b |= Buttons.Jump;
         return b;
+    }
+
+    /// <summary>
+    /// Whether to grab the opponent in reach instead of attacking them (the caller has checked the
+    /// reach, the height and the facing): it has a power, is on the ground with empty, free hands and
+    /// the cooldown over, can press Throw afresh, the opponent can be grabbed (not dodging, armored,
+    /// held, carrying, riding or just let go), and they have <see cref="GrabJosh"/> or more or the bot
+    /// stands within <see cref="GrabEdgeReach"/> of an end of its floor; then 1 time in <see cref="GrabOdds"/>.
+    /// </summary>
+    private static bool WantsGrab(GameState state, MatchRules rules, in Fighter me, in Fighter op, FixRect ground, int self, CpuLevel level)
+    {
+        if (rules.PowerOf(self) == Power.None || !me.Grounded || me.Weapon != WeaponId.None || me.PowerCooldown > 0) return false;
+        if ((me.PreviousButtons & Buttons.DropWeapon) != 0 || me.BucketFrames > 0 || Simulation.HandsTied(in me)) return false;
+        if (Simulation.IsIntangible(in op, rules.Tuning) || op.ArmorFrames > 0 || op.GrabImmune > 0 || op.HeldBy != 0 || op.Holding != 0
+            || (op.StuckFrames > 0 && op.StuckTo < 0)) return false;
+        Fix toEnd = Fix.Min(me.Position.X - ground.MinX, ground.MaxX - me.Position.X);
+        if (op.Josh < GrabJosh && toEnd > GrabEdgeReach) return false;
+        var roll = new SimRandom(((ulong)(uint)state.Frame << 8) ^ (ulong)(uint)self ^ 0x6A09_E667_F3BC_C909UL);
+        return roll.Chance(1, GrabOdds[(int)level]);
+    }
+
+    /// <summary>
+    /// Mid-grab. Only the carry takes buttons: walk to the nearer end of the floor it stands on (in a
+    /// battle royale, the nearer of that and the ring's edge), stopping <see cref="CarryStop"/> short
+    /// of it, and throw outward (the direction is held on the press, which turns it first) once
+    /// within <see cref="CarryThrowWithin"/> of the end, or when the grip is about to give.
+    /// </summary>
+    private static Buttons Carry(GameState state, MatchRules rules, in Fighter me, int self, Fix ring)
+    {
+        if (me.GrabPhase != GrabPhase.Carry || me.Holding == 0) return Buttons.None;
+        int floor = StandingOn(in me, rules.Stage);
+        FixRect ground = rules.Stage.Platforms[floor >= 0 ? floor : 0];
+        Fix leftEnd = ground.MinX;
+        Fix rightEnd = ground.MaxX;
+        if (rules.RingCloseFrames > 0)
+        {
+            leftEnd = Fix.Max(leftEnd, -ring);
+            rightEnd = Fix.Min(rightEnd, ring);
+        }
+        Fix toLeft = me.Position.X - leftEnd;
+        Fix toRight = rightEnd - me.Position.X;
+        Buttons outward = toLeft < toRight ? Buttons.Left : Buttons.Right;
+        Fix toEnd = Fix.Min(toLeft, toRight);
+        int power = rules.PowerOf(self);
+        if (toEnd <= CarryThrowWithin[power] || state.Fighters[me.Holding - 1].GripFrames <= GripLow)
+            return (me.PreviousButtons & Buttons.DropWeapon) == 0 ? outward | Buttons.DropWeapon : outward;
+        return toEnd > CarryStop ? outward : Buttons.None;
+    }
+
+    /// <summary>Held: in the carry, a fresh Light press every <see cref="MashEvery"/> frames (the lift is closed to mashing).</summary>
+    private static Buttons Mash(GameState state, in Fighter me, int self, CpuLevel level)
+    {
+        if (me.HeldBy == 0 || state.Fighters[me.HeldBy - 1].GrabPhase != GrabPhase.Carry) return Buttons.None;
+        return (state.Frame + self) % MashEvery[(int)level] == 0 ? Buttons.Light : Buttons.None;
     }
 
     /// <summary>

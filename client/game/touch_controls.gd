@@ -10,7 +10,10 @@ extends Control
 ##   Right thumb: two big buttons, Kick (the light attack) and Jump; Heavy and Dodge beside them;
 ##     a fixed Combo (Kick and Heavy at once: the flurry) at the right edge; and, only while a
 ##     weapon is in hand, Throw beside Kick with the weapon on it and a gold ring. Kick always says
-##     "Kick"; armed, it shows the weapon and what it does with it as a small caption.
+##     "Kick"; armed, it shows the weapon and what it does with it as a small caption. For a
+##     strongman (Veer, Dewashish: special powers v1) with empty hands the same button is there as
+##     "Grab", with a dark wedge while the grab cools down, and says "Throw" in gold while they
+##     carry someone.
 ##   Everything drawn at rest stays in the band under floor_clear_y, where the arena's floor sits,
 ##   so no control covers the floor or anyone standing on it.
 ## The scene ORs buttons() into P1's buttons, so touch, keys and pad can be used together.
@@ -115,6 +118,10 @@ const READY_SEC := 0.25
 ## The Up arrow's own small disc in the notch at the top of the pad (as a fraction of the pad's
 ## radius), so it reads as a control at rest.
 const UP_DISC := 0.4
+const POWER_OFF := 0
+const POWER_GRAB := 1
+const POWER_THROW := 2
+const POWER_LABELS: Array[String] = ["Throw", "Grab", "Throw"]
 ## The weapon's verb under "Kick" while armed.
 const CAPTION_SIZE := 28
 
@@ -133,6 +140,11 @@ var dodge_spent := false
 ## The weapon's charges left and when full (0 and 0 unarmed).
 var ammo := 0
 var ammo_full := 0
+## The special power on the Throw button (special powers v1): POWER_OFF, or with empty hands
+## POWER_GRAB (press to grab) and POWER_THROW (carrying: press to throw); and the grab's cooldown
+## still to run, 1 to 0 (1 too while a reach or a throw is still playing out).
+var power_mode := POWER_OFF
+var power_wait := 0.0
 ## The recovery (Up + Heavy) is spent until you land: the Up arrow greys.
 var up_spent := false
 ## Off the stage with the recovery still in hand: the Up arrow and Heavy pulse gold.
@@ -158,6 +170,7 @@ var _pressed_msec := PackedInt64Array()
 var _released_msec := PackedInt64Array()
 var _dead_press := PackedByteArray()
 var _dodge_ready_msec := -100000
+var _power_ready_msec := -100000
 var _seen_recovery := false
 var _stage: StageDefinition
 var _stage_left := 0.0
@@ -203,7 +216,7 @@ func _ensure_marks() -> void:
 func _process(_delta: float) -> void:
 	if not is_visible_in_tree():
 		return
-	if dodge_wait > 0.0 or up_prompt or _animating(Time.get_ticks_msec()):
+	if dodge_wait > 0.0 or power_wait > 0.0 or up_prompt or _animating(Time.get_ticks_msec()):
 		queue_redraw()
 
 
@@ -219,13 +232,17 @@ func _animating(now: int) -> bool:
 ## Shows the local fighter's state on the buttons: the weapon in hand and its charges, Dodge's
 ## cooldown, the recovery spent, and the Up + Heavy prompt off the stage. Reads only; null clears.
 ## `count_use`: the person did the recovery themselves on these controls, so it counts towards
-## dropping the prompt (GameSettings.up_hints_left).
-func show_fighter(f: Fighter, rules: MatchRules, count_use := false) -> void:
+## dropping the prompt (GameSettings.up_hints_left). `power` is the fighter's special power
+## (rules.power_of): a strongman's Throw button is Grab, then Throw.
+func show_fighter(f: Fighter, rules: MatchRules, count_use := false, power := Powers.NONE) -> void:
 	if f == null or rules == null or not f.is_active():
 		weapon = 0
+		_set_power(POWER_OFF, 0.0)
 		_set_state(0.0, false, 0, 0, false, false)
 		return
 	weapon = f.weapon
+	var mode := power_mode_of(f, power)
+	_set_power(mode, power_wait_of(f) if mode == POWER_GRAB else 0.0)
 	var cool := float(f.dodge_cooldown) / maxf(1.0, float(rules.tuning.dodge_cooldown_frames))
 	var have := f.weapon > 0 and f.weapon < WeaponTable.COUNT
 	var airborne := not f.grounded
@@ -251,6 +268,33 @@ func _set_state(cool: float, spent: bool, charges: int, full: int, no_up: bool, 
 	ammo_full = full
 	up_spent = no_up
 	up_prompt = prompt
+	queue_redraw()
+
+
+## What the Throw button is for fighter `f` with special power `power`: POWER_OFF with a weapon in
+## hand (Throw throws it: the sim's rule too) or without a power; POWER_THROW while someone is in
+## their hands; else POWER_GRAB.
+static func power_mode_of(f: Fighter, power: int) -> int:
+	if power == Powers.NONE or f.weapon != Weapons.NONE:
+		return POWER_OFF
+	return POWER_THROW if f.holding > 0 and f.action == Fighter.Action.GRAB else POWER_GRAB
+
+
+## How much of the wait before the next grab is left, 1 to 0: 1 while a reach or a throw is still
+## playing out, then the cooldown running down.
+static func power_wait_of(f: Fighter) -> float:
+	if f.action == Fighter.Action.GRAB:
+		return 1.0
+	return clampf(float(f.power_cooldown) / float(Powers.COOLDOWN_FRAMES), 0.0, 1.0)
+
+
+func _set_power(mode: int, wait: float) -> void:
+	if mode == power_mode and wait == power_wait:
+		return
+	if power_mode == POWER_GRAB and mode == POWER_GRAB and power_wait > 0.0 and wait <= 0.0:
+		_power_ready_msec = Time.get_ticks_msec()
+	power_mode = mode
+	power_wait = wait
 	queue_redraw()
 
 
@@ -391,7 +435,8 @@ func _mark_press(i: int) -> void:
 	var button: int = PAD_BUTTONS[i][0]
 	_tapped |= button
 	_pressed_msec[i] = Time.get_ticks_msec()
-	_dead_press[i] = 1 if button == Buttons.DODGE and (dodge_wait > 0.0 or dodge_spent) else 0
+	_dead_press[i] = 1 if (button == Buttons.DODGE and (dodge_wait > 0.0 or dodge_spent)) \
+		or (button == Buttons.DROP_WEAPON and not armed() and power_mode == POWER_GRAB and power_wait > 0.0) else 0
 
 
 func _mark_release(i: int) -> void:
@@ -536,9 +581,14 @@ func _button_center(i: int) -> Vector2:
 	return button_corner(i, size)
 
 
-## Whether button i is on screen now: Throw only while armed.
+## Whether button i is on screen now: Throw only while armed, or for a strongman's grab.
 func _shown(i: int) -> bool:
-	return PAD_BUTTONS[i][0] != Buttons.DROP_WEAPON or armed()
+	return PAD_BUTTONS[i][0] != Buttons.DROP_WEAPON or throw_shown()
+
+
+## Whether the Throw button is on screen: a weapon in hand, or a strongman with empty hands.
+func throw_shown() -> bool:
+	return armed() or power_mode != POWER_OFF
 
 
 ## Where a finger landing counts as on the move pad: around both buttons, with the Up zone above
@@ -680,6 +730,10 @@ func _draw_controls() -> void:
 			# A press that can't work (Dodge still cooling down) shakes instead of dipping.
 			center.x += sin(since_press / SHAKE_SEC * TAU * 2.0) * 5.0 * k
 		var cooling := button == Buttons.DODGE and (dodge_wait > 0.0 or dodge_spent)
+		# A strongman's Grab (the Throw button with empty hands), and Throw while they carry.
+		var power_now := power_mode if button == Buttons.DROP_WEAPON and not armed_now else POWER_OFF
+		var grab_cooling := power_now == POWER_GRAB and power_wait > 0.0
+		cooling = cooling or grab_cooling
 		DiscArt.fill(self, center, radius, FILL_PRESSED if lit and not dead else fill)
 		var ring := ring_colour
 		var last_charge := armed_now and ammo_full > 0 and ammo <= 1
@@ -687,13 +741,21 @@ func _draw_controls() -> void:
 			ring = LAST_RING if last_charge and button == Buttons.LIGHT else ARMED_RING
 		elif button == Buttons.HEAVY and up_prompt:
 			ring = Color(ARMED_RING, 0.5 + 0.5 * pulse)
+		elif power_now == POWER_THROW:
+			ring = ARMED_RING # someone in the hands: gold, as with a weapon
 		elif cooling:
 			ring = Color(ring_colour, ring_colour.a * 0.45)
 		FlatShapes.ring(self, center, radius, 4.0 if button != Buttons.DROP_WEAPON else 5.0, ring, rest)
-		if cooling:
+		if grab_cooling:
+			FlatShapes.wedge(self, center, radius - 1.5, power_wait, COOL_FILL)
+		elif cooling:
 			# The cooldown as a dark wedge that drains clockwise.
 			var part := 1.0 if dodge_spent and dodge_wait <= 0.0 else dodge_wait
 			FlatShapes.wedge(self, center, radius - 1.5, part, COOL_FILL)
+		elif power_now == POWER_GRAB:
+			var ready := (now - _power_ready_msec) / (READY_SEC * 1000.0)
+			if ready >= 0.0 and ready < 1.0:
+				FlatShapes.ring(self, center, radius + 10.0 * ready, 5.0, Color(1, 1, 1, 0.8 * (1.0 - ready)), rest)
 		elif button == Buttons.DODGE:
 			var back := (now - _dodge_ready_msec) / (READY_SEC * 1000.0)
 			if back >= 0.0 and back < 1.0:
@@ -703,6 +765,8 @@ func _draw_controls() -> void:
 			var out := since_press / RIPPLE_SEC
 			FlatShapes.ring(self, center, rest * lerpf(1.0, 1.35, out), 4.0, Color(1, 1, 1, 0.5 * (1.0 - out)), rest)
 		var text: String = PAD_BUTTONS[i][1]
+		if power_now != POWER_OFF:
+			text = POWER_LABELS[power_now]
 		var font_size := maxi(30, int(radius * 0.34)) # the small buttons' labels stay readable
 		var text_y := font_size * 0.35
 		if armed_now and (button == Buttons.LIGHT or button == Buttons.DROP_WEAPON):
@@ -729,7 +793,7 @@ func _draw_controls() -> void:
 				text_y = radius * 0.72
 				font_size = 26
 		font_size = label_fit(font, text, font_size, radius, text_y)
-		_label(font, center + Vector2(0, text_y), text, font_size, Color(LABEL, 0.45) if cooling else LABEL)
+		_label(font, center + Vector2(0, text_y), text, font_size, Color(LABEL, 0.45) if cooling else ARMED_RING if power_now == POWER_THROW else LABEL)
 
 
 ## What Kick says under its name once the weapon in hand is empty (Kick throws it then).

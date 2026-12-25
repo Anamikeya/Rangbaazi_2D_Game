@@ -149,7 +149,7 @@ var _flash_on := true
 var _flash_set := false
 ## The drifting motes, leaves, embers or fireflies behind the fight (by the arena's mood).
 var ambient_enabled := true
-## Which fighter (one of the 31 art ids) each fighter index is drawn as; empty draws the graybox shapes.
+## Which fighter (one of the 38 art ids) each fighter index is drawn as; empty draws the graybox shapes.
 var fighter_characters: PackedStringArray = []
 
 ## The art: one FighterPainter per fighter index (rebuilt when the cast changes), and the arena's
@@ -234,6 +234,14 @@ var _hp_hold := {}
 # ([clip, frame, facing]) for its knocked-out ghost.
 var _hit_at := {}
 var _poses := {}
+## Special powers v1: for a held fighter, the sim frame they were first seen held, and (for anyone
+## not held) where the sim last had them, so a caught fighter slides into the hands; where a held
+## fighter's feet would be on this drawn frame ([_draws, point]: what is stuck to them follows);
+## and the MASH! prompts queued this frame.
+var _held_since := {}
+var _held_from := {}
+var _held_feet := {}
+var _mash: Array = []
 # The kind of each fighter's last hit (HitReact.TYPES) and the way it was sent (1 right, -1 left).
 var _hit_kind := {}
 var _hit_side := {}
@@ -586,11 +594,14 @@ func _draw() -> void:
 			var seen := _seen_alpha(i)
 			if seen <= 0.0:
 				continue
-			_draw_fighter(font, f, i, seen)
-			_white_hit(f, i, seen)
-			_draw_held_weapon(font, f, i, seen)
-			if seen >= 1.0:
-				_draw_statuses(f, i)
+			# In a strongman's hands: drawn with them, just after, so they sit in the hands in front.
+			if held_with(i) >= 0:
+				continue
+			_draw_whole_fighter(font, f, i, seen)
+			# (Not one hidden in a cloud from this screen: no body, tag, disc or ring gives them away.)
+			var carried := f.holding - 1
+			if carried >= 0 and held_with(carried) == i and _seen_alpha(carried) > 0.0:
+				_draw_whole_fighter(font, state.fighters[carried], carried, _seen_alpha(carried))
 		_lap("fighters")
 		_draw_props(true)
 		_draw_locks()
@@ -620,6 +631,7 @@ func _draw() -> void:
 		_draw_ring(font, size)
 		_lap("front layers, ring")
 		_draw_tags(font, size)
+		_draw_mash(font)
 		_draw_numbers(font)
 		_draw_ko_words(font, size)
 		_draw_you_marker(size)
@@ -686,6 +698,65 @@ func _seen_alpha(i: int) -> float:
 	if not Simulation.is_hidden(state, rules, i):
 		return 1.0
 	return HIDDEN_OWN_ALPHA if _own_side(i) else 0.0
+
+
+## One fighter and everything on them: the body, the white of a fresh hit, the weapon in the hand,
+## what is stuck to them.
+func _draw_whole_fighter(font: Font, f: Fighter, i: int, seen: float) -> void:
+	_draw_fighter(font, f, i, seen)
+	_white_hit(f, i, seen)
+	_draw_held_weapon(font, f, i, seen)
+	if seen >= 1.0:
+		_draw_statuses(f, i)
+
+
+## The strongman whose hands fighter i is drawn in (special powers v1), or -1: i is held, its
+## holder is in the match, holds i and is drawn (not hidden in a cloud from this screen). A held
+## fighter whose holder isn't drawn is drawn on their own, where the sim has them.
+func held_with(i: int) -> int:
+	var f := state.fighters[i]
+	if f.action != Fighter.Action.HELD or f.held_by <= 0 or f.held_by > state.fighters.size():
+		return -1
+	var h := f.held_by - 1
+	var holder := state.fighters[h]
+	if h == i or not holder.is_active() or holder.holding != i + 1 or _seen_alpha(h) <= 0.0:
+		return -1
+	return h
+
+
+## Where the middle of held fighter i's body is drawn, and its turn (clockwise on screen): at the
+## hold point of the clip its holder `h` was just drawn in (FighterPainter.hold_point), following
+## their place, facing and squash, so they sit in the hands on every frame. Over the first
+## HELD_SLIDE frames (the connect's freeze and a moment more) they slide there from where they
+## stood. With a holder whose clip has no hold point (a fighter without the moves), where the sim
+## has them. Drawing only.
+func _held_place(f: Fighter, i: int, h: int, px: float) -> Array:
+	var at := _screen_point(f.pos_x, f.pos_y) + Vector2(0.0, -FighterPainter.BODY_ORIGIN * px)
+	var turn := 0.0
+	var painter := _painter(h)
+	if painter != null and _poses.has(h):
+		var pose: Array = _poses[h]
+		var hold := painter.hold_point(str(pose[0]), int(pose[1]))
+		if not hold.is_empty():
+			var placed := FighterPainter.held_place(pose[6], px, int(pose[2]), pose[3], hold)
+			at = placed[0]
+			turn = placed[1]
+	var since := state.frame - int(_held_since.get(i, state.frame))
+	if since < HELD_SLIDE and _held_from.has(i):
+		var from: Vector2i = _held_from[i]
+		var start := _screen_point(from.x, from.y) + Vector2(0.0, -FighterPainter.BODY_ORIGIN * px)
+		var t := ease_in(float(since + 1) / (HELD_SLIDE + 1))
+		at = start.lerp(at, t)
+		turn *= t
+	return [at, turn]
+
+
+const HELD_SLIDE := 6 # frames a caught fighter takes to slide into the hands
+## A held fighter's tag sits this many art pixels above where their feet are drawn: clear of the
+## grip ring round them (MASH_RING_PX about the body's middle, BODY_ORIGIN up). Their carrier's tag
+## goes over it, always in that order (_draw_tags), and comes up with it through the lift.
+const HELD_TAG_PX := FighterPainter.BODY_ORIGIN + MASH_RING_PX + 22.0
+const MASH_RING_PX := 100.0
 
 
 ## Whether fighter i is on the side of whoever watches this screen: you (a room's you_index, or the
@@ -2123,6 +2194,8 @@ func _draw_statuses(f: Fighter, i: int) -> void:
 		# The painted fighter is rounder and bigger than its hurtbox: cover the art.
 		var px := _ppm / ART_PX_PER_M
 		var feet := _screen_point(f.pos_x, f.pos_y)
+		if _held_feet.has(i) and int(_held_feet[i][0]) == _draws:
+			feet = _held_feet[i][1] # in a strongman's hands: where they were just drawn
 		body = Rect2(feet.x - 85.0 * px, feet.y - 170.0 * px, 170.0 * px, 170.0 * px)
 	var tick := float(state.frame)
 	var k := _ppm / 50.0
@@ -3117,7 +3190,7 @@ func _is_you(i: int) -> bool:
 
 
 ## What fighter i's tag says: "YOU 45%" for you; with more than 6 fighters, a teammate's name (cut
-## past 8 letters: short_tag_name) and its Josh, everyone else just the Josh; with 6 or fewer, name
+## past 9 letters: short_tag_name) and its Josh, everyone else just the Josh; with 6 or fewer, name
 ## and Josh for all.
 func tag_text(i: int) -> String:
 	var f := state.fighters[i]
@@ -3139,17 +3212,18 @@ static func short_tag_name(who: String) -> String:
 	return who if who.length() <= TAG_NAME_MAX else who.left(TAG_NAME_MAX - 1) + "…"
 
 
-const TAG_NAME_MAX := 8
+const TAG_NAME_MAX := 9 # "Dewashish" (art pack v11) is the longest name in the cast
 
 
-## Fighter i's tag, to be drawn by _draw_tags with its bottom centre at (x, y).
-func _queue_tag(f: Fighter, i: int, x: float, y: float) -> void:
+## Fighter i's tag, to be drawn by _draw_tags with its bottom centre at (x, y). `over`: the fighter
+## in i's hands, whose tag this one is kept above (-1: nobody).
+func _queue_tag(f: Fighter, i: int, x: float, y: float, over := -1) -> void:
 	var word := tags[i] if i < tags.size() and tags[i] != "YOU" else ""
 	if f.armor_frames > 0:
 		word = "GUTS!"
 	elif f.action == Fighter.Action.STUNNED:
 		word = "STUN"
-	_tags.append({"i": i, "x": x, "y": y, "word": word, "you": _is_you(i)})
+	_tags.append({"i": i, "x": x, "y": y, "word": word, "you": _is_you(i), "over": over})
 
 
 ## The tags queued this frame: yours first, then by fighter. One that would overlap a tag already
@@ -3190,6 +3264,7 @@ func _draw_tags(font: Font, size: Vector2) -> void:
 		texts.append(text)
 		words.append(lead)
 		sizes.append(font_size)
+	stack_carry_tags(_tags, wanted, 10.0 if rules.health > 0 else 4.0)
 	var bounds := Rect2(TAG_EDGE_MARGIN, _bar_bottom + TAG_EDGE_MARGIN, size.x - 2.0 * TAG_EDGE_MARGIN, size.y - _bar_bottom - 2.0 * TAG_EDGE_MARGIN)
 	var placed := place_tags(wanted, bounds)
 	# Two passes: every leader line first, then the pills, so no line crosses a pill; your pill is
@@ -3234,6 +3309,91 @@ func _draw_tags(font: Font, size: Vector2) -> void:
 			_draw_health_bar(hb, i, state.fighters[i], 1.0)
 		_tag_tops[i] = r.position.y
 	_tags.clear()
+
+
+## A carrier's tag goes over the tag of the one in their hands, `gap` above it (room for the health
+## bar under a pill), whenever it would not already be higher: always in that order, so the pair
+## never swaps places from frame to frame, and it rises with the held fighter through the lift.
+## `tags` are the queued tags ({i, y, over}), `wanted` their rectangles, changed in place; a moved
+## tag's y moves with it, so it gets no leader line. Static, so a test can check it.
+static func stack_carry_tags(tags: Array, wanted: Array[Rect2], gap: float) -> void:
+	for k in tags.size():
+		var over := int(tags[k].get("over", -1))
+		if over < 0:
+			continue
+		for m in tags.size():
+			if int(tags[m]["i"]) != over:
+				continue
+			var bottom := minf(wanted[k].end.y, wanted[m].position.y - gap)
+			wanted[k].position.y = bottom - wanted[k].size.y
+			tags[k]["y"] = bottom
+			break
+
+
+## The grip on each fighter being carried (special powers v1, 1.5): a ring round them that empties
+## as the grip runs out, and for the one this screen plays a big "MASH!" with two chevrons pumping
+## under it, since pressing any button is how they get out. Queued by _draw_fighter_art.
+func _draw_mash(font: Font) -> void:
+	for m: Array in _mash:
+		var i := int(m[0])
+		var at: Vector2 = m[1]
+		var px := float(m[2])
+		var f := state.fighters[i]
+		var left := mash_left(f)
+		var mine := _is_you(i)
+		var r := MASH_RING_PX * px
+		var w := maxf(3.0, (9.0 if mine else 6.0) * px)
+		draw_arc(at, r, 0.0, TAU, 40, Color(0, 0, 0, 0.35), w + 2.0, true)
+		if left > 0.0:
+			draw_arc(at, r, -PI / 2.0, -PI / 2.0 + TAU * left, 40, GOLD.lerp(Color("ff5a4f"), 1.0 - left), w, true)
+		if not mine or hide_tags:
+			continue
+		var pump := (state.frame / 5) % 2
+		var size := 44 + 8 * pump
+		var k := maxf(1.0, px * 1.6)
+		# Over both tags (theirs and their carrier's, which stack); with no room there under the HUD
+		# (the phone's layout, or a carry on a high platform), beside the ring, on the screen.
+		var tags_top := minf(float(_tag_tops.get(i, at.y - r)), float(_tag_tops.get(int(m[3]), at.y - r)))
+		var view := get_viewport_rect().size
+		var half := text_width(font, MASH_WORD, MASH_SIZE_MAX) / 2.0 + MASH_MARGIN
+		var spot := mash_spot(at, r, tags_top, MASH_SIZE_MAX + 6.0 + 22.0 * k, half,
+			Rect2(0.0, _bar_bottom + MASH_MARGIN, view.x, view.y - _bar_bottom - MASH_MARGIN))
+		_text(font, MASH_WORD, spot.x, spot.y, size, Color.WHITE if pump == 0 else GOLD)
+		for n in 2:
+			var y := spot.y - size - 6.0 - (n * 10.0 + 4.0 * pump) * k
+			_tri[0] = Vector2(spot.x - 12.0 * k, y + 8.0 * k)
+			_tri[1] = Vector2(spot.x, y)
+			_tri[2] = Vector2(spot.x + 12.0 * k, y + 8.0 * k)
+			draw_polyline(_tri, Color(1, 1, 1, 0.95 if n == pump else 0.5), 3.0 * k)
+	_mash.clear()
+
+
+const MASH_SIZE_MAX := 52 # the word at its biggest
+const MASH_MARGIN := 8.0
+
+
+## Where "MASH!" goes: (centre x, baseline y). Over the pair's tags (`tags_top`), 12 px clear, if
+## the word and its chevrons (`height` in all, `half` the word's half width) fit inside `bounds`
+## there; else beside the ring of radius `r` about `at`, on the side with more room, level with
+## the ring's middle. Always wholly inside `bounds`. Static, so a test can check it.
+static func mash_spot(at: Vector2, r: float, tags_top: float, height: float, half: float, bounds: Rect2) -> Vector2:
+	var spot := Vector2(at.x, tags_top - 12.0)
+	if spot.y - height < bounds.position.y:
+		var right := at.x < bounds.get_center().x
+		spot.x = at.x + (r * 1.2 + 14.0 + half) * (1.0 if right else -1.0)
+		spot.y = at.y + height / 2.0
+	spot.x = clampf(spot.x, bounds.position.x + half, maxf(bounds.position.x + half, bounds.end.x - half))
+	spot.y = clampf(spot.y, bounds.position.y + height, maxf(bounds.position.y + height, bounds.end.y))
+	return spot
+
+
+const MASH_WORD := "MASH!"
+
+
+## How much of a held fighter's grip is left, 0 to 1: it starts at Powers.GRIP_FRAMES plus their
+## Josh (a room sends it halved, which is near enough for a ring).
+static func mash_left(f: Fighter) -> float:
+	return clampf(float(f.grip_frames) / float(Powers.GRIP_FRAMES + maxi(0, f.josh)), 0.0, 1.0)
 
 
 ## Where each tag goes, in order (yours first): `wanted` are the tags over their fighters, `bounds`
@@ -3336,15 +3496,36 @@ func _draw_fighter_art(font: Font, painter: FighterPainter, f: Fighter, i: int, 
 	var t := rules.tuning
 	var k := _ppm / 50.0
 	var feet := _screen_point(f.pos_x, f.pos_y)
-	if f.hit_stop > 0 and f.frozen_by_hit and shake_enabled:
-		feet.x += (3.0 if state.frame % 2 == 0 else -3.0) * k
-	elif shake_enabled and int(_saw.get(i, 0)) > _draws:
-		feet += Vector2(2.5 if _draws % 2 == 0 else -2.5, 1.5 if _draws % 4 < 2 else -1.5) * k # shaking under the saw
 	var c: Color = _color_of(i)
 	var px := _ppm / ART_PX_PER_M
+	# In a strongman's hands (special powers v1): drawn at the hands, not where the sim has the
+	# feet. `feet` is then where the feet would be under the body's middle.
+	var holder := held_with(i)
+	var held_turn := 0.0
+	if holder >= 0:
+		if not _held_since.has(i):
+			_held_since[i] = state.frame
+		var placed := _held_place(f, i, holder, px)
+		feet = placed[0] + Vector2(0.0, FighterPainter.BODY_ORIGIN * px)
+		held_turn = placed[1]
+		_held_feet[i] = [_draws, feet]
+	else:
+		_held_since.erase(i)
+		_held_from[i] = Vector2i(f.pos_x, f.pos_y) # (a Vector2i, not an Array: this runs for every fighter, every draw)
+		if f.hit_stop > 0 and f.frozen_by_hit and shake_enabled:
+			feet.x += (3.0 if state.frame % 2 == 0 else -3.0) * k
+		elif shake_enabled and int(_saw.get(i, 0)) > _draws:
+			feet += Vector2(2.5 if _draws % 2 == 0 else -2.5, 1.5 if _draws % 4 < 2 else -1.5) * k # shaking under the saw
 	# The coloured disc that says who is who stays on the ground: under the feet while standing, a
-	# shadow with a ring in that colour on the surface below while in the air.
-	var ground := _draw_ground_mark(f, i, feet, c, px, seen)
+	# shadow with a ring in that colour on the surface below while in the air. A held fighter's is
+	# drawn by whoever holds them, under their own body (not over their feet).
+	var ground := feet
+	if holder < 0:
+		ground = _draw_ground_mark(f, i, feet, c, px, seen)
+		var carried := f.holding - 1
+		if carried >= 0 and carried < state.fighters.size() and held_with(carried) == i and _seen_alpha(carried) > 0.0:
+			var v := state.fighters[carried]
+			_draw_ground_mark(v, carried, _screen_point(v.pos_x, v.pos_y), _color_of(carried), px, _seen_alpha(carried))
 	_draw_behind(f, feet, px, seen)
 	if f.armor_frames > 0:
 		DiscArt.fill(self, feet + Vector2(0, -90.0 * px), 110.0 * px, Color(GOLD, 0.35))
@@ -3402,9 +3583,15 @@ func _draw_fighter_art(font: Font, painter: FighterPainter, f: Fighter, i: int, 
 	var spin := painter.fx_spin
 	var lean := painter.fx_lean
 	var facing := painter.fx_facing
+	if holder >= 0:
+		# Turned by the hands, about the middle of the body (what they hold follows: fx_lean).
+		lean = held_turn
+		painter.fx_lean = held_turn
 	var body := feet + painter.fx_offset * px
 	var tint := Color.WHITE
-	if frozen:
+	if painter.thrown() and flash_enabled and painter.thrown_age(frame) < FighterPainter.THROWN_FLASH:
+		tint = Color(2.4, 2.4, 2.4) # leaving the hands
+	elif frozen:
 		var since := state.frame - int(_hit_at.get(i, -100))
 		if since <= HIT_FLASH_FRAMES and flash_enabled:
 			tint = Color(2.4, 2.4, 2.4)
@@ -3423,7 +3610,9 @@ func _draw_fighter_art(font: Font, painter: FighterPainter, f: Fighter, i: int, 
 		var vel := painter.velocity()
 		var speed := vel.length()
 		var step := Vector2(vel.x, -vel.y) * _ppm
-		if f.action == Fighter.Action.HITSTUN and f.hit_stop == 0 and speed > TRAIL_SPEED:
+		# (Not on a throw's first frames: the step from the hands to where they are let go isn't speed.)
+		var let_go := painter.thrown() and painter.thrown_age(frame) < FighterPainter.THROWN_FLASH
+		if f.action == Fighter.Action.HITSTUN and f.hit_stop == 0 and speed > TRAIL_SPEED and not let_go:
 			var c2 := c.lightened(0.5)
 			# In a crowd, half the copies twice as far apart (the same streak, half the draws: each
 			# copy is a whole fighter's worth of draw calls).
@@ -3447,12 +3636,19 @@ func _draw_fighter_art(font: Font, painter: FighterPainter, f: Fighter, i: int, 
 			_draw_marks(painter, f, i, px, body)
 
 	var label_y := feet.y - 185.0 * px
+	var over := -1
+	if holder < 0 and f.holding > 0 and f.holding <= state.fighters.size() and held_with(f.holding - 1) == i:
+		over = f.holding - 1 # their tag goes over the tag of the one in their hands (_draw_tags)
+	if holder >= 0:
+		label_y = feet.y - HELD_TAG_PX * px # above the grip ring
+	if holder >= 0 and state.fighters[holder].grab_phase == Powers.PHASE_CARRY and seen > 0.0:
+		_mash.append([i, feet + Vector2(0.0, -FighterPainter.BODY_ORIGIN * px), px, holder])
 	if f.guts_timer > 0:
 		var filled := 1.0 - float(f.guts_timer) / rules.guts_delay_frames
 		var bar := Rect2(feet.x - 40.0 * k, feet.y + 8.0 * k, 80.0 * k, 6.0 * k)
 		draw_rect(bar, Color(GOLD, 0.3))
 		draw_rect(Rect2(bar.position, Vector2(bar.size.x * filled, bar.size.y)), GOLD)
-	_queue_tag(f, i, feet.x, label_y) # drawn after the front art, out of each other's way (_draw_tags)
+	_queue_tag(f, i, feet.x, label_y, over) # drawn after the front art, out of each other's way (_draw_tags)
 
 
 const DODGE_GHOSTS := 3
@@ -3914,7 +4110,8 @@ func _focus() -> Array[Fighter]:
 ## action, weapon, kos, hit_count, air jumps left, facing, vel x, vel y, armor frames, bucket frames].
 func _snap(f: Fighter) -> Array:
 	return [f.josh, f.grounded, f.falls, f.is_active(), Fx.to_float(f.pos_x), Fx.to_float(f.pos_y), f.action, f.weapon, f.kos, f.hit_count,
-		f.air_jumps_left, f.facing, Fx.to_float(f.vel_x), Fx.to_float(f.vel_y), f.armor_frames, f.bucket_frames]
+		f.air_jumps_left, f.facing, Fx.to_float(f.vel_x), Fx.to_float(f.vel_y), f.armor_frames, f.bucket_frames,
+		f.thrown_by, f.holding, f.held_by, f.grab_phase]
 
 
 ## Watches what changed since the last frame and starts the effects for it: a spark on every hit
@@ -3995,10 +4192,21 @@ func _watch_fx() -> void:
 				var sweep: int = WeaponTable.ROWS[WeaponTable.JHAADU][WeaponTable.C_S]
 				if f.action_frame >= sweep and f.action_frame - frames < sweep:
 					_sweep_dust(x, y)
+			# Let go by a strongman's throw (special powers v1): their own burst where the hands were,
+			# and a shake and streaks along the throw, in place of a blow's burst.
+			var released := f.thrown_by != 0 and int(s[16]) == 0
+			if released:
+				_throw_fx(i, f, x, y)
+			elif int(s[18]) > 0 and f.held_by == 0 and f.action != Fighter.Action.HITSTUN:
+				_slip_fx(int(s[18]) - 1, x, y, c)
+			if int(s[17]) == 0 and f.holding > 0 and f.holding <= n:
+				_catch_fx(f, state.fighters[f.holding - 1])
 			if hurt > 0:
 				var by := f.last_hit_by - 1
 				# A fist's hit keeps its fighter's own painted burst; a weapon's is the weapon's (below).
-				if not struck or f.last_hit_weapon == Weapons.NONE:
+				if released:
+					pass
+				elif not struck or f.last_hit_weapon == Weapons.NONE:
 					_add_fx("hit", x, y + 0.95, 14, _character(by) if by >= 0 and by != i else who, 1.0 + minf(hurt, 25.0) / 18.0)
 				# A real blow (not a poison tick or the ring): the white flash, a shake along it, and
 				# sparks flying the way it sends them. Three strengths: every blow shakes a little; a
@@ -4019,9 +4227,10 @@ func _watch_fx() -> void:
 					var type := _kind_of_hit(i, f, x, y)
 					_hit_kind[i] = type
 					_hit_side[i] = side
-					_push_impact(type, f.last_hit_weapon, x, y, side, 0.75 + minf(hurt, 30.0) / 34.0 + minf(speed, 0.5) * 0.8,
-						spark_c, state.frame * 31 + i * 7, hurt >= HEAVY_HIT)
-					if hurt >= SOLID_HIT:
+					if not released:
+						_push_impact(type, f.last_hit_weapon, x, y, side, 0.75 + minf(hurt, 30.0) / 34.0 + minf(speed, 0.5) * 0.8,
+							spark_c, state.frame * 31 + i * 7, hurt >= HEAVY_HIT)
+					if hurt >= SOLID_HIT and not released:
 						_specks.burst(x, y + 0.95, 5 if hurt < HEAVY_HIT else 12, 0.12, 0.2 + minf(speed, 0.4) * 0.6, 0.35 if side > 0.0 else PI - 0.35, 0.7,
 							12.0, 0.07, spark_c.lerp(Color.WHITE, 0.5), Particles.STREAK, 0.006, 0.9)
 					if hurt >= HEAVY_HIT:
@@ -4104,6 +4313,10 @@ func _watch_fx() -> void:
 		s[13] = v.y
 		s[14] = f.armor_frames
 		s[15] = f.bucket_frames
+		s[16] = f.thrown_by
+		s[17] = f.holding
+		s[18] = f.held_by
+		s[19] = f.grab_phase
 
 
 ## A fighter's speed, metres a frame: the sim's own, or where the state carries none (a room's
@@ -4994,6 +5207,78 @@ func _push_impact(type: String, weapon: int, x: float, y: float, side: float, si
 		"color": colour, "seed": seed, "heavy": heavy, "type": type, "floor": floor_y if y - floor_y < CRACK_REACH else -INF, "splash": splash})
 
 
+# ---- The special power's effects (special powers v1, section 4). Drawing only: the same
+# conventions as a blow's (a burst, a shake along it, a camera punch for the big one). ----
+
+const THROW_FX_LIFE := 18
+const THROW_FX_SIZE := 1.0     # the burst is 2.6 m across at its biggest (see _draw_fx)
+const THROW_SHAKE := [0.0, 7.0, 10.0]   # by power: none, the press (flat and fast), the hammer (up and over)
+const THROW_PUNCH := [0.0, 0.035, 0.05]
+const THROW_WAY := [Vector2.ZERO, Vector2(0.966, -0.259), Vector2(0.423, -0.906)] # 15 and 65 degrees up
+
+
+## Which way fighter i was just thrown, on screen (x right, y down), and the power that threw them:
+## [direction, power]. By the thrower's power and facing where they are known (a room's thrown flag
+## doesn't say who: the fighter whose throw is on its release frame nearest by), else by the
+## flight.
+func throw_way(i: int, f: Fighter) -> Array:
+	var by := f.thrown_by - 1
+	var best := INF
+	var found := -1
+	for h in state.fighters.size():
+		var t := state.fighters[h]
+		if h == i or not t.is_active() or t.action != Fighter.Action.GRAB or t.grab_phase != Powers.PHASE_THROW or rules.power_of(h) == Powers.NONE:
+			continue
+		if t.holding != 0:
+			continue # still winding up with someone else in the hands: they have let nobody go
+		var d := absf(Fx.to_float(t.pos_x - f.pos_x)) + absf(Fx.to_float(t.pos_y - f.pos_y))
+		# (Not in a room: its thrown flag is 1 for anyone thrown, which would read as fighter 0.)
+		if h == by and not room_mode and t.action_frame <= Powers.RELEASE_FRAME + 1:
+			d = -1.0 # the sim says so
+		if d < best:
+			best = d
+			found = h
+	if found < 0 or best > 6.0:
+		var v := Vector2(Fx.to_float(f.vel_x), -Fx.to_float(f.vel_y))
+		return [v.normalized() if v.length_squared() > 0.0001 else Vector2(float(f.facing), -0.3).normalized(), Powers.PRESS, -1]
+	var power := rules.power_of(found)
+	var way: Vector2 = THROW_WAY[power]
+	return [Vector2(way.x * state.fighters[found].facing, way.y), power, found]
+
+
+func _throw_fx(i: int, f: Fighter, x: float, y: float) -> void:
+	var thrown := throw_way(i, f)
+	var way: Vector2 = thrown[0]
+	var power := int(thrown[1])
+	var by := int(thrown[2])
+	var who := _character(by) if by >= 0 else ""
+	var mid := y + FighterPainter.BODY_ORIGIN / ART_PX_PER_M
+	if who != "" and ArtLibrary.effect_texture(who, ArtLibrary.THROW_EFFECT) != null:
+		_add_fx(ArtLibrary.THROW_EFFECT, x, mid, THROW_FX_LIFE, who, THROW_FX_SIZE)
+	else:
+		_add_fx("hit", x, mid, 14, who if who != "" else _character(i), 1.6)
+	_shake_to(float(THROW_SHAKE[power]), way)
+	add_camera_punch(float(THROW_PUNCH[power]))
+	var c := (_color_of(by) if by >= 0 else Color("fff3c4")).lightened(0.55)
+	_specks.burst(x, mid, 10, 0.14, 0.3, atan2(-way.y, way.x), 0.5, 14.0, 0.07, c.lerp(Color.WHITE, 0.5), Particles.STREAK, 0.004, 0.9)
+	_hit_at[i] = state.frame
+
+
+## The grab connecting: a small ring where the hands close, and a light shake.
+func _catch_fx(f: Fighter, v: Fighter) -> void:
+	var x := (Fx.to_float(f.pos_x) + Fx.to_float(v.pos_x)) / 2.0
+	_push_fx({"kind": "ring", "x": x, "y": Fx.to_float(v.pos_y) + 1.0, "age": 0, "life": 12, "color": Color.WHITE, "size": 0.9})
+	_shake_to(3.0, Vector2(float(f.facing), 0.0))
+
+
+## Broken free of fighter `h`'s grip (or dropped): a ring in their own colour popping where they were held.
+func _slip_fx(h: int, x: float, y: float, c: Color) -> void:
+	if h < 0 or h >= state.fighters.size():
+		return
+	_push_fx({"kind": "ring", "x": x, "y": y + 1.0, "age": 0, "life": 16, "color": c.lightened(0.4), "size": 1.3})
+	_specks.burst(x, y + 1.0, 8, 0.05, 0.12, PI / 2.0, PI, 20.0, 0.07, c.lightened(0.5), Particles.DOT, 0.002, 0.94)
+
+
 func _add_fx(kind: String, x: float, y: float, life: int, who: String, fx_size: float) -> void:
 	_push_fx({"kind": kind, "x": x, "y": y, "age": 0, "life": life, "who": who, "size": fx_size})
 
@@ -5028,9 +5313,9 @@ func _draw_fx(font: Font) -> void:
 		var fade := 1.0 - clampf((t - 0.55) / 0.45, 0.0, 1.0)
 		var pop := 0.55 + 0.6 * (1.0 - pow(1.0 - minf(1.0, t * 4.0), 2.0))
 		match str(fx["kind"]):
-			"hit", "landing", "dodge":
+			"hit", "landing", "dodge", "throw":
 				var kind := str(fx["kind"])
-				var metres := (1.2 if kind == "hit" else 1.6) * float(fx["size"]) * pop
+				var metres := (1.2 if kind == "hit" else 2.3 if kind == "throw" else 1.6) * float(fx["size"]) * pop
 				var tex := ArtLibrary.effect_texture(str(fx.get("who", "")), kind)
 				var half := metres * _ppm / 2.0
 				if kind == "landing":

@@ -24,6 +24,12 @@ import os
 import shutil
 import sys
 
+# Fighters and arenas (by art folder) whose v6 sounds are not the game's any more: art pack v11's
+# new Harsh replaced the monkey, so his footstep (monkey_pat), whoosh (scramble_swish), jingle and
+# the Laughing Ring's jungle-circus music and ambience are left out. The new one borrows sounds
+# in the game (client/game/sound_director.gd, FIGHTER_SOUNDS and ARENA_SOUNDS).
+DROPPED = {"harsh"}
+
 SWISH_WORDS = ("swish", "whoosh", "swing", "air", "whisper", "whirr", "hiss", "hum")
 SFX = {
     # game name: (pack, path)
@@ -95,6 +101,8 @@ def main():
     count = 0
     audio = os.path.join(v6, "audio")
     for f in sorted(os.listdir(audio)):
+        if f.split(".", 1)[0] in DROPPED:
+            continue
         if f.endswith(".music.wav"):
             put(os.path.join(audio, f), os.path.join(out, "music", f.replace(".music", "")), loop=True)
             count += 1
@@ -102,6 +110,8 @@ def main():
             put(os.path.join(audio, f), os.path.join(out, "ambience", f.replace(".ambience", "")), loop=True)
             count += 1
     for f in sorted(os.listdir(os.path.join(audio, "celebrations"))):
+        if f.split(".", 1)[0] in DROPPED:
+            continue
         put(os.path.join(audio, "celebrations", f), os.path.join(out, "cheer", f))
         count += 1
     foley = os.path.join(audio, "foley")
@@ -110,6 +120,8 @@ def main():
         fighter, rest = f.split(".", 1)
         by_fighter.setdefault(fighter, []).append(rest)
     for fighter, files in by_fighter.items():
+        if fighter in DROPPED:
+            continue
         swish = next((r for r in files if any(w in r for w in SWISH_WORDS)), files[-1])
         step = next((r for r in files if r != swish), swish)
         put(os.path.join(foley, f"{fighter}.{swish}"), os.path.join(out, "foley", f"{fighter}.swish.wav"))

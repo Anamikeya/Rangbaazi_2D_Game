@@ -36,14 +36,23 @@ internal static class ArenaLimits
     /// and the clients of this pass ship together.
     /// 11: the same messages, but the server's sim plays a big level 40 m wide, not 48 (sim version 14),
     /// which an older client would draw with the wrong floor and edges.
+    /// 12: the same messages, but there are 38 fighters and 38 arenas (art pack v11: seven new of
+    /// each), and the arena "harsh" has a new layout (the Rush-Hour Flyover in place of the Laughing
+    /// Ring; sim version 15): an older client would draw the old platforms and hazards over the
+    /// server's match there, and has no art for the new ids.
+    /// 13: special powers v1 (docs/design/special-powers-v1.md, section 1.8): four more bytes a fighter
+    /// in STATE (41: the grab's stage and a thrown flag, who holds whom, the power's cooldown, the
+    /// grip left), two new actions (a strongman's Grab, and Held in their hands), and the server's
+    /// sim has the strongmen's grab and throw (sim version 16). Both ends work each fighter's power
+    /// out from its id (<see cref="Powers.ForFighter"/>), so the start message is as it was.
     /// </summary>
-    public const int ProtocolVersion = 11;
+    public const int ProtocolVersion = 13;
 
-    /// <summary>The oldest game let in: 11, since the big level's size changed (rooms of 9 or more, and every battle royale). Anything older is told to update.</summary>
-    public const int MinProtocolVersion = 11;
+    /// <summary>The oldest game let in: 13, since STATE grew to 41 bytes a fighter for the special powers (an older game could not read a frame). Anything older is told to update.</summary>
+    public const int MinProtocolVersion = 13;
 
     /// <summary>The oldest game that can draw a battle royale (the ring, the lives): older ones are kept out of those rooms.</summary>
-    public const int RoyaleProtocolVersion = 11;
+    public const int RoyaleProtocolVersion = 13;
 
     /// <summary>Lives each in a battle royale: the host's slider.</summary>
     public const int MinLives = 1;
@@ -76,21 +85,21 @@ internal static class ArenaLimits
 
     public const string DefaultStage = "rooftops";
 
-    /// <summary>The 31 fighters (cosmetic: every fighter has the same moves and numbers).</summary>
+    /// <summary>The 38 fighters (every fighter has the same moves and numbers, but for the special power of two: <see cref="Powers.ForFighter"/>): the ids of client/assets/index.json.</summary>
     public static readonly string[] Characters =
     {
         "abbas", "abhishek", "akmal", "akshat", "aman", "ankit", "artha", "avipray", "ayush", "chandan",
-        "devanshu", "faiz", "faizal", "harsh", "maaz", "manish", "nikhil", "rajat", "rishabh", "saklan",
-        "salik", "sarthak", "shahn", "shraddha", "shubham", "simran", "siraj", "suhani", "tushar", "unnati",
-        "vinayak",
+        "devanshu", "dewashish", "faiz", "faizal", "harsh", "jisoo", "maaz", "manish", "nikhil", "raj",
+        "rajat", "rishabh", "saklan", "salik", "sanjana", "sarthak", "shahn", "shalini", "shraddha", "shruti",
+        "shubham", "simran", "siraj", "suhani", "tushar", "unnati", "veer", "vinayak",
     };
 
     public const string DefaultCharacter = "shahn";
 
-    /// <summary>A fighter from the character creator: "mix.head.hands.feet.moves.name", the four each one of the 31.</summary>
+    /// <summary>A fighter from the character creator: "mix.head.hands.feet.moves.name", the four each one of the 38.</summary>
     public const string MixPrefix = "mix.";
 
-    /// <summary>One of the 31 ids, or a well-formed mixed fighter (its name cleaned like a player's); anything else is the default.</summary>
+    /// <summary>One of the 38 ids, or a well-formed mixed fighter (its name cleaned like a player's); anything else is the default.</summary>
     public static string CleanCharacter(string? id)
     {
         if (id is null) return DefaultCharacter;
@@ -104,7 +113,7 @@ internal static class ArenaLimits
         return $"{MixPrefix}{bits[1]}.{bits[2]}.{bits[3]}.{bits[4]}.{PlayerName.Clean(bits[5], "")}";
     }
 
-    /// <summary>The one of the 31 a fighter counts as (for its own weapon): itself, or a mixed fighter's head.</summary>
+    /// <summary>The one of the 38 a fighter counts as (for its own weapon): itself, or a mixed fighter's head.</summary>
     public static string Look(string id) => id.StartsWith(MixPrefix, StringComparison.Ordinal) ? id.Split('.')[1] : id;
 
     public static bool IsStage(string? id) => id is not null && ArenaStages.ById(id) is not null;
@@ -317,7 +326,7 @@ internal static class ArenaBinary
     public const byte Input = 1;
     public const byte State = 2;
     public const int HeaderBytes = 12;
-    public const int FighterBytes = 37;
+    public const int FighterBytes = 41;
     public const int PropBytes = 20;
 
     /// <summary>The main-weapon byte of a fighter with no main weapon: an all-rounder.</summary>
@@ -335,6 +344,10 @@ internal static class ArenaBinary
     public const int StatusHidden = 32;    // in a cloud (Simulation.IsHidden)
     public const int StatusGuarding = 64;  // holding a guard up (Simulation.Guarding)
     public const int StatusBucket = 128;   // a bucket over the head (Fighter.BucketFrames)
+
+    // A fighter's grab byte (byte 37; special powers v1): the stage in the low bits, and the thrown flag.
+    public const int GrabPhaseMask = 7;    // Fighter.GrabPhase: 0 none, 1 reach, 2 lift, 3 carry, 4 throw
+    public const int GrabThrown = 8;       // flying from a strongman's throw (Fighter.ThrownBy is not 0)
 
     /// <summary>Every defined button (Left to Taunt); anything else is masked off.</summary>
     public const ushort KnownButtons = (1 << 11) - 1;
@@ -368,7 +381,11 @@ internal static class ArenaBinary
     /// the hold the fighter is in (u8), the weapon that has them stuck (u8: the Badminton shuttle,
     /// the Glue Gun, the Bowling Ball they ride; 0 for none) and who they are stuck to (u8: 1 + the
     /// fighter they are glued to or who tied them, 0 for none or a ball; owner pass v2, batch 4) and
-    /// the shots of the move so far (u8: how far a growing stream, the Pichkari, reaches). 37 bytes. Then the props in use: count (u8), and per prop:
+    /// the shots of the move so far (u8: how far a growing stream, the Pichkari, reaches), and the
+    /// special power (protocol 13): the grab byte (u8: the grab's stage, 0 to 4, + 8 while thrown),
+    /// the link (i8: 1 + the fighter in this one's hands, or minus (1 + the fighter holding this
+    /// one), or 0), the power's cooldown (u8, frames, at most 180) and the grip left (u8: half the
+    /// frames, rounded up, since it can be 390). 41 bytes. Then the props in use: count (u8), and per prop:
     /// kind, weapon, shot kind (u8), x, y (i32 raw), facing of its flight (i8: -1, 0, 1), its
     /// timer (u16: a fuse, a mine arming, a boomerang's leg, a zone's life), its owner (u8, 255
     /// for none), its supply (i8: a speaker's facing, a decoy's pretended weapon), its wear
@@ -427,6 +444,10 @@ internal static class ArenaBinary
             s[o + 34] = f.StuckFrames > 0 ? U8(f.StuckWeapon) : (byte)0;
             s[o + 35] = f.StuckFrames > 0 && f.StuckTo > 0 ? U8(f.StuckTo) : (byte)0;
             s[o + 36] = U8(f.BurstShots); // how far a growing stream (the Pichkari) has grown
+            s[o + 37] = (byte)((f.GrabPhase & GrabPhaseMask) | (f.ThrownBy != 0 ? GrabThrown : 0));
+            s[o + 38] = (byte)(sbyte)GrabLink(in f);
+            s[o + 39] = U8(f.PowerCooldown);
+            s[o + 40] = U8((f.GripFrames + 1) / 2); // halved: 90 + Josh is up to 390 with health off
         }
         s[o++] = (byte)props;
         foreach (Prop p in state.Props)
@@ -448,6 +469,10 @@ internal static class ArenaBinary
         }
         return bytes;
     }
+
+    /// <summary>Who holds whom, in one signed byte: 1 + the fighter in this one's hands, minus (1 + the fighter holding this one), or 0.</summary>
+    internal static int GrabLink(in Fighter f) =>
+        f.Holding > 0 ? Math.Min(f.Holding, sbyte.MaxValue) : f.HeldBy > 0 ? -Math.Min(f.HeldBy, sbyte.MaxValue) : 0;
 
     private static int ClampRaw(long raw) => raw > int.MaxValue ? int.MaxValue : raw < int.MinValue ? int.MinValue : (int)raw;
 

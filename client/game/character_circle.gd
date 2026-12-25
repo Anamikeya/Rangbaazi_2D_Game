@@ -1,6 +1,6 @@
 class_name CharacterCircle
 extends Control
-## Fighter select: all 31 fighters stand in one big circle, seen from the front, the nearest ones
+## Fighter select: all 38 fighters stand in one big circle, seen from the front, the nearest ones
 ## big and bright, the far ones small and dim. Drag (or swipe) to spin the circle, tap a fighter to
 ## bring them to the front, or use the arrows / keys. The fighter in front strikes their select pose
 ## and shows their name; "Fight as ..." picks them. Every fighter has the same moves and numbers:
@@ -117,7 +117,7 @@ func _ready() -> void:
 	add_child(_hint)
 
 
-## The 31 fighters, and the player's own creation (if they've made one) standing with them.
+## The 38 fighters, and the player's own creation (if they've made one) standing with them.
 func _fill() -> void:
 	var ids := PackedStringArray()
 	for f: Dictionary in ArtLibrary.fighters():
@@ -484,4 +484,4 @@ class FaceStrip:
 				draw_rect(Rect2(c - Vector2(6, 30), Vector2(12, 60)), UiTheme.ACCENT)
 				label = "Create"
 			draw_string(font, Vector2(r.position.x + 4, r.end.y - 12), label, HORIZONTAL_ALIGNMENT_CENTER,
-				r.size.x - 8, UiTheme.SMALL, UiTheme.ACCENT if lit else UiTheme.TEXT)
+				r.size.x - 8, UiTheme.fit_size(font, label, r.size.x - 8, UiTheme.SMALL), UiTheme.ACCENT if lit else UiTheme.TEXT)

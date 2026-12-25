@@ -12,11 +12,14 @@ extends SceneTree
 ##   --doom        at frame 200 leave fighter 1 with 3 health, so the next hit knocks them out where
 ##                 they stand (the knock-out pictures then show them floating away)
 ##   --lift        hold fighter 1 19 m up for two seconds from frame 600, so the camera pulls back
+##   --cast=a,b,c  the fighters (art ids) who come first, e.g. --cast=veer,raj,jisoo; the usual
+##                 cast and then the rest of the fighters fill the places left
 ## More than 4 fighters, --teams or --big draw the match as a room does: the HUD strip, the clock,
 ## pill tags, the whole level, with the room's insets for Chat and the menu. Rooms are timed (40 s
 ## here) and, once over, show main.gd's result panel (ResultScreen) over the arena, with a stand-in
 ## countdown, so the result is in the frames. It saves frames 6 (the spawn rings), 40 and 75 (the start
-## banners), a few later ones, 12 frames after the first KO, one during --lift, and one after the
+## banners), a few later ones, 12 frames after the first KO, one during --lift, a strongman's first
+## carry and first throw (Veer or Dewashish in the cast: special powers v1), and one after the
 ## match ends (or at the last frame); the file names carry the window size.
 ## It also prints the average frame time over the match (with saving frames, so a rough figure).
 
@@ -38,6 +41,8 @@ var _falls := 0
 var _ko_shot := -1
 var _over_shot := -1
 var _cast: Array = []
+var _carry_shot := -1
+var _throw_shot := -1
 var _room := false
 var _lift := false
 var _doom := false
@@ -52,6 +57,7 @@ func _init() -> void:
 	var big := false
 	var touch := false
 	var window := Vector2i(1600, 900)
+	var first: Array = []
 	for a: String in args:
 		if a == "--teams":
 			teams = 0
@@ -65,6 +71,10 @@ func _init() -> void:
 			_lift = true
 		elif a == "--doom":
 			_doom = true
+		elif a.begins_with("--cast="):
+			for id: String in a.trim_prefix("--cast=").split(",", false):
+				if ArtLibrary.is_fighter(id) and not first.has(id):
+					first.append(id)
 		elif a.begins_with("--size="):
 			var wh := a.trim_prefix("--size=").split("x")
 			window = Vector2i(int(wh[0]), int(wh[1]))
@@ -73,9 +83,12 @@ func _init() -> void:
 	_out = plain[0] if not plain.is_empty() else OS.get_user_data_dir()
 	var stage_id: String = plain[1] if plain.size() > 1 else "rooftops"
 	var n := clampi(int(plain[2]) if plain.size() > 2 else 4, 2, 15)
-	_cast = CAST.slice(0, mini(n, CAST.size()))
-	if n > CAST.size():
-		# A bigger crowd: the rest of the 31 fighters, in the art library's order.
+	_cast = first.slice(0, n)
+	for id: String in CAST:
+		if _cast.size() < n and not _cast.has(id):
+			_cast.append(id)
+	if _cast.size() < n:
+		# A bigger crowd: the rest of the 38 fighters, in the art library's order.
 		for f: Dictionary in ArtLibrary.fighters():
 			var id := str(f["id"])
 			if _cast.size() < n and not _cast.has(id):
@@ -109,6 +122,7 @@ func _init() -> void:
 		_rules.stocks = 1
 		_rules.stage = stage
 		_rules.signatures = sigs
+	_rules.powers = RoomSession.powers_of(PackedStringArray(_cast)) # special powers v1: by the fighter's moves
 	_state = Simulation.create_initial_state(_rules, _cast.size(), 11)
 	_view = ArenaView.new()
 	_view.rules = _rules
@@ -167,6 +181,16 @@ func _step() -> void:
 		_save("frame_%d" % shown)
 	if _lift and shown == LIFT_FROM + 60:
 		_save("lift")
+	# A strongman's first carry and first throw (special powers v1), each once.
+	for f in _state.fighters:
+		if _carry_shot < 0 and f.action == Fighter.Action.GRAB and f.grab_phase == Powers.PHASE_CARRY and f.action_frame >= 8:
+			_carry_shot = _frame + 2
+		if _throw_shot < 0 and f.thrown_by != 0:
+			_throw_shot = _frame + 4
+	if _frame == _carry_shot:
+		_save("carry")
+	if _frame == _throw_shot:
+		_save("throw")
 	if _frame == _ko_shot:
 		_save("ko")
 	if _ko_shot >= 0 and _frame == _ko_shot + 34:

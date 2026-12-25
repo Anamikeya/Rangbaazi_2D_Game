@@ -14,7 +14,7 @@ enum Phase { CONNECTING, LOBBY, PLAYING, ENDED }
 const INPUT := 1
 const STATE := 2
 const HEADER_BYTES := 12
-const FIGHTER_BYTES := 37
+const FIGHTER_BYTES := 41
 const PROP_BYTES := 20
 ## The arena protocol version sent as v= (ArenaLimits.ProtocolVersion): 2 added weapons, 3 the last hit and main weapon,
 ## 4 five more weapons and each prop's timer, 5 the layout for all 100 weapons (combat spec v0.4,
@@ -29,8 +29,15 @@ const PROP_BYTES := 20
 ## prop: the RPG's lock, the Chicken's growth), two stuck bytes and the burst count a fighter (37
 ## bytes a fighter: the weapon that has them stuck, who to, the Pichkari's reach), and the server's
 ## sim has the v2 weapons (sim version 13). 11: the same messages, but the server's big level is 40 m
-## wide, not 48 (sim version 14).
-const PROTOCOL_VERSION := 11
+## wide, not 48 (sim version 14). 12: the same messages, but 38 fighters and 38 arenas (art pack
+## v11), and the arena "harsh" has a new layout (sim version 15). 13 special powers v1: four more
+## bytes a fighter (41: the grab's stage and a thrown flag, who holds whom, the power's cooldown,
+## half the grip left), the actions GRAB and HELD, and the server's sim has the strongmen's grab
+## and throw (sim version 16); each fighter's power is worked out here from its id, as the server does.
+const PROTOCOL_VERSION := 13
+# A fighter's grab byte (byte 37 of a fighter in STATE): the stage, and whether a throw sent them flying.
+const GRAB_PHASE_MASK := 7
+const GRAB_THROWN := 8
 # A fighter's status bits (byte 31 of a fighter in STATE).
 const STATUS_SLOWED := 1
 const STATUS_ROOTED := 2
@@ -513,8 +520,11 @@ func _begin_match(msg: Dictionary) -> void:
 		fighter_teams.append(int(f.get("team", 0))) # missing: an older server, a free-for-all
 		fighter_ids.append(int(f.get("id", -1)))
 	var teams_list := fighter_teams if int(msg.get("teams", 0)) > 0 else PackedInt32Array()
+	# The special power comes with a fighter's moves (special powers v1), worked out from the ids as
+	# the server does: the touch button, the mash prompt and Auto play read it from the rules.
+	var powers := powers_of(fighter_characters)
 	if mode == MODE_ROYALE:
-		rules = MatchRules.battle_royale(stage, lives, PackedInt32Array(), teams_list)
+		rules = MatchRules.battle_royale(stage, lives, PackedInt32Array(), teams_list, powers)
 		# The ring is drawn from the rules, so a server that shrinks it (ARENA_MATCH_SECONDS, local
 		# tests) says so here; without these it is the usual one.
 		rules.ring_hold_frames = maxi(0, int(msg.get("ring_hold_frames", rules.ring_hold_frames)))
@@ -522,7 +532,7 @@ func _begin_match(msg: Dictionary) -> void:
 		rules.ring_end_hold_frames = maxi(0, int(msg.get("ring_end_hold_frames", rules.ring_end_hold_frames)))
 		rules.ring_end_close_frames = maxi(0, int(msg.get("ring_end_close_frames", rules.ring_end_close_frames)))
 	else:
-		rules = MatchRules.room(stage, int(msg.get("minutes", MIN_MINUTES)), PackedInt32Array(), teams_list)
+		rules = MatchRules.room(stage, int(msg.get("minutes", MIN_MINUTES)), PackedInt32Array(), teams_list, powers)
 		rules.time_limit_frames = int(msg.get("time_limit_frames", rules.time_limit_frames))
 	my_fighter = int(msg.get("you", -1))
 	state = GameState.new(fighters.size(), 0)
@@ -535,6 +545,14 @@ func _begin_match(msg: Dictionary) -> void:
 	_last_sent = -1
 	_bad_frames = 0
 	phase = Phase.PLAYING
+
+
+## Each fighter's special power (Powers.for_fighter), by its id from the start message.
+static func powers_of(characters: PackedStringArray) -> PackedInt32Array:
+	var out := PackedInt32Array()
+	for id in characters:
+		out.append(Powers.for_fighter(id))
+	return out
 
 
 func _leave_match() -> void:
@@ -661,6 +679,15 @@ static func decode_state(p: PackedByteArray, into: GameState, mains: PackedInt32
 		f.stuck_frames = 1 if f.stuck_weapon > 0 else 0
 		f.stuck_to = p[o + 35]
 		f.burst_shots = p[o + 36] # how far a growing stream (the Pichkari) reaches
+		# Special powers v1: the grab's stage, who holds whom, the cooldown and the grip. thrown_by
+		# is only a flag here (1 while a throw's tumble lasts): the frame doesn't say who threw.
+		f.grab_phase = p[o + 37] & GRAB_PHASE_MASK
+		f.thrown_by = 1 if (p[o + 37] & GRAB_THROWN) != 0 else 0
+		var link := p.decode_s8(o + 38)
+		f.holding = link if link > 0 else 0
+		f.held_by = -link if link < 0 else 0
+		f.power_cooldown = p[o + 39]
+		f.grip_frames = p[o + 40] * 2 # sent halved (it can be 390)
 	# The props in use, into the first slots; the rest are cleared.
 	var at := HEADER_BYTES + FIGHTER_BYTES * n
 	var count := p[at] if p.size() > at else 0
@@ -687,7 +714,7 @@ static func decode_state(p: PackedByteArray, into: GameState, mains: PackedInt32
 
 
 ## Whether a STATE frame is one this game can draw: `fighters` fighters, exactly as long as its
-## layout says (12 + 37 a fighter + 1 + 20 a prop, at most `prop_slots` props), with every action,
+## layout says (12 + 41 a fighter + 1 + 20 a prop, at most `prop_slots` props), with every action,
 ## move, weapon and prop kind one this game knows. A frame from another protocol version, or a
 ## damaged one, fails, instead of filling the state with values that break the view.
 static func frame_ok(p: PackedByteArray, fighters: int, prop_slots: int) -> bool:
@@ -715,6 +742,10 @@ static func frame_ok(p: PackedByteArray, fighters: int, prop_slots: int) -> bool
 			return false
 		var main := p[o + 30] & 127
 		if main >= WeaponTable.COUNT and main != MAIN_ALL_ROUNDER:
+			return false
+		# The grab: a stage this game knows, and a link to another fighter of this match.
+		var link := p.decode_s8(o + 38)
+		if (p[o + 37] & GRAB_PHASE_MASK) > Powers.PHASE_THROW or absi(link) > fighters or absi(link) == i + 1:
 			return false
 	at += 1
 	for i in count:

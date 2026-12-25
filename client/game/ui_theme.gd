@@ -299,3 +299,11 @@ static func apply_safe_margins(box: MarginContainer, side: float, top: float, bo
 	box.add_theme_constant_override("margin_right", int(maxf(side, s.z + 12.0)) if s.z > 0.0 else int(side))
 	box.add_theme_constant_override("margin_top", int(top + s.y))
 	box.add_theme_constant_override("margin_bottom", int(bottom + s.w))
+
+
+## The font size, `size` or smaller (never under `least`), at which `text` is no wider than
+## `width`: a long name on a narrow chip ("Dewashish" in the pickers) is set smaller, not cut.
+static func fit_size(font: Font, text: String, width: float, size: int, least := 16) -> int:
+	while size > least and font.get_string_size(text, HORIZONTAL_ALIGNMENT_LEFT, -1, size).x > width:
+		size -= 1
+	return size

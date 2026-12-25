@@ -171,8 +171,8 @@
   {
    "id": "harsh",
    "name": "Harsh",
-   "role": "Comedy Brawler",
-   "type": "monkey"
+   "role": "Sprinter",
+   "type": "human"
   },
   {
    "id": "akmal",
@@ -185,6 +185,48 @@
    "name": "Maaz",
    "role": "Final Champion",
    "type": "shadow_creature"
+  },
+  {
+   "id": "veer",
+   "name": "Veer",
+   "role": "Bodybuilder",
+   "type": "human"
+  },
+  {
+   "id": "dewashish",
+   "name": "Dewashish",
+   "role": "Strongman",
+   "type": "human"
+  },
+  {
+   "id": "sanjana",
+   "name": "Sanjana",
+   "role": "Strategist",
+   "type": "human"
+  },
+  {
+   "id": "shalini",
+   "name": "Shalini",
+   "role": "Illusionist",
+   "type": "human"
+  },
+  {
+   "id": "shruti",
+   "name": "Shruti",
+   "role": "Rhythm fighter",
+   "type": "human"
+  },
+  {
+   "id": "raj",
+   "name": "Raj",
+   "role": "Trick shooter",
+   "type": "human"
+  },
+  {
+   "id": "jisoo",
+   "name": "Jisoo",
+   "role": "Sharpshooter",
+   "type": "human"
   }
  ],
  "arenas": [
@@ -255,6 +297,12 @@
    "owner": "devanshu"
   },
   {
+   "id": "dewashish",
+   "folder": "dewashish",
+   "title": "Strongman Mela",
+   "owner": "dewashish"
+  },
+  {
    "id": "faiz",
    "folder": "faiz",
    "title": "Tracking Yard",
@@ -269,8 +317,14 @@
   {
    "id": "harsh",
    "folder": "harsh",
-   "title": "Laughing Ring",
+   "title": "Rush-Hour Flyover",
    "owner": "harsh"
+  },
+  {
+   "id": "jisoo",
+   "folder": "jisoo",
+   "title": "Neon Tag Arena",
+   "owner": "jisoo"
   },
   {
    "id": "maaz",
@@ -289,6 +343,12 @@
    "folder": "nikhil",
    "title": "Blade Circuit",
    "owner": "nikhil"
+  },
+  {
+   "id": "raj",
+   "folder": "raj",
+   "title": "Balloon Shooting Gallery",
+   "owner": "raj"
   },
   {
    "id": "rajat",
@@ -315,6 +375,12 @@
    "owner": "salik"
   },
   {
+   "id": "sanjana",
+   "folder": "sanjana",
+   "title": "Checkmate Courtyard",
+   "owner": "sanjana"
+  },
+  {
    "id": "sarthak",
    "folder": "sarthak",
    "title": "Scrapyard Showdown",
@@ -327,10 +393,22 @@
    "owner": "shahn"
   },
   {
+   "id": "shalini",
+   "folder": "shalini",
+   "title": "Floating Library",
+   "owner": "shalini"
+  },
+  {
    "id": "shraddha",
    "folder": "shraddha",
    "title": "Mohalla Mayhem",
    "owner": "shraddha"
+  },
+  {
+   "id": "shruti",
+   "folder": "shruti",
+   "title": "Monsoon Music Terrace",
+   "owner": "shruti"
   },
   {
    "id": "shubham",
@@ -367,6 +445,12 @@
    "folder": "unnati",
    "title": "Colour Carnival",
    "owner": "unnati"
+  },
+  {
+   "id": "veer",
+   "folder": "veer",
+   "title": "Iron Terrace",
+   "owner": "veer"
   },
   {
    "id": "vinayak",

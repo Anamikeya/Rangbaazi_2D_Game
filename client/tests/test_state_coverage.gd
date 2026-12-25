@@ -8,7 +8,8 @@ extends TestCase
 
 const LEVELS := [SparringBot.Level.HARD, SparringBot.Level.NORMAL, SparringBot.Level.HARD, SparringBot.Level.EASY]
 const STATUSES := ["slow_frames", "root_frames", "dot_frames", "dot_by", "dot_weapon", "mark_frames", "stun_immune", "stun_weapon",
-	"bucket_frames", "bucket_by", "stuck_frames", "stuck_weapon", "stuck_to"]
+	"bucket_frames", "bucket_by", "stuck_frames", "stuck_weapon", "stuck_to",
+	"power_cooldown", "grab_phase", "holding", "held_by", "grip_frames", "grab_immune", "thrown_by"]
 
 
 ## The names of an object's script variables, in the order they are declared.

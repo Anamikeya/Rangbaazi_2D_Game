@@ -44,7 +44,8 @@ func test_packed_plan_matches_the_plan() -> void:
 func test_plans_made_ahead_match_and_are_handed_over() -> void:
 	if not ArtLibrary.threaded():
 		return
-	var painters := [FighterPainter.new("shahn", 0), FighterPainter.new("ankit", 1), FighterPainter.new("shahn", 2)]
+	# Veer is a strongman: the special power's four clips are made ahead for them alone.
+	var painters := [FighterPainter.new("shahn", 0), FighterPainter.new("ankit", 1), FighterPainter.new("shahn", 2), FighterPainter.new("veer", 3)]
 	# One frame made by the painter itself first: it must be kept, not replaced.
 	var own: Array = painters[0]._fast_plan("idle", painters[0]._meta("idle")[0], 3)
 	var warmer := PlanWarmer.new()
@@ -61,8 +62,11 @@ func test_plans_made_ahead_match_and_are_handed_over() -> void:
 			for clip_name: String in clips:
 				var meta: Variant = p._meta(clip_name)
 				if meta == null:
-					check(false, "%s has no clip %s" % [p.character_id, clip_name])
+					# Only a strongman's moves have the special_* clips; everyone has the rest.
+					check(clip_name.begins_with("special_") and Powers.for_fighter(p.character_id) == Powers.NONE, "%s has no clip %s" % [p.character_id, clip_name])
 					continue
+				if clip_name.begins_with("special_"):
+					check_eq(p.character_id, "veer", "only the strongman has %s" % clip_name)
 				var made: Array = p._fasts.get(clip_name, [])
 				check(made.size() == int(meta[1]) and not made.has(null), "%s %s: every frame made (%d of %d)" % [p.character_id, clip_name, made.size(), int(meta[1])])
 				frames += made.size()

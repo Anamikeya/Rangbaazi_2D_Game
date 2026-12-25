@@ -24,7 +24,12 @@ const TICKS_PER_SECOND := 60
 ## batch 2 rules, and the black hole that rises, grows and takes everyone, Dark Energy that cancels
 ## it, and the RPG's lock (Prop.target).
 ## 14: the big level is 40 m wide (5/4 of the normal one), not 48.
-const SIM_VERSION := 14
+## 15: stage data only (art pack v11): seven new arena stages, and "harsh" has a new layout (the
+## Rush-Hour Flyover in place of the Laughing Ring). No rule changed.
+## 16: special powers v1 (docs/design/special-powers-v1.md): the strongmen's grab, lift, carry and
+## throw (MatchRules.powers, Powers, _grabs), seven new Fighter fields and the actions GRAB and HELD.
+## A match with no powers plays as it did, but its checksums differ: the new fields are hashed.
+const SIM_VERSION := 16
 
 ## Most fighters in one match: online rooms hold up to 15 players (one spare slot).
 const MAX_FIGHTERS := 16
@@ -38,6 +43,8 @@ const A_HITSTUN := Fighter.Action.HITSTUN
 const A_STUNNED := Fighter.Action.STUNNED
 const A_RESPAWNING := Fighter.Action.RESPAWNING
 const A_ELIMINATED := Fighter.Action.ELIMINATED
+const A_GRAB := Fighter.Action.GRAB
+const A_HELD := Fighter.Action.HELD
 
 
 static func create_initial_state(rules: MatchRules, fighter_count: int, seed: int) -> GameState:
@@ -63,6 +70,8 @@ static func advance(state: GameState, rules: MatchRules, inputs: PackedInt32Arra
 		if rules.weapons:
 			_fire_shots(state, frozen, rules)
 		_resolve_hits(state, frozen, rules)
+		if rules.has_powers():
+			_grabs(state, frozen, rules)
 		if rules.weapons:
 			_sprays(state, frozen, rules)
 		if rules.weapons:
@@ -190,6 +199,7 @@ static func _update_fighter(state: GameState, f: Fighter, index: int, input: int
 			f.hitstun_frames -= 1
 			if f.hitstun_frames <= 0:
 				f.action = A_IDLE
+				f.thrown_by = 0 # a throw's tumble is over
 				if f.root_frames == 0:
 					f.stun_weapon = 0 # a stun, freeze or slip is over
 			if f.grounded:
@@ -199,7 +209,12 @@ static func _update_fighter(state: GameState, f: Fighter, index: int, input: int
 		A_DODGE:
 			gravity = _update_dodge(f, t)
 		A_IDLE:
-			gravity = _handle_control(state, f, input, pressed, rules)
+			gravity = _handle_control(state, f, index, input, pressed, rules)
+		A_GRAB:
+			gravity = _update_grab(f, input, pressed, t)
+		A_HELD:
+			_update_held(state, f, pressed)
+			return false # in someone's hands: no gravity, no movement of their own
 
 	_apply_physics(f, rules, gravity)
 	return false
@@ -258,6 +273,10 @@ static func _tick_timers(state: GameState, f: Fighter, index: int, rules: MatchR
 		if f.dot_frames == 0:
 			f.dot_by = 0
 			f.dot_weapon = 0
+	if f.power_cooldown > 0:
+		f.power_cooldown -= 1
+	if f.grab_immune > 0:
+		f.grab_immune -= 1
 
 
 ## How often a fighter's poison or burn ticks: its row's dotEvery, or, for a row with a dotFloor
@@ -322,7 +341,7 @@ static func _end_hold(f: Fighter) -> void:
 
 ## Movement, then at most one of: a dodge, a heavy, a jab or a jump, in that order of priority.
 ## A jump pressed on the same frame as an attack or dodge is ignored. Returns whether gravity applies.
-static func _handle_control(state: GameState, f: Fighter, input: int, pressed: int, rules: MatchRules) -> bool:
+static func _handle_control(state: GameState, f: Fighter, index: int, input: int, pressed: int, rules: MatchRules) -> bool:
 	var t := rules.tuning
 	var dir := _horizontal(input)
 	if f.bucket_frames > 0:
@@ -359,6 +378,14 @@ static func _handle_control(state: GameState, f: Fighter, input: int, pressed: i
 			move = _heavy_for(f, Buttons.UP, 0)
 	elif f.weapon != Weapons.NONE:
 		move = _armed_move(f, input, pressed)
+	elif (pressed & Buttons.DROP_WEAPON) != 0 and f.grounded and f.power_cooldown == 0 and rules.power_of(index) != Powers.NONE:
+		# The special power (special powers v1): empty-handed and on the ground, Throw starts the grab.
+		f.action = A_GRAB
+		f.grab_phase = Powers.PHASE_REACH
+		f.move = MoveData.Id.NONE
+		f.action_frame = 0
+		f.attack_connected = false
+		return true
 	elif rules.flurry and (pressed & both) == both and (input & Buttons.UP) == 0:
 		# The fist flurry: the match's own random stream picks it, so every device agrees and
 		# nobody can choose the result.
@@ -545,6 +572,96 @@ static func _update_dodge(f: Fighter, t: FighterTuning) -> bool:
 	if f.grounded:
 		f.vel_x = Fx.move_toward(f.vel_x, 0, t.ground_accel)
 	return true
+
+
+## A strongman's grab (special powers v1, 1.3), by Fighter.grab_phase. The reach: steering is locked
+## as in an attack, for Powers.REACH_FRAMES; _grabs puts the grab box out on its frames 10 and 11.
+## The lift: stands still for Powers.LIFT_FRAMES; a press of Throw, Light or Heavy is remembered (in
+## attack_connected) and starts the throw the frame the lift ends. The carry: walks at
+## CARRY_PERCENT of the run speed (half that slowed, not at all rooted), can turn, and throws on a
+## fresh press, turning first to a direction held on that frame. The throw: stands still for
+## Powers.THROW_FRAMES; _grabs lets the held fighter go on frame RELEASE_FRAME. Returns whether
+## gravity applies (always).
+static func _update_grab(f: Fighter, input: int, pressed: int, t: FighterTuning) -> bool:
+	f.action_frame += 1
+	var throw_pressed := (pressed & (Buttons.DROP_WEAPON | Buttons.LIGHT | Buttons.HEAVY)) != 0
+	var walk := 0
+	match f.grab_phase:
+		Powers.PHASE_REACH:
+			if f.action_frame >= Powers.REACH_FRAMES:
+				_end_grab(f) # a miss
+		Powers.PHASE_LIFT:
+			if throw_pressed:
+				f.attack_connected = true
+			if f.action_frame >= Powers.LIFT_FRAMES:
+				f.grab_phase = Powers.PHASE_CARRY
+				f.action_frame = 0
+				if f.attack_connected:
+					_start_throw(f, input)
+		Powers.PHASE_CARRY:
+			if throw_pressed:
+				_start_throw(f, input)
+			else:
+				var dir := _horizontal(input)
+				if f.bucket_frames > 0:
+					dir = -dir # a bucket over the head: left and right swapped
+				if dir != 0:
+					f.facing = dir
+				walk = dir * (t.run_speed * Powers.CARRY_PERCENT / 100)
+				if f.slow_frames > 0:
+					walk = walk / 2
+				if f.root_frames > 0:
+					walk = 0
+		Powers.PHASE_THROW:
+			if f.action_frame >= Powers.THROW_FRAMES:
+				_end_grab(f)
+	if f.grounded:
+		f.vel_x = Fx.move_toward(f.vel_x, walk, t.ground_accel)
+	return true
+
+
+## The throw starts: the thrower turns to a direction held on this frame, then stands still.
+static func _start_throw(f: Fighter, input: int) -> void:
+	var dir := _horizontal(input)
+	if f.bucket_frames > 0:
+		dir = -dir
+	if dir != 0:
+		f.facing = dir
+	f.grab_phase = Powers.PHASE_THROW
+	f.action_frame = 0
+	f.attack_connected = false
+
+
+## A grab is over, however it ended: the cooldown starts. The fighter's action is left alone (it may
+## be in hitstun, or stunned).
+static func _grab_over(f: Fighter) -> void:
+	f.grab_phase = Powers.PHASE_NONE
+	f.attack_connected = false
+	f.power_cooldown = Powers.COOLDOWN_FRAMES
+
+
+## A grab ends with its fighter free to act: a miss, the throw's last frame, a drop.
+static func _end_grab(f: Fighter) -> void:
+	_grab_over(f)
+	f.action = A_IDLE
+	f.action_frame = 0
+
+
+## A held fighter (special powers v1, 1.5): the grip counts down through the lift and the carry
+## (not in hit-stop, and not once the throw has started), and in the carry only, a frame with a fresh
+## press of Light, Heavy or Jump takes Powers.MASH_FRAMES more off it. _grabs frees them at 0.
+static func _update_held(state: GameState, f: Fighter, pressed: int) -> void:
+	f.action_frame += 1
+	if f.held_by == 0:
+		return
+	var by := state.fighters[f.held_by - 1]
+	if by.action != A_GRAB or (by.grab_phase != Powers.PHASE_LIFT and by.grab_phase != Powers.PHASE_CARRY):
+		return
+	f.grip_frames -= 1
+	if by.grab_phase == Powers.PHASE_CARRY and (pressed & (Buttons.LIGHT | Buttons.HEAVY | Buttons.JUMP)) != 0:
+		f.grip_frames -= Powers.MASH_FRAMES
+	if f.grip_frames < 0:
+		f.grip_frames = 0
 
 
 static func _horizontal(input: int) -> int:
@@ -1087,6 +1204,7 @@ static func _land_hit(state: GameState, attacker: int, target: int, hit: Hit, si
 	def.hitstun_frames = maxi(1, 8 + def.josh / 8 + hit.hitstun_bonus)
 	def.air_dodge_used = false # getting hit gives back the air dodge and the recovery
 	def.recovery_used = false
+	def.thrown_by = 0 # no longer a throw's tumble
 
 
 ## What a hit adds (combat spec v0.4, section 2.4). True when a hold took, which replaces the hit's
@@ -1314,6 +1432,7 @@ static func _stun(f: Fighter, frames: int, weapon: int, rules: MatchRules) -> vo
 	f.vel_x = 0
 	f.vel_y = mini(f.vel_y, 0)
 	f.stun_weapon = weapon
+	f.thrown_by = 0
 
 
 static func _check_blast_zone(state: GameState, index: int, rules: MatchRules, ring: int) -> void:
@@ -1503,6 +1622,8 @@ static func _apply_hazards(state: GameState, rules: MatchRules) -> void:
 						f.vel_y = Hazards.LAUNCH_SPEED
 						f.grounded = false
 				Hazards.PUSH:
+					if f.action == A_HELD:
+						continue # a held fighter goes where their thrower goes
 					f.pos_x += Hazards.PUSH_SPEED * stage.hazard_dirs[k]
 				Hazards.HIT:
 					if (at - Hazards.ACTIVE_AT) % Hazards.HIT_EVERY != 0:
@@ -1609,6 +1730,228 @@ static func _spawn(f: Fighter, index: int, rules: MatchRules) -> void:
 	f.streak_target = 0
 	f.flurry_next = MoveData.Id.NONE
 	f.clear_statuses()
+
+
+# ---- Special powers (SimulationPowers.cs) ---------------------------------------------------------
+# The strongmen's grab, lift, carry and throw (docs/design/special-powers-v1.md). Runs only when some
+# fighter has a power (MatchRules.has_powers), with or without weapons. The thrower's and the held
+# fighter's own frames are _update_grab and _update_held; everything between the two is here.
+
+
+## The grab pass, after _resolve_hits (special powers v1, 1.4 to 1.7). First every pair, by the
+## thrower's index: the held fighter is gone (knocked out of the hands by a hit with knockback, or
+## out): the thrower is free and the cooldown starts; the thrower is no longer grabbing, or is off the
+## ground: the held fighter is dropped; the grip has run out before the throw began: they break
+## free; the throw's release frame: they are thrown; otherwise they are put where the hands are.
+## Then anyone whose thrower was knocked out is let go. Last, each reach whose grab box is out
+## (its frames GRAB_FROM to GRAB_UNTIL, not while frozen in hit-stop) catches the first fighter it
+## can, lowest index first: so of two strongmen who catch each other on one frame the lower index
+## wins, and a fighter caught this frame grabs nobody.
+static func _grabs(state: GameState, frozen: Array[bool], rules: MatchRules) -> void:
+	var fighters := state.fighters
+	var n := fighters.size()
+	var t := rules.tuning
+	for a in n:
+		var f := fighters[a]
+		if f.grab_phase == Powers.PHASE_NONE and f.holding == 0:
+			continue
+		var grabbing := f.action == A_GRAB
+		if f.holding == 0:
+			if not grabbing:
+				_grab_over(f) # hit out of a reach or a follow-through
+			continue
+		var d := f.holding - 1
+		var v := fighters[d]
+		if v.held_by != a + 1 or v.action != A_HELD:
+			if v.held_by == a + 1:
+				v.held_by = 0
+				v.grip_frames = 0
+				v.grab_immune = Powers.GRAB_IMMUNE_FRAMES
+			f.holding = 0
+			if grabbing:
+				_end_grab(f)
+			else:
+				_grab_over(f)
+		elif not grabbing or not f.grounded:
+			# A thrower who left the ground still grabbing (walked off, a launch pad) passes their
+			# velocity on. One knocked out of the grab drops the held fighter in place: the hit's
+			# knockback is the thrower's alone, so a teammate's rescue doesn't launch the rescued.
+			if grabbing:
+				_free_held(v, f.vel_x, f.vel_y, t)
+			else:
+				_free_held(v, 0, 0, t)
+			f.holding = 0
+			if grabbing:
+				_end_grab(f)
+			else:
+				_grab_over(f)
+		elif v.grip_frames <= 0 and f.grab_phase != Powers.PHASE_THROW:
+			# Broken free: a small hop, and the thrower is stunned (a plain stun, no weapon).
+			_free_held(v, 0, Powers.BREAK_HOP, t)
+			f.holding = 0
+			_grab_over(f)
+			_stun(f, Powers.BREAK_STUN_FRAMES, Weapons.NONE, rules)
+		elif f.grab_phase == Powers.PHASE_THROW and f.action_frame == Powers.RELEASE_FRAME:
+			_release(state, a, d, rules)
+		else:
+			_hold_at(f, v, a, rules)
+	for d in n:
+		var v := fighters[d]
+		if v.held_by != 0 and fighters[v.held_by - 1].holding != d + 1:
+			_free_held(v, 0, 0, t) # their thrower was knocked out
+	for a in n:
+		var f := fighters[a]
+		if f.action != A_GRAB or f.grab_phase != Powers.PHASE_REACH or frozen[a] \
+				or f.action_frame < Powers.GRAB_FROM or f.action_frame >= Powers.GRAB_UNTIL:
+			continue
+		var box := FxRect.new(f.pos_x + Powers.BOX_NEAR * f.facing, f.pos_y + Powers.BOX_BOTTOM,
+				f.pos_x + Powers.BOX_FAR * f.facing, f.pos_y + Powers.BOX_TOP)
+		for d in n:
+			if not _grabbable(state, rules, a, d, box):
+				continue
+			_connect(state, a, d, rules)
+			break
+
+
+## Whether fighter d can be caught by a's grab box (special powers v1, 1.4). Yes: any active
+## opponent the box overlaps, whatever they are doing, a guard included. No: an ally; a fighter in
+## a dodge's intangible frames (the grab just misses); one in Guts armor; one already held,
+## carrying someone or riding a ball; one who left someone's hands less than GRAB_IMMUNE_FRAMES ago;
+## and, as for a swing, one behind a wall.
+static func _grabbable(state: GameState, rules: MatchRules, a: int, d: int, box: FxRect) -> bool:
+	var v := state.fighters[d]
+	if allies(rules, a, d) or not v.is_active() or not body_overlaps(box, v, rules.tuning):
+		return false
+	if is_intangible(v, rules.tuning) or v.armor_frames > 0 or v.grab_immune > 0:
+		return false
+	if v.held_by != 0 or v.holding != 0 or (v.stuck_frames > 0 and v.stuck_to < 0):
+		return false
+	return not wall_between(state, state.fighters[a].pos_x, v.pos_x, box)
+
+
+## The grab connects: no damage, both freeze CONNECT_HIT_STOP frames, and the lift starts. Being
+## grabbed ends the caught fighter's attack, dodge (which still costs its cooldown), root, stun,
+## freeze and glue strand, and their own reach if they were grabbing; poison, slow, mark and a
+## bucket stay on. The grip is GRIP_FRAMES plus their Josh.
+static func _connect(state: GameState, a: int, d: int, rules: MatchRules) -> void:
+	var f := state.fighters[a]
+	var v := state.fighters[d]
+	_end_hold(v)
+	if v.stuck_frames > 0 and WeaponTable.ROWS[v.stuck_weapon][WeaponTable.C_EFFECT] == WeaponTable.EFFECT_GLUE:
+		_unstick(v)
+	if v.action == A_DODGE:
+		v.dodge_cooldown = rules.tuning.dodge_cooldown_frames
+	if v.action == A_GRAB:
+		_grab_over(v)
+	v.action = A_HELD
+	v.move = MoveData.Id.NONE
+	v.flurry_next = MoveData.Id.NONE
+	v.action_frame = 0
+	v.hitstun_frames = 0
+	v.attack_connected = false
+	v.held_by = a + 1
+	v.grip_frames = Powers.GRIP_FRAMES + v.josh
+	v.thrown_by = 0
+	v.hit_stop = maxi(v.hit_stop, Powers.CONNECT_HIT_STOP)
+	f.grab_phase = Powers.PHASE_LIFT
+	f.action_frame = 0
+	f.attack_connected = false
+	f.holding = d + 1
+	f.vel_x = 0
+	f.hit_stop = maxi(f.hit_stop, Powers.CONNECT_HIT_STOP)
+	_hold_at(f, v, a, rules)
+
+
+## A held fighter is where the hands are: in the lift, on a straight line from HOLD_AHEAD in front
+## of the thrower's feet to HOLD_UP above them; from then on overhead. Never nearer than EDGE_ROOM
+## to the blast zone's sides or top, so nobody is knocked out by being put there. Each frame held
+## the thrower takes the KO credit (with fists), so whatever knocks the held fighter out there, or
+## just after, is the thrower's KO.
+static func _hold_at(f: Fighter, v: Fighter, a: int, rules: MatchRules) -> void:
+	var ahead := 0
+	var up := Powers.HOLD_UP
+	if f.grab_phase == Powers.PHASE_LIFT:
+		ahead = Powers.HOLD_AHEAD * (Powers.LIFT_FRAMES - f.action_frame) / Powers.LIFT_FRAMES
+		up = Powers.HOLD_UP * f.action_frame / Powers.LIFT_FRAMES
+	var zone := rules.stage.blast_zone
+	v.pos_x = clampi(f.pos_x + ahead * f.facing, zone.min_x + Powers.EDGE_ROOM, zone.max_x - Powers.EDGE_ROOM)
+	v.pos_y = mini(f.pos_y + up, zone.max_y - Powers.EDGE_ROOM)
+	v.vel_x = 0
+	v.vel_y = 0
+	v.grounded = false
+	v.last_hit_by = a + 1
+	v.last_hit_timer = rules.ko_credit_frames
+	v.last_hit_weapon = Weapons.NONE
+	v.last_hit_sweet = false
+
+
+## A held fighter leaves the hands without a throw (dropped, or broken free): idle where they are
+## at this velocity, their air jump, air dodge and recovery given back, and nobody can grab them
+## for GRAB_IMMUNE_FRAMES.
+static func _free_held(v: Fighter, vx: int, vy: int, t: FighterTuning) -> void:
+	v.action = A_IDLE
+	v.action_frame = 0
+	v.vel_x = vx
+	v.vel_y = vy
+	v.grounded = false
+	v.held_by = 0
+	v.grip_frames = 0
+	v.grab_immune = Powers.GRAB_IMMUNE_FRAMES
+	v.air_jumps_left = t.air_jumps
+	v.air_dodge_used = false
+	v.recovery_used = false
+
+
+## The throw's release (special powers v1, 1.6). The held fighter is put ahead of the thrower
+## (straight above, if a wall stands in the way), never past the end of the platform the thrower
+## stands on nor nearer than EDGE_ROOM to the blast zone's sides or top; takes the throw's damage
+## as a soft hit with fists (so rage, a mark, the second wind, Guts, the KO credit and the record
+## work as for any hit); and is then launched by the throw's own numbers, which rage does not
+## scale: base + growth x Josh along the throw's angle, with hitstun of its stun + Josh / its
+## divisor. The launch is a release, not a hit's knockback: Guts armor doesn't stop it, but an
+## armored fighter flies with no hitstun (and so isn't drawn as thrown).
+static func _release(state: GameState, a: int, d: int, rules: MatchRules) -> void:
+	var f := state.fighters[a]
+	var v := state.fighters[d]
+	var t := rules.tuning
+	var power := rules.power_of(a)
+	var up: int = Powers.RELEASE_UP[power]
+	var x: int = f.pos_x + Powers.RELEASE_AHEAD[power] * f.facing
+	if wall_between(state, f.pos_x, x, FxRect.new(f.pos_x, f.pos_y, x, f.pos_y + up + t.height)):
+		x = f.pos_x
+	for plat in rules.stage.platforms:
+		if f.pos_y == plat.max_y and f.pos_x >= plat.min_x and f.pos_x <= plat.max_x:
+			x = clampi(x, plat.min_x, plat.max_x)
+			break
+	var zone := rules.stage.blast_zone
+	v.pos_x = clampi(x, zone.min_x + Powers.EDGE_ROOM, zone.max_x - Powers.EDGE_ROOM)
+	v.pos_y = mini(f.pos_y + up, zone.max_y - Powers.EDGE_ROOM)
+
+	var hit := Hit.new(Powers.throw_hit(power))
+	hit.soft = true
+	_land_hit(state, a, d, hit, f.facing, false, rules)
+
+	var kb: int = Powers.THROW_BASE[power] + Powers.THROW_GROWTH[power] * v.josh
+	v.vel_x = Fx.mul(kb, Powers.THROW_X[power]) * f.facing
+	v.vel_y = Fx.mul(kb, Powers.THROW_Y[power])
+	v.grounded = false
+	v.move = MoveData.Id.NONE
+	v.action_frame = 0
+	if v.armor_frames > 0:
+		v.action = A_IDLE # armor keeps their footing: they can act at once in the air
+		v.hitstun_frames = 0
+		v.thrown_by = 0
+	else:
+		v.action = A_HITSTUN
+		v.hitstun_frames = Powers.THROW_STUN[power] + v.josh / Powers.THROW_STUN_DIV[power]
+		v.thrown_by = a + 1
+	v.held_by = 0
+	v.grip_frames = 0
+	v.grab_immune = Powers.GRAB_IMMUNE_FRAMES
+	v.air_jumps_left = t.air_jumps
+	v.air_dodge_used = false
+	v.recovery_used = false
+	f.holding = 0
 
 
 # ---- Weapons (SimulationWeapons.cs) ---------------------------------------------------------------
@@ -2759,7 +3102,8 @@ static func _shot_hits(state: GameState, frozen: Array[bool], rules: MatchRules)
 
 			if p.shot == Weapons.SHOT_BOOMERANG and d == p.owner:
 				# Back to the hand: caught on the way back, empty-handed. Otherwise it flies past.
-				if p.timer == 0 or def.weapon != Weapons.NONE:
+				# Nor into a hand that is grabbing, or the hand of a fighter who is held.
+				if p.timer == 0 or def.weapon != Weapons.NONE or def.action == A_GRAB or def.action == A_HELD:
 					continue
 				def.weapon = p.weapon
 				def.weapon_supply = p.supply
@@ -2823,6 +3167,7 @@ static func _ride(f: Fighter, ball: Prop) -> void:
 	f.flurry_next = MoveData.Id.NONE
 	f.action_frame = 0
 	f.hitstun_frames = maxi(f.hitstun_frames, 2)
+	f.thrown_by = 0
 
 
 ## Stuck fighters, after the props have moved (owner pass v2, batch 4). A rider stays on top of their
@@ -3446,6 +3791,8 @@ static func _pickups(state: GameState, rules: MatchRules) -> void:
 				continue
 			if not f.is_active() or f.action == A_ATTACK or p.ignore_fighter == d + 1 or f.bucket_frames > 0 or hands_tied(f):
 				continue
+			if f.action == A_GRAB or f.action == A_HELD:
+				continue # a strongman mid-grab and the fighter in their hands pick nothing up
 			var dist := absi(fx - p.pos_x) + absi(fy + h / 2 - cy)
 			if best < 0 or dist < best_dist:
 				best = d

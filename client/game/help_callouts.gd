@@ -51,7 +51,7 @@ func callouts() -> Array:
 	for i in order:
 		var b: Array = TouchControls.PAD_BUTTONS[i]
 		var button: int = b[0]
-		if button == Buttons.DROP_WEAPON and not touch.armed():
+		if button == Buttons.DROP_WEAPON and not touch.throw_shown():
 			continue
 		var c := touch.point_for(button)
 		var r := TouchControls.radius_of(i)
@@ -69,7 +69,8 @@ func callouts() -> Array:
 			TouchControls.COMBO:
 				wanted.append(["Combo: a flurry", c - Vector2(0, r), "above"])
 			Buttons.DROP_WEAPON:
-				wanted.append(["Throw your weapon", c - Vector2(0, r), "above"])
+				# A strongman with empty hands (special powers v1): the same button grabs.
+				wanted.append(["Throw your weapon" if touch.armed() else "Grab: lift and throw them", c - Vector2(0, r), "above"])
 	var circles := shown_circles()
 	var placed: Array[Rect2] = []
 	for w: Array in wanted:
@@ -136,14 +137,14 @@ func _clear(r: Rect2, placed: Array[Rect2], circles: Array) -> bool:
 
 
 ## The controls drawn on screen now: [centre, radius] of the move pad's two circles and each shown
-## button (Throw only while armed).
+## button (Throw only while armed, or as a strongman's Grab).
 func shown_circles() -> Array:
 	var out: Array = []
 	var all := TouchControls.drawn_circles(size)
 	out.append(all[0])
 	out.append(all[1])
 	for i in TouchControls.PAD_BUTTONS.size():
-		if TouchControls.PAD_BUTTONS[i][0] != Buttons.DROP_WEAPON or touch.armed():
+		if TouchControls.PAD_BUTTONS[i][0] != Buttons.DROP_WEAPON or touch.throw_shown():
 			out.append(all[2 + i])
 	return out
 

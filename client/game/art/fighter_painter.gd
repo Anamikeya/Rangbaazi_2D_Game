@@ -37,7 +37,14 @@ const FLAT_FACE := "flat"
 ## The pack's two spring pieces per fighter ("detail" and "secondary": a leaf, a hair lock, a tie
 ## tip) are mostly stock teardrops and domes pinned to the head at fixed spots, so they sit over an
 ## eye, an ear or an antenna; the head art already has its own hat. Set true to draw them again.
+## A piece the importer marks "show" is drawn all the same, where the rig puts it on the head and
+## without its spring: the v11 fighters' "secondary" is part of their look (Veer's shoulder caps,
+## Harsh's crest, Shalini's scarf tail: tools/import_art.py, SHOWN_EXTRAS).
 const PACK_EXTRAS := false
+## A hand's slot for the toy blaster it holds (Raj's two poppers, Jisoo's foam blaster: art pack
+## v11). Their own clips key it; while the fighter holds a weapon the hand is the plain one
+## instead (the rig's own slot), so the weapon isn't drawn over a blaster.
+const BLASTER := "blaster"
 const GUARD_BELOW := 30.0
 const GUARD_KEEP := 0.15
 const FIDGET_AFTER := 300 # frames standing still before an idle fidget
@@ -89,6 +96,27 @@ const PANCAKE_TREMBLE := 10   # the last frames of the stun, which tremble
 const POP_FRAMES := 18
 const POP_KEYS := [[0, 0.18], [4, 1.45], [9, 0.8], [13, 1.12], [18, 1.0]] # frame, height
 const VICTORY_CLIPS := ["victory_a", "victory_b", "taunt"]
+
+# ---- The special power (docs/design/special-powers-v1.md, section 4): a strongman's grab, lift,
+# carry and throw, and the fighter in their hands. Drawing only. ----
+## A strongman's clip for each stage of the grab (Powers.PHASE_*), part of their moves, and what is
+## shown instead by a fighter whose moves lack it (a guard: the power comes with the moves).
+const GRAB_CLIPS: Array[String] = ["", "special_grab", "special_lift", "special_carry", "special_throw"]
+const GRAB_FALLBACKS: Array[String] = ["", "side_heavy", "idle", "run_loop", "side_heavy"]
+## The shared clips of the fighter in the hands, and of one a throw sent flying. Both are drawn
+## about the middle of the body (their origin), not the feet.
+const HELD_CLIP := "held"
+const THROWN_CLIP := "thrown"
+## The track of a special_* clip that says where the held body's middle is: x ahead, y down from
+## the thrower's feet, and its turn, in art pixels.
+const HOLD_TRACK := "hold"
+## Art pixels from a fighter's feet up to the origin of HELD_CLIP and THROWN_CLIP (the sim holds a
+## fighter's feet 2.6 m over the thrower's, the clips' hold point is 286 px up: 286 - 2.6 x 72).
+const BODY_ORIGIN := 98.0
+## Frames of the carry loop a carrier who stops walks on by, each frame, until it stands on frame 0.
+const CARRY_SETTLE := 2.0
+## A thrown fighter flashes white for this many frames as they leave the hands.
+const THROWN_FLASH := 3
 
 var character_id := "shahn"
 ## Where the front hand was drawn last (screen pixels), for the weapon it holds.
@@ -185,6 +213,16 @@ var _fidget_b := false
 var _result_start := -1
 var _flat_from := -1   # the frame a hammer flattened it (-1: not flat)
 var _flat_end := -100  # the frame it was let up again
+var _has_blaster := false # the rig has a hand with a blaster slot
+var _carry_phase := 0.0   # the carry loop's frame, moved on by the ground covered
+var _carry_stride := 0.0
+var _thrown := false      # flying from a throw: plays THROWN_CLIP until it lands, is hit or acts
+var _thrown_from := 0     # the frame it left the hands
+var _thrown_hits := 0
+## Which way a thrown fighter flies (+1 right, -1 left): it is drawn facing that way, so it turns
+## over forwards.
+var thrown_facing := 1
+var _armed := false       # such a fighter holds a weapon now (observe): plain hands
 # The rig's parts that have a spring (made on first use; "-" alone when it has none).
 var _spring_parts: Array[String] = []
 
@@ -196,6 +234,9 @@ func _init(id: String, fighter_index := 0) -> void:
 	if _rig.is_empty() and id != "shahn":
 		character_id = "shahn"
 		_rig = ArtLibrary.character("shahn")
+	for spec: Variant in (_rig.get("parts", {}) as Dictionary).values():
+		if spec is Dictionary and ((spec as Dictionary).get("textures", {}) as Dictionary).has(BLASTER):
+			_has_blaster = true
 	_phase = loop_phase(id, fighter_index)
 	_run_phase = float(_phase)
 
@@ -208,6 +249,7 @@ func is_ready() -> bool:
 func observe(f: Fighter, frame: int) -> void:
 	if frame == _last_frame:
 		return
+	_armed = _has_blaster and f.weapon != Weapons.NONE
 	var x := Fx.to_float(f.pos_x)
 	var y := Fx.to_float(f.pos_y)
 	# A draw may come a few frames after the last (a room skips frames): motion carries on across
@@ -234,10 +276,12 @@ func observe(f: Fighter, frame: int) -> void:
 		for n in steps:
 			_step_springs()
 	if steady:
+		_step_power(f, frame, steps, moved, old_vy)
 		_watch(f, frame, fall_speed, old_vy)
 		_step_life(f, frame, steps, fall_speed, moved)
 	else:
 		_shot = ""
+		_thrown = false
 		_settle()
 	# Flattened by a hammer: when it started, and when it ended (the accordion pop counts from there).
 	var flat := is_flat(f)
@@ -275,6 +319,8 @@ func _forget(f: Fighter, frame: int) -> void:
 	_armor_at = -100
 	_flat_from = -1
 	_flat_end = -100
+	_carry_phase = 0.0
+	_thrown = false
 
 
 ## Motion lost (the frame jumped): every spring at rest.
@@ -357,6 +403,11 @@ func _step_life(f: Fighter, frame: int, steps: int, fall_speed: float, moved: fl
 			_spin = wrapf(_spin, -PI, PI) * pow(0.6, steps)
 			if absf(_spin) < 0.01:
 				_spin = 0.0
+	if _thrown or f.action == Fighter.Action.HELD:
+		# In the hands, or thrown: the clip turns the body itself.
+		tumbling = false
+		_spin = 0.0
+		_spin_rate = 0.0
 	_launched = launched
 	if f.action != Fighter.Action.DODGE:
 		_dodge_clip = ""
@@ -381,8 +432,95 @@ func _step_life(f: Fighter, frame: int, steps: int, fall_speed: float, moved: fl
 	# Whatever it does next of its own accord ends the wobble.
 	if _hit_free >= 0 and (f.action == Fighter.Action.ATTACK or f.action == Fighter.Action.DODGE or not f.is_active()):
 		_hit_from = -100
+	# In the hands, or let go by a throw (whose damage is a hit too): no hit pose over the clip.
+	if _thrown or f.action == Fighter.Action.HELD:
+		_hit_from = -100
 	if f.armor_frames > 0 and _prev_armor == 0:
 		_armor_at = frame
+
+
+## Once a sim frame, the special power's part: the carry loop moves on by the ground covered (and
+## walks on to frame 0 when the carrier stops), and a thrown fighter is remembered as thrown for
+## as long as it flies. The sim's thrown_by lasts only the throw's hitstun (8 frames on a fresh
+## fighter); the tumble is shown until they land, are hit again, or do something of their own (a
+## jump, an attack, a dodge), so a short hitstun doesn't cut the throw's picture off in the air.
+func _step_power(f: Fighter, frame: int, steps: int, moved: float, old_vy: float) -> void:
+	if f.action == Fighter.Action.GRAB and f.grab_phase == Powers.PHASE_CARRY:
+		var length := float(maxi(1, int(_clip(GRAB_CLIPS[Powers.PHASE_CARRY]).get("d", 40))))
+		if f.grounded and absf(_vx) > 0.01:
+			_carry_phase += moved * ART_PX_PER_M / _carry_stride_px()
+		else:
+			_carry_phase = carry_settle(_carry_phase, length, steps)
+	else:
+		_carry_phase = 0.0
+	if f.thrown_by != 0 and f.action == Fighter.Action.HITSTUN:
+		if not _thrown:
+			_thrown = true
+			_thrown_from = frame
+			thrown_facing = f.facing
+		_thrown_hits = f.hit_count
+		if absf(_vx) > 0.02:
+			thrown_facing = 1 if _vx > 0.0 else -1
+	elif _thrown:
+		var jumped := _vy - old_vy > 0.1
+		if f.action != Fighter.Action.IDLE or f.grounded or f.hit_count != _thrown_hits or jumped:
+			_thrown = false
+
+
+## The carry loop's frame once the carrier stands still: it walks on, CARRY_SETTLE frames a sim
+## frame, to the end of the loop and stays on frame 0 (the pose the lift ends in).
+static func carry_settle(phase: float, length: float, steps: int) -> float:
+	var at := fposmod(phase, length)
+	if at <= 0.0:
+		return 0.0
+	var on := at + CARRY_SETTLE * steps
+	return 0.0 if on >= length else on
+
+
+## Art pixels the planted foot covers in one frame of this fighter's carry loop.
+func _carry_stride_px() -> float:
+	if _carry_stride <= 0.0:
+		var clip := _clip(GRAB_CLIPS[Powers.PHASE_CARRY])
+		_carry_stride = stride_of(clip.get("tracks", {}).get("frontFoot", []), int(clip.get("d", 40)))
+	return _carry_stride
+
+
+## True while this fighter flies from a throw (THROWN_CLIP plays).
+func thrown() -> bool:
+	return _thrown
+
+
+## Frames since a thrown fighter left the hands (0 on the release frame).
+func thrown_age(frame: int) -> int:
+	return frame - _thrown_from
+
+
+## The clip a strongman shows in a stage of the grab (Powers.PHASE_*): their own special_* clip,
+## or the fallback for a fighter whose moves have none.
+func grab_clip(phase: int) -> String:
+	var p := clampi(phase, Powers.PHASE_REACH, Powers.PHASE_THROW)
+	return GRAB_CLIPS[p] if not _clip(GRAB_CLIPS[p]).is_empty() else GRAB_FALLBACKS[p]
+
+
+## Where the hands hold a fighter on frame `frame` of clip `clip_name`: [x, y, turn], the held
+## body's middle in art pixels from this fighter's feet (x the way it faces, y down the screen) and
+## its turn in radians (clockwise for one facing right). Empty for a clip without a hold track.
+func hold_point(clip_name: String, frame: int) -> Array:
+	var clip := _clip(clip_name)
+	var keys: Variant = (clip.get("tracks", {}) as Dictionary).get(HOLD_TRACK) if not clip.is_empty() else null
+	if keys == null or (keys as Array).is_empty():
+		return []
+	var d := maxi(1, int(clip.get("d", 1)))
+	var at := frame % d if bool(clip.get("loop", false)) else clampi(frame, 0, d - 1)
+	var v := _sample(clip, HOLD_TRACK, at, {})
+	return [v[0], v[1], v[2]]
+
+
+## Where on the screen a body held at a hold point is drawn, and its turn: [middle of the body, turn
+## clockwise on screen]. `feet` is where the thrower's feet are drawn, `px` the screen pixels to an
+## art pixel, `facing` the way the thrower faces and `stretch` the thrower's own squash.
+static func held_place(feet: Vector2, px: float, facing: int, stretch: Vector2, hold: Array) -> Array:
+	return [feet + Vector2(float(hold[0]) * facing * stretch.x, float(hold[1]) * stretch.y) * px, float(hold[2]) * facing]
 
 
 ## Art pixels the planted foot covers in one frame of this fighter's own run cycle.
@@ -657,6 +795,22 @@ func pick(f: Fighter, frame: int, result: int = Result.NONE, rules: MatchRules =
 			return ["falling_loop", frame + _phase]
 	else:
 		_result_start = -1
+	# The special power: in a strongman's hands, flying from their throw, or the strongman's own
+	# four clips at the sim's frame (the carry by the ground covered).
+	if f.action == Fighter.Action.HELD:
+		return [HELD_CLIP, frame + _phase]
+	if _thrown:
+		return [THROWN_CLIP, thrown_age(frame)]
+	if f.action == Fighter.Action.GRAB:
+		var grab := grab_clip(f.grab_phase)
+		match grab:
+			"special_carry":
+				return [grab, int(_carry_phase)]
+			"run_loop":
+				return [grab, int(_run_phase)]
+			"idle":
+				return [grab, frame + _phase]
+		return [grab, af]
 	# Struck: the pose of that kind of hit, held while it is frozen and then flung out of it. One
 	# turning over goes on to the tumble once it is clear of the blow.
 	if _reacting(frame):
@@ -873,6 +1027,17 @@ func pose(f: Fighter, frame: int, rules: MatchRules, clip_name: String, clip_fra
 	fx_stretch = s
 	fx_lean = lean
 	fx_offset = off
+	if clip_name == HELD_CLIP or clip_name == THROWN_CLIP:
+		# Drawn about the body's middle, turned by the clip (and, held, by the hands: the arena sets
+		# fx_lean): none of the body's own squash, lean or tumble.
+		fx_stretch = Vector2.ONE
+		fx_lean = 0.0
+		fx_spin = 0.0
+		fx_offset = Vector2(0.0, -BODY_ORIGIN) # the clip's origin is the body's middle, this far over the feet
+		fx_along = 0.0
+		fx_alpha = 1.0
+		if clip_name == THROWN_CLIP:
+			fx_facing = thrown_facing
 
 
 ## A weapon attack's pose: a fist move's clip, with its wind-up stretched to end on the weapon's
@@ -1035,7 +1200,7 @@ func _meta(clip_name: String) -> Variant:
 
 
 func _fast_plan(clip_name: String, clip: Dictionary, f: int) -> Array:
-	var key := clip_name if _flat_from < 0 else _plan_key(clip_name)
+	var key := clip_name if _flat_from < 0 and not _armed else _plan_key(clip_name)
 	var per: Variant = _fasts.get(key)
 	if per != null and f < (per as Array).size():
 		var got: Variant = per[f]
@@ -1172,10 +1337,12 @@ func _plan(clip_name: String, clip: Dictionary, f: int) -> Array:
 	return out
 
 
-# A face the fighter's state puts on (the flat face) is planned apart from the clip's own.
+# A face the fighter's state puts on (the flat face) is planned apart from the clip's own, and so
+# are the plain hands of a blaster fighter who holds a weapon.
 func _plan_key(clip_name: String) -> String:
 	var face := _face_override()
-	return clip_name if face == "" else clip_name + "|" + face
+	var key := clip_name if face == "" else clip_name + "|" + face
+	return key + "|armed" if _armed else key
 
 
 # At PLAN_LIMIT frames kept, of either kind, both caches start afresh.
@@ -1213,7 +1380,7 @@ func _build_plan(clip_name: String, clip: Dictionary, f: int) -> Array:
 		# The parent's own transform is only used when the parent comes later (or not at all).
 		var parent_own := _part_transform(clip, parent, f, parts) if parent != "" and not seen.has(parent) else Transform2D.IDENTITY
 		seen[part] = true
-		var skipped := not PACK_EXTRAS and spec.has("spring")
+		var skipped: bool = not PACK_EXTRAS and spec.has("spring") and not spec.get("show", false)
 		var tex: Texture2D = null
 		var rect := Rect2()
 		if not skipped:
@@ -1334,6 +1501,8 @@ func _slot(clip: Dictionary, part: String, f: int, spec: Dictionary) -> String:
 	for k: Array in keys_v:
 		if int(k[0]) <= f:
 			slot = str(k[1])
+	if _armed and slot == BLASTER:
+		return str(spec.get("texture", "normal"))
 	return slot
 
 

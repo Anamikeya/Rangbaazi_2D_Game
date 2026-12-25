@@ -29,11 +29,13 @@ public class GoldenTraceTests
     /// <c>HoldLight</c> drives the first so many fighters (random-input scenarios only): see
     /// <see cref="HoldLightInput"/>. <c>Teams</c> puts the fighters in teams (<see cref="MatchRules.Teams"/>).
     /// <c>Size</c> plays a room scenario on the big level (<see cref="StageScaling"/>).
+    /// <c>Powers</c> gives the fighters special powers (<see cref="MatchRules.Powers"/>).
+    /// <c>Brawl</c> shapes the random inputs so the fighters stay in each other's reach: see <see cref="BrawlInput"/>.
     /// </summary>
     private sealed record Scenario(string Name, int Players, ulong Seed, int Frames, bool Guts, CpuLevel[]? Bots, ulong InputSeed, int TimeLimit = 0,
         bool Weapons = false, WeaponId[]? Signatures = null, bool ArmNewer = false, int ArmEvery = 0, int HoldLight = 0, int[]? Teams = null,
         int Stocks = 3, WeaponId[][]? ArmLists = null, int PressEvery = 30, StageSize Size = StageSize.Normal, int RingHold = 0, int RingClose = 0,
-        int RingEndHold = 0, int RingEndClose = 0);
+        int RingEndHold = 0, int RingEndClose = 0, int[]? Powers = null, bool Brawl = false);
 
     /// <summary>The all-weapons traces give each weapon 90 frames: they grow as crates hold more.</summary>
     private static readonly int AllWeaponsFrames = 90 * Weapons.CrateList.Length;
@@ -105,6 +107,21 @@ public class GoldenTraceTests
         // Six mashing fighters with one life: they stray outside the ring and it rings them out; the
         // ring closes to nothing by frame 1320, which ends the match.
         new("royale_random_6p", 6, 73, 3300, true, null, 79, Weapons: true, Stocks: 1, RingHold: 120, RingClose: 600, RingEndHold: 120, RingEndClose: 480),
+        // Special powers v1: the strongmen's grab, lift, carry and throw (1 Veer's, 2 Dewashish's).
+        // Fists only, so the CPUs fight in reach of each other and grab often (Coverage checks it).
+        new("powers_bots_4p", 4, 83, 3600, true, new[] { CpuLevel.Hard, CpuLevel.Normal, CpuLevel.Hard, CpuLevel.Easy }, 0, Stocks: 99,
+            Powers: new[] { 1, 2, 2, 1 }),
+        // Mashing fighters: Throw comes at random, and so do the presses that mash and throw.
+        new("powers_random_4p", 4, 89, 4800, true, null, 97, Stocks: 99, Powers: new[] { 1, 2, 0, 1 }, Brawl: true),
+        // With everything else on: room rules, weapons, hazards, signatures.
+        new("powers_room_bots_6p", 6, 101, 2760, true,
+            new[] { CpuLevel.Hard, CpuLevel.Hard, CpuLevel.Normal, CpuLevel.Normal, CpuLevel.Easy, CpuLevel.Hard }, 0, TimeLimit: 2700,
+            Weapons: true, Signatures: SomeSignatures, Powers: new[] { 1, 2, 0, 2, 1, 0 }),
+        // And in a battle royale on the big level: three teams of two, a ring.
+        new("powers_royale_bots_6p", 6, 103, 3000, true,
+            new[] { CpuLevel.Hard, CpuLevel.Normal, CpuLevel.Hard, CpuLevel.Easy, CpuLevel.Normal, CpuLevel.Hard }, 0,
+            Weapons: true, Signatures: SomeSignatures, Teams: new[] { 1, 1, 2, 2, 3, 3 }, Stocks: 2, RingHold: 300, RingClose: 1500,
+            RingEndHold: 300, RingEndClose: 600, Powers: new[] { 1, 0, 2, 1, 0, 2 }),
     };
 
     /// <summary>The rules a scenario plays under; room scenarios copy <see cref="MatchRules.Room"/> with a short clock.</summary>
@@ -117,7 +134,7 @@ public class GoldenTraceTests
             {
                 Stage = royale.Stage, Guts = s.Guts, Stocks = royale.Stocks, RagePercent = royale.RagePercent, RespawnShield = royale.RespawnShield,
                 Health = royale.Health, GutsJosh = royale.GutsJosh, GutsDelayFrames = royale.GutsDelayFrames, RageJosh = royale.RageJosh,
-                Weapons = true, Flurry = true, Hazards = true, Signatures = s.Signatures, Teams = s.Teams,
+                Weapons = true, Flurry = true, Hazards = true, Signatures = s.Signatures, Teams = s.Teams, Powers = s.Powers,
                 RingHoldFrames = s.RingHold, RingCloseFrames = s.RingClose, RingMinHalf = royale.RingMinHalf, RingTickFrames = royale.RingTickFrames,
                 RingEndHoldFrames = s.RingEndHold, RingEndCloseFrames = s.RingEndClose,
                 // Royale loot (fun pass v1): the deck, faster crates, the bigger cap, crates in the ring, the loot waves.
@@ -127,7 +144,8 @@ public class GoldenTraceTests
             };
         }
         if (s.TimeLimit <= 0)
-            return new MatchRules { Stage = Stages.Graybox, Guts = s.Guts, Weapons = s.Weapons, Flurry = s.Weapons, Signatures = s.Signatures, Teams = s.Teams, Stocks = s.Stocks };
+            return new MatchRules { Stage = Stages.Graybox, Guts = s.Guts, Weapons = s.Weapons, Flurry = s.Weapons, Signatures = s.Signatures, Teams = s.Teams, Stocks = s.Stocks,
+                Powers = s.Powers };
         MatchRules room = MatchRules.Room(Stages.Rooftops, 1);
         return new MatchRules
         {
@@ -145,6 +163,7 @@ public class GoldenTraceTests
             Hazards = true,
             Signatures = s.Signatures,
             Teams = s.Teams,
+            Powers = s.Powers,
         };
     }
 
@@ -160,6 +179,11 @@ public class GoldenTraceTests
         public readonly int[] RowFrames = new int[WeaponTable.Count];
         public int Blinks, UpBlinks, CharpaiPads, Disarms, AtPlacedLimit, OverBullet, OverOwnPlaced, Fizzles, MostShots, FullFrames;
         public bool MatchOverEarly;
+
+        // Special powers: grabs that connected, throws released, held fighters who broke free, were
+        // dropped (their thrower hit, stunned, knocked out or off the ground) or were knocked out of
+        // the hands, and reaches that missed.
+        public int Connects, Throws, BreakOuts, Drops, KnockedOut, Misses;
     }
 
     private static string Trace(Scenario s, out Coverage seen)
@@ -186,6 +210,7 @@ public class GoldenTraceTests
         json.Append($"  \"arm_every\": {s.ArmEvery},\n");
         json.Append($"  \"arm_lists\": [{string.Join(", ", (s.ArmLists ?? Array.Empty<WeaponId[]>()).Select(l => $"[{string.Join(", ", l.Select(w => ((int)w).ToString()))}]"))}],\n");
         json.Append($"  \"teams\": [{string.Join(", ", rules.Teams ?? Array.Empty<int>())}],\n");
+        if (rules.Powers != null) json.Append($"  \"powers\": [{string.Join(", ", rules.Powers)}],\n"); // only here, so the other traces keep their bytes
         json.Append(s.Bots == null ? "  \"bots\": null,\n" : $"  \"bots\": [{string.Join(", ", s.Bots.Select(b => $"\"{b.ToString().ToLowerInvariant()}\""))}],\n");
         json.Append($"  \"initial\": \"{state.Checksum():X16}\",\n");
         json.Append("  \"steps\": [\n");
@@ -214,6 +239,7 @@ public class GoldenTraceTests
                     ? SparringBot.Think(state, rules, p, s.Bots[p])
                     : RandomInput(s.InputSeed, f, p);
                 if (p < s.HoldLight) inputs[p] = HoldLightInput(s, f, p, inputs[p]);
+                if (s.Brawl) inputs[p] = BrawlInput(state, p, f, inputs[p]);
             }
             GameState before = state.Clone();
             Simulation.Advance(state, rules, inputs);
@@ -248,6 +274,44 @@ public class GoldenTraceTests
         return since % s.PressEvery == 0 ? b : b | Buttons.Light;
     }
 
+    /// <summary>
+    /// A brawling fighter's buttons (the powers trace): its random buttons without Dodge, Up, Down,
+    /// Grab and Taunt; steered back towards the middle when more than 3 m from it, so the fighters
+    /// stay in reach of each other; outside a grab, Throw only (and then on every other frame) when
+    /// someone stands within 0.9 m in front, and then nothing else (unless held, a jump only in 16
+    /// frames of every 64 and an attack in 8), so most reaches connect and a few miss; and, mid-grab,
+    /// attack and Throw presses only in 8 frames of every 24 (fighter 0, who so often throws from a
+    /// press in the lift) or from frame 6 x its index of the carry (the others), so some carries
+    /// last long enough for the held fighter to mash free.
+    /// </summary>
+    private static Buttons BrawlInput(GameState state, int p, int f, Buttons random)
+    {
+        ref readonly Fighter me = ref state.Fighters[p];
+        Buttons b = random & ~(Buttons.Dodge | Buttons.Up | Buttons.Down | Buttons.Grab | Buttons.Taunt);
+        if (me.Position.X > Fix.FromInt(3)) b = (b & ~Buttons.Right) | Buttons.Left;
+        else if (me.Position.X < Fix.FromInt(-3)) b = (b & ~Buttons.Left) | Buttons.Right;
+        if (me.Action == FighterAction.Grab)
+        {
+            bool may = p == 0 ? f / 8 % 3 == 0 : me.GrabPhase == GrabPhase.Carry && me.ActionFrame >= 6 * p;
+            if (!may) b &= ~(Buttons.Light | Buttons.Heavy | Buttons.DropWeapon);
+            return b;
+        }
+        bool inFront = false;
+        for (int o = 0; o < state.Fighters.Length; o++)
+        {
+            Fix ahead = (state.Fighters[o].Position.X - me.Position.X) * me.Facing;
+            inFront |= o != p && state.Fighters[o].IsActive && ahead > Fix.Zero && ahead < Fix.FromRatio(9, 10);
+        }
+        b &= ~Buttons.DropWeapon;
+        if (me.Action != FighterAction.Held)
+        {
+            if (f / 16 % 4 != 0) b &= ~Buttons.Jump; // mostly on the ground and not mid-attack, where a grab starts
+            if (f / 8 % 8 != p) b &= ~(Buttons.Light | Buttons.Heavy);
+        }
+        if (inFront && f % 2 == 0) b = (b | Buttons.DropWeapon) & ~(Buttons.Left | Buttons.Right | Buttons.Jump | Buttons.Light | Buttons.Heavy);
+        return b;
+    }
+
     private static void Count(Coverage seen, GameState before, GameState after, Buttons[] inputs)
     {
         Fighter[] fighters = after.Fighters;
@@ -264,6 +328,16 @@ public class GoldenTraceTests
         {
             ref Fighter a = ref fighters[i];
             ref Fighter b = ref before.Fighters[i];
+            if (b.Holding == 0 && a.Holding != 0) seen.Connects++;
+            if (b.ThrownBy == 0 && a.ThrownBy != 0) seen.Throws++;
+            if (b.GrabPhase == GrabPhase.Reach && a.GrabPhase == GrabPhase.None && a.Action == FighterAction.Idle) seen.Misses++;
+            if (b.HeldBy != 0 && a.HeldBy == 0 && a.ThrownBy == 0 && a.IsActive)
+            {
+                ref Fighter by = ref fighters[b.HeldBy - 1];
+                if (a.Action == FighterAction.Hitstun) seen.KnockedOut++;
+                else if (by.Action == FighterAction.Stunned && by.StunWeapon == 0 && a.Velocity.Y == Powers.BreakHop) seen.BreakOuts++;
+                else seen.Drops++;
+            }
             WeaponRow? row = a.Action == FighterAction.Attack ? Weapons.RowOfMove(a.Move) : null;
             if (row != null) seen.RowFrames[(int)row.Id]++;
             if (row != null && row.Use == WeaponUse.Blink && b.Weapon == WeaponId.Teleporter && a.WeaponSupply < b.WeaponSupply)
@@ -327,6 +401,14 @@ public class GoldenTraceTests
         void Need(bool ok, string what)
         {
             if (!ok) failures.Add($"{s.Name}: {what}");
+        }
+        if (s.Powers != null)
+        {
+            output.WriteLine($"{s.Name}: grabs {c.Connects}, throws {c.Throws}, break-outs {c.BreakOuts}, drops {c.Drops}, knocked out of the hands {c.KnockedOut}, misses {c.Misses}");
+            Need(c.Connects > 0 && c.Throws > 0, $"grabs {c.Connects}, throws {c.Throws}");
+            if (s.Name is "powers_bots_4p" or "powers_random_4p")
+                Need((c.BreakOuts > 0 || s.Bots != null) && c.Drops + c.KnockedOut > 0 && c.Misses > 0,
+                    $"break-outs {c.BreakOuts}, drops {c.Drops}, knocked out of the hands {c.KnockedOut}, misses {c.Misses}");
         }
         if (s.TimeLimit <= 0 && s.Stocks > 3) Need(!c.MatchOverEarly, "ended before its last frame");
         // A ring that closes to nothing ends the match, whatever the fighters do.

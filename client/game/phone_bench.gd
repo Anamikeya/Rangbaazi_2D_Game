@@ -1,6 +1,6 @@
 class_name PhoneBench
 extends RefCounted
-## A self-running frame-rate test for the phone (and the desktop): `--bench[=fighters,seconds,arena]`
+## A self-running frame-rate test for the phone (and the desktop): `--bench[=fighters,seconds,arena,cast]`
 ## starts an offline battle royale straight from launch, you on Auto against CPUs, logs the usual
 ## [perf] lines, restarts the match if it ends early, and quits after the seconds are up, printing
 ## "[bench] done". Nothing is saved to the player's settings. Presentation only: the match is an
@@ -21,6 +21,9 @@ const USER_FILE := "user://bench.txt"
 var fighters := DEFAULT_FIGHTERS
 var seconds := DEFAULT_SECONDS
 var arena := DEFAULT_ARENA
+## Fighters who are in the match for certain, "veer+dewashish": the first is you, the others the
+## first CPUs (the rest are drawn at random as usual). For measuring with the strongmen carrying.
+var cast := PackedStringArray()
 var started_msec := 0
 var restarts := 0
 
@@ -49,7 +52,7 @@ static func requested() -> PhoneBench:
 	return PhoneBench.parse(spec)
 
 
-## "15,60,rooftops" (any part may be left out or empty).
+## "15,60,rooftops,veer+dewashish" (any part may be left out or empty; unknown fighters are dropped).
 static func parse(spec: String) -> PhoneBench:
 	var b := PhoneBench.new()
 	var parts := spec.split(",")
@@ -59,6 +62,10 @@ static func parse(spec: String) -> PhoneBench:
 		b.seconds = maxi(5, int(parts[1]))
 	if parts.size() > 2 and parts[2].strip_edges() != "":
 		b.arena = parts[2].strip_edges()
+	if parts.size() > 3:
+		for id: String in parts[3].split("+", false):
+			if ArtLibrary.is_fighter(id.strip_edges()) and not b.cast.has(id.strip_edges()):
+				b.cast.append(id.strip_edges())
 	return b
 
 
@@ -71,6 +78,8 @@ func apply_settings() -> void:
 	else:
 		GameSettings.arena = DEFAULT_ARENA
 	GameSettings.seen_help = true # no how-to-play card in the way
+	if not cast.is_empty():
+		GameSettings.character = cast[0]
 
 
 func start(now_msec: int) -> void:

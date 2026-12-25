@@ -38,6 +38,10 @@ func _replay(file_name: String) -> void:
 	for team in g.get("teams", []):
 		teams.append(int(team))
 	rules.teams = teams
+	var powers := PackedInt32Array() # special powers v1: only the powers_* traces have the key
+	for power in g.get("powers", []):
+		powers.append(int(power))
+	rules.powers = powers
 	var players := int(g["players"])
 	var state := Simulation.create_initial_state(rules, players, int(g["seed"]))
 	if not check_eq(StateHasher.hex(state.checksum()), g["initial"], "%s initial checksum" % file_name):
@@ -165,6 +169,28 @@ func test_royale_bots_teams_8p() -> void:
 ## Battle royale v1: six mashing fighters with one life each; the ring rings out whoever strays.
 func test_royale_random_6p() -> void:
 	_replay("royale_random_6p")
+
+
+## Special powers v1: four CPUs, two with Veer's throw and two with Dewashish's, fists only. They
+## grab, carry to an end, throw, mash and break free.
+func test_powers_bots_4p() -> void:
+	_replay("powers_bots_4p")
+
+
+## Special powers v1: four mashing fighters, three with a power (Throw is pressed at random, and
+## so are the buttons that mash and throw).
+func test_powers_random_4p() -> void:
+	_replay("powers_random_4p")
+
+
+## Special powers v1 under room rules: six CPUs with weapons and hazards on, four with a power.
+func test_powers_room_bots_6p() -> void:
+	_replay("powers_room_bots_6p")
+
+
+## Special powers v1 in a battle royale: six CPUs in three teams, a ring, four with a power.
+func test_powers_royale_bots_6p() -> void:
+	_replay("powers_royale_bots_6p")
 
 
 ## Every arena at both sizes: "<id>" and "<id>@big" (StageDefinition.big, StageScaling.Big).

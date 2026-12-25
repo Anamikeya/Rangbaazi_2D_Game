@@ -24,7 +24,7 @@ static func index() -> Dictionary:
 	return _index
 
 
-## [{id, name, role, type}] for the 31 fighters, in the cast's order.
+## [{id, name, role, type}] for the 38 fighters, in the cast's order.
 static func fighters() -> Array:
 	return index().get("fighters", [])
 
@@ -35,7 +35,7 @@ static func arenas() -> Array:
 
 
 ## A mixed fighter (the character creator): "mix.<head>.<hands>.<feet>.<moves>.<name>", each of the
-## four one of the 31 fighters' ids. The head brings its faces and hat; the moves are how it's
+## four one of the 38 fighters' ids. The head brings its faces and hat; the moves are how it's
 ## animated. The same string goes to the room server (ArenaLimits.CleanCharacter checks it too).
 const MIX := "mix."
 
@@ -66,10 +66,17 @@ static func is_fighter(id: String) -> bool:
 	return false
 
 
-## The one of the 31 a fighter looks and sounds like: itself, or a mixed fighter's head.
+## The one of the 38 a fighter looks and sounds like: itself, or a mixed fighter's head.
 static func look(id: String) -> String:
 	var m := mix_parts(id)
 	return m[0] if not m.is_empty() else id
+
+
+## The one of the 38 a fighter moves like: itself, or a mixed fighter's moves piece. The special
+## power follows it (Powers.for_fighter): the special_* clips are part of a fighter's moves.
+static func moves_of(id: String) -> String:
+	var m := mix_parts(id)
+	return m[3] if not m.is_empty() else id
 
 
 static func fighter_name(id: String) -> String:
@@ -148,7 +155,8 @@ static func _take(out: Dictionary, from: String, names: Array, prefix: String) -
 		out[part if named or prefix == "" else prefix + part] = copy
 
 
-## The 18 moves every fighter shares (a fighter's own version, if any, wins).
+## The 18 moves every fighter shares (a fighter's own version, if any, wins), and "held" and
+## "thrown" (art pack v11: for a fighter Veer or Dewashish carries or has thrown; FighterPainter).
 static func shared_clips() -> Dictionary:
 	if _shared.is_empty():
 		var text := FileAccess.get_file_as_string(ROOT + "/shared/clips.json")
@@ -186,11 +194,21 @@ static func arena_texture(stage_id: String, file: String) -> Texture2D:
 	return _texture("%s/arenas/%s/%s" % [ROOT, stage_id, file])
 
 
-## A fighter's effect sprite: kind is "hit", "dodge" or "landing". Null if there is none.
+## A fighter's effect sprite: kind is "hit", "dodge", "landing" or "throw" (the burst as a strongman
+## lets someone go: only Veer and Dewashish have one). Null if there is none. The first three go
+## with the fighter's look (a mixed fighter's head); the throw's with its moves, as the power does.
 static func effect_texture(character_id: String, kind: String) -> Texture2D:
 	if character_id == "":
 		return null
-	return _texture("%s/effects/%s-%s.wbin" % [ROOT, look(character_id), kind])
+	return _texture(effect_path(character_id, kind))
+
+
+## The file of effect_texture().
+static func effect_path(character_id: String, kind: String) -> String:
+	return "%s/effects/%s-%s.wbin" % [ROOT, moves_of(character_id) if kind == THROW_EFFECT else look(character_id), kind]
+
+
+const THROW_EFFECT := "throw"
 
 
 ## An effect strip (FxSprites) by its path under assets/fx, or null.
@@ -420,7 +438,8 @@ static func warm_fx() -> void:
 	warm(FxSprites.paths())
 
 
-## Every picture a fighter can show: each part's faces and smears, and their effects.
+## Every picture a fighter can show: each part's faces and smears, and their effects (a
+## strongman's throw burst too).
 static func warm_fighter(id: String) -> void:
 	warm(fighter_paths(id))
 
@@ -465,7 +484,9 @@ static func fighter_paths(id: String) -> Array:
 			var file := str(textures[slot])
 			paths.append("%s/characters/%s" % [ROOT, file] if file.contains("/") else "%s/characters/%s/%s" % [ROOT, id, file])
 	for kind: String in ["hit", "dodge", "landing"]:
-		paths.append("%s/effects/%s-%s.wbin" % [ROOT, look(id), kind])
+		paths.append(effect_path(id, kind))
+	if Powers.for_fighter(id) != Powers.NONE:
+		paths.append(effect_path(id, THROW_EFFECT)) # a strongman's throw burst
 	return paths
 
 

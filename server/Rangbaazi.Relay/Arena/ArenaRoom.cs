@@ -32,7 +32,7 @@ internal sealed class ArenaPlayer
     /// <summary>The arena protocol their game speaks; a CPU counts as current.</summary>
     public int Version { get; }
 
-    /// <summary>Which of the 31 fighters this member plays (looks only).</summary>
+    /// <summary>Which of the 38 fighters this member plays (looks only).</summary>
     public string Character { get; set; } = ArenaLimits.DefaultCharacter;
 
     /// <summary>Null for a CPU, and for a person who left during a match (the CPU plays their fighter to the end).</summary>
@@ -459,6 +459,9 @@ internal sealed class ArenaRoom
         // Each fighter's own weapon hits a little harder for them (Weapons.SignatureFor).
         var signatures = new WeaponId[Fighters.Count];
         for (int i = 0; i < signatures.Length; i++) signatures[i] = Weapons.SignatureFor(ArenaLimits.Look(Fighters[i].Character));
+        // The special power comes with a fighter's moves (special powers v1): a mixed fighter's moves piece.
+        var powers = new int[Fighters.Count];
+        for (int i = 0; i < powers.Length; i++) powers[i] = Powers.ForFighter(Fighters[i].Character);
         int[]? teams = null;
         if (TeamsMode)
         {
@@ -470,7 +473,7 @@ internal sealed class ArenaRoom
         bool royale = Mode == ArenaMode.Royale;
         StageSize size = royale ? StageSize.Big : StageScaling.SizeFor(Fighters.Count);
         StageDefinition stage = Stages.ById(StageId, size) ?? Stages.ById("rooftops", size)!;
-        MatchRules rules = royale ? MatchRules.BattleRoyale(stage, Lives, signatures, teams) : MatchRules.Room(stage, Minutes, signatures, teams);
+        MatchRules rules = royale ? MatchRules.BattleRoyale(stage, Lives, signatures, teams, powers) : MatchRules.Room(stage, Minutes, signatures, teams, powers);
         if (MatchFrames > 0) rules = Shortened(rules, MatchFrames);
         Rules = rules;
         State = Simulation.CreateInitialState(Rules, Fighters.Count, (ulong)seed);
@@ -496,7 +499,7 @@ internal sealed class ArenaRoom
             RingHoldFrames = hold, RingCloseFrames = ring ? frames - hold - endHold - endClose : 0,
             RingEndHoldFrames = endHold, RingEndCloseFrames = endClose, RingMinHalf = rules.RingMinHalf, RingTickFrames = rules.RingTickFrames,
             RagePercent = rules.RagePercent, RespawnShield = rules.RespawnShield,
-            Weapons = rules.Weapons, Hazards = rules.Hazards, Flurry = rules.Flurry, Signatures = rules.Signatures, Teams = rules.Teams,
+            Weapons = rules.Weapons, Hazards = rules.Hazards, Flurry = rules.Flurry, Signatures = rules.Signatures, Teams = rules.Teams, Powers = rules.Powers,
             Health = rules.Health, GutsJosh = rules.GutsJosh, GutsDelayFrames = rules.GutsDelayFrames, RageJosh = rules.RageJosh,
             CrateDeck = rules.CrateDeck, FirstBoxFrames = rules.FirstBoxFrames, BoxIntervalMin = rules.BoxIntervalMin,
             BoxIntervalMax = rules.BoxIntervalMax, CrateCapBonus = rules.CrateCapBonus, CrateInRing = rules.CrateInRing,

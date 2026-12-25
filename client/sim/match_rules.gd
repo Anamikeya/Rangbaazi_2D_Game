@@ -54,7 +54,10 @@ var weapons := false
 ## Each fighter's own weapon, by fighter index (Weapons.signature_for): with it their hits do
 ## Weapons.SIGNATURE_PERCENT. Empty or shorter: no signature.
 var signatures: PackedInt32Array = []
-
+## Each fighter's special power, by fighter index (Powers.for_fighter): Powers.NONE, PRESS (Veer's
+## flat throw) or HAMMER (Dewashish's high one). Empty, shorter or all 0: no powers, and the match
+## plays as it did before them (docs/design/special-powers-v1.md).
+var powers: PackedInt32Array = []
 
 ## Each fighter's team, by fighter index: 0 is no team. Fighters on the same team never hit each
 ## other (Simulation.allies). Empty or shorter: no teams. Part of the rules, not of the state: a
@@ -94,6 +97,21 @@ func signature_of(fighter: int) -> int:
 	return signatures[fighter] if fighter >= 0 and fighter < signatures.size() else Weapons.NONE
 
 
+func power_of(fighter: int) -> int:
+	if fighter < 0 or fighter >= powers.size():
+		return Powers.NONE
+	var power := powers[fighter]
+	return power if power > Powers.NONE and power < Powers.COUNT else Powers.NONE # a number that is no power is none
+
+
+## Some fighter has a power: only then does Simulation run the grab pass.
+func has_powers() -> bool:
+	for power in powers:
+		if power != Powers.NONE:
+			return true
+	return false
+
+
 func team_of(fighter: int) -> int:
 	return teams[fighter] if fighter >= 0 and fighter < teams.size() else 0
 
@@ -125,7 +143,8 @@ func ko_josh() -> int:
 
 ## A room match (MatchRules.Room): the timed free-for-all with weapons, rage and the hidden
 ## second wind.
-static func room(stage_def: StageDefinition, minutes: int, signature_list := PackedInt32Array(), team_list := PackedInt32Array()) -> MatchRules:
+static func room(stage_def: StageDefinition, minutes: int, signature_list := PackedInt32Array(), team_list := PackedInt32Array(),
+		power_list := PackedInt32Array()) -> MatchRules:
 	var r := MatchRules.new()
 	r.stage = stage_def
 	r.time_limit_frames = minutes * 60 * Simulation.TICKS_PER_SECOND
@@ -137,12 +156,14 @@ static func room(stage_def: StageDefinition, minutes: int, signature_list := Pac
 	r.flurry = true
 	r.signatures = signature_list
 	r.teams = team_list
+	r.powers = power_list
 	return r
 
 
 ## A battle royale (MatchRules.BattleRoyale): a stock match of `lives` each, the last fighter or
 ## team standing wins, with the ring and the room match's rage, second wind, weapons and hazards.
-static func battle_royale(stage_def: StageDefinition, lives: int, signature_list := PackedInt32Array(), team_list := PackedInt32Array()) -> MatchRules:
+static func battle_royale(stage_def: StageDefinition, lives: int, signature_list := PackedInt32Array(), team_list := PackedInt32Array(),
+		power_list := PackedInt32Array()) -> MatchRules:
 	var r := MatchRules.new()
 	r.stage = stage_def
 	r.stocks = lives
@@ -166,6 +187,7 @@ static func battle_royale(stage_def: StageDefinition, lives: int, signature_list
 	r.flurry = true
 	r.signatures = signature_list
 	r.teams = team_list
+	r.powers = power_list
 	return r
 
 
@@ -188,6 +210,9 @@ func fingerprint() -> int:
 	h.add_int(teams.size())
 	for team in teams:
 		h.add_int(team)
+	h.add_int(powers.size())
+	for power in powers:
+		h.add_int(power)
 	tuning.add_to(h)
 	stage.add_to(h)
 	return h.value()

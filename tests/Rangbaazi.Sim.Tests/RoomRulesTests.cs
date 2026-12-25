@@ -69,7 +69,7 @@ public class RoomRulesTests
     [Fact]
     public void EveryArenaIsPlayable()
     {
-        Assert.Equal(31, ArenaStages.All.Count);
+        Assert.Equal(38, ArenaStages.All.Count); // art pack v11 added seven and replaced "harsh"
         Assert.Equal(ArenaStages.All.Count, ArenaStages.All.Select(s => s.Id).Distinct().Count());
         foreach (StageDefinition stage in ArenaStages.All)
         {

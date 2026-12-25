@@ -83,6 +83,32 @@ public sealed class MatchRules
         Signatures != null && fighter >= 0 && fighter < Signatures.Length ? Signatures[fighter] : WeaponId.None;
 
     /// <summary>
+    /// Each fighter's special power, by fighter index (<see cref="Sim.Powers.ForFighter"/>):
+    /// <see cref="Power.None"/>, Press (Veer's flat throw) or Hammer (Dewashish's high one). Null,
+    /// shorter or all 0: no powers, and the match plays as it did before them
+    /// (docs/design/special-powers-v1.md).
+    /// </summary>
+    public int[]? Powers { get; init; }
+
+    public int PowerOf(int fighter)
+    {
+        if (Powers == null || fighter < 0 || fighter >= Powers.Length) return Power.None;
+        int power = Powers[fighter];
+        return power > Power.None && power < Power.Count ? power : Power.None; // a number that is no power is none
+    }
+
+    /// <summary>Some fighter has a power: only then does the sim run the grab pass.</summary>
+    public bool HasPowers()
+    {
+        if (Powers == null) return false;
+        for (int i = 0; i < Powers.Length; i++)
+        {
+            if (Powers[i] != Power.None) return true;
+        }
+        return false;
+    }
+
+    /// <summary>
     /// Each fighter's team, by fighter index: 0 is no team. Fighters on the same team never hit each
     /// other (<see cref="Simulation.Allies"/>). Null or shorter: no teams. Part of the rules, not of
     /// the state: a fighter's team never changes during a match.
@@ -142,7 +168,8 @@ public sealed class MatchRules
     /// A battle royale: a stock match of <paramref name="lives"/> each, the last fighter or team
     /// standing wins, with the ring and the room match's rage, second wind, weapons and hazards.
     /// </summary>
-    public static MatchRules BattleRoyale(StageDefinition stage, int lives, WeaponId[]? signatures = null, int[]? teams = null) => new()
+    public static MatchRules BattleRoyale(StageDefinition stage, int lives, WeaponId[]? signatures = null, int[]? teams = null,
+        int[]? powers = null) => new()
     {
         Stage = stage,
         Stocks = lives,
@@ -169,6 +196,7 @@ public sealed class MatchRules
         Flurry = true,
         Signatures = signatures,
         Teams = teams,
+        Powers = powers,
     };
 
     /// <summary>With health, Guts comes at this much Josh (30 health left), not at GutsJosh's 150.</summary>
@@ -191,7 +219,7 @@ public sealed class MatchRules
         GutsHeal = GutsHeal, GutsArmorFrames = GutsArmorFrames, MinHitStop = MinHitStop, MaxHitStop = MaxHitStop,
         TimeLimitFrames = TimeLimitFrames, KoCreditFrames = KoCreditFrames, RagePercent = RagePercent,
         RageJosh = StandardHealth, RespawnShield = RespawnShield, Flurry = Flurry, Hazards = Hazards,
-        Weapons = Weapons, Signatures = Signatures, Teams = Teams, RingHoldFrames = RingHoldFrames,
+        Weapons = Weapons, Signatures = Signatures, Teams = Teams, Powers = Powers, RingHoldFrames = RingHoldFrames,
         RingCloseFrames = RingCloseFrames, RingMinHalf = RingMinHalf, RingTickFrames = RingTickFrames,
         RingEndHoldFrames = RingEndHoldFrames, RingEndCloseFrames = RingEndCloseFrames,
         CrateDeck = CrateDeck, FirstBoxFrames = FirstBoxFrames, BoxIntervalMin = BoxIntervalMin,
@@ -203,7 +231,8 @@ public sealed class MatchRules
     public int KoJosh() => Health > 0 ? Health : MaxJosh;
 
     /// <summary>A room match: the timed free-for-all with weapons, rage and the hidden second wind.</summary>
-    public static MatchRules Room(StageDefinition stage, int minutes, WeaponId[]? signatures = null, int[]? teams = null) => new()
+    public static MatchRules Room(StageDefinition stage, int minutes, WeaponId[]? signatures = null, int[]? teams = null,
+        int[]? powers = null) => new()
     {
         Stage = stage,
         TimeLimitFrames = minutes * 60 * Simulation.TicksPerSecond,
@@ -218,6 +247,7 @@ public sealed class MatchRules
         Flurry = true,
         Signatures = signatures,
         Teams = teams,
+        Powers = powers,
     };
 }
 
@@ -247,8 +277,14 @@ public static partial class Simulation
     /// (Fighter.StuckFrames, StuckWeapon, StuckTo): the Badminton shuttle, the Glue Gun, the Bowling
     /// Ball's riders and its road roller.
     /// 14: the big level is 40 m wide (5/4 of the normal one), not 48.
+    /// 15: stage data only (art pack v11): seven new arena stages, and "harsh" has a new layout
+    /// (the Rush-Hour Flyover in place of the Laughing Ring). No rule changed.
+    /// 16: special powers v1 (docs/design/special-powers-v1.md): the strongmen's grab, lift, carry and
+    /// throw (MatchRules.Powers, Powers, SimulationPowers.cs), seven new Fighter fields and the actions
+    /// Grab and Held. A match with no powers plays as it did, but its checksums differ: the new
+    /// fields are hashed.
     /// </summary>
-    public const int SimVersion = 14;
+    public const int SimVersion = 16;
 
     /// <summary>Most fighters in one match: online rooms hold up to 15 players (one spare slot).</summary>
     public const int MaxFighters = 16;
@@ -283,6 +319,7 @@ public static partial class Simulation
             for (int i = 0; i < fighters.Length; i++) frozen[i] = UpdateFighter(state, ref fighters[i], i, inputs[i], rules);
             if (rules.Weapons) FireShots(state, frozen, rules);
             ResolveHits(state, frozen, rules);
+            if (rules.HasPowers()) Grabs(state, frozen, rules);
             if (rules.Weapons) Sprays(state, frozen, rules);
             if (rules.Weapons) UpdateProps(state, frozen, rules);
             if (rules.Weapons) Stuck(state, frozen, rules);
@@ -412,6 +449,7 @@ public static partial class Simulation
                 if (f.HitstunFrames <= 0)
                 {
                     f.Action = FighterAction.Idle;
+                    f.ThrownBy = 0; // a throw's tumble is over
                     if (f.RootFrames == 0) f.StunWeapon = 0; // a stun, freeze or slip is over
                 }
                 if (f.Grounded) f.Velocity.X = Fix.MoveToward(f.Velocity.X, Fix.Zero, t.GroundAccel);
@@ -426,8 +464,16 @@ public static partial class Simulation
                 break;
 
             case FighterAction.Idle:
-                gravity = HandleControl(state, ref f, input, pressed, rules);
+                gravity = HandleControl(state, ref f, index, input, pressed, rules);
                 break;
+
+            case FighterAction.Grab:
+                gravity = UpdateGrab(ref f, input, pressed, t);
+                break;
+
+            case FighterAction.Held:
+                UpdateHeld(state, ref f, pressed);
+                return false; // in someone's hands: no gravity, no movement of their own
         }
 
         ApplyPhysics(ref f, rules, gravity);
@@ -481,6 +527,8 @@ public static partial class Simulation
                 f.DotWeapon = 0;
             }
         }
+        if (f.PowerCooldown > 0) f.PowerCooldown--;
+        if (f.GrabImmune > 0) f.GrabImmune--;
     }
 
     /// <summary>
@@ -566,7 +614,7 @@ public static partial class Simulation
     /// action is the one for where the fighter stands: Jump + Down + Heavy on the ground is the
     /// down heavy, not a ground slam that would cancel the jump. Returns whether gravity applies.
     /// </summary>
-    private static bool HandleControl(GameState state, ref Fighter f, Buttons input, Buttons pressed, MatchRules rules)
+    private static bool HandleControl(GameState state, ref Fighter f, int index, Buttons input, Buttons pressed, MatchRules rules)
     {
         FighterTuning t = rules.Tuning;
         int dir = Horizontal(input);
@@ -602,6 +650,16 @@ public static partial class Simulation
             if ((pressed & Buttons.Heavy) != 0) move = HeavyFor(in f, Buttons.Up, 0);
         }
         else if (f.Weapon != WeaponId.None) move = ArmedMove(in f, input, pressed);
+        else if ((pressed & Buttons.DropWeapon) != 0 && f.Grounded && f.PowerCooldown == 0 && rules.PowerOf(index) != Power.None)
+        {
+            // The special power (special powers v1): empty-handed and on the ground, Throw starts the grab.
+            f.Action = FighterAction.Grab;
+            f.GrabPhase = GrabPhase.Reach;
+            f.Move = MoveId.None;
+            f.ActionFrame = 0;
+            f.AttackConnected = false;
+            return true;
+        }
         else if (rules.Flurry && (pressed & both) == both && (input & Buttons.Up) == 0)
         {
             // The fist flurry: the match's own random stream picks it, so every device agrees
@@ -1384,6 +1442,7 @@ public static partial class Simulation
         def.HitstunFrames = Math32.Max(1, 8 + def.Josh / 8 + hit.HitstunBonus);
         def.AirDodgeUsed = false; // getting hit gives back the air dodge and the recovery
         def.RecoveryUsed = false;
+        def.ThrownBy = 0; // no longer a throw's tumble
     }
 
     /// <summary>
@@ -1626,6 +1685,7 @@ public static partial class Simulation
         f.HitstunFrames = frames;
         f.Velocity = new FixVec2(Fix.Zero, Fix.Min(f.Velocity.Y, Fix.Zero));
         f.StunWeapon = (int)weapon;
+        f.ThrownBy = 0;
     }
 
     private static void CheckBlastZone(GameState state, int index, MatchRules rules, Fix ring)
@@ -1833,6 +1893,7 @@ public static partial class Simulation
                         }
                         break;
                     case HazardKind.Push:
+                        if (f.Action == FighterAction.Held) break; // a held fighter goes where their thrower goes
                         f.Position.X += Hazards.PushSpeed * h.Direction;
                         break;
                     case HazardKind.Hit:
