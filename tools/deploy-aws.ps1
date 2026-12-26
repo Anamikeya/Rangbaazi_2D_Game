@@ -33,7 +33,7 @@
   standard Godot 4.7.2 (not .NET) with its export templates.
 
 .EXAMPLE
-  ./tools/deploy-aws.ps1 -Direct          # http link, today
+  ./tools/deploy-aws.ps1 -Direct          # https link on the server's own address, today
   ./tools/deploy-aws.ps1                  # https via CloudFront (account must be verified for CloudFront)
   ./tools/deploy-aws.ps1 -Direct -SkipWebBuild
 #>
@@ -79,7 +79,7 @@ function Step([string]$text) { Write-Host "==> $text" -ForegroundColor Cyan }
 # ---------------------------------------------------------------- account
 Step 'Checking AWS sign-in'
 $account = (Invoke-Aws sts get-caller-identity --query Account --output text).Trim()
-Write-Host "Account $account, region $Region, $(if ($Direct) { 'direct (http)' } else { 'CloudFront (https)' })"
+Write-Host "Account $account, region $Region, $(if ($Direct) { 'direct (https)' } else { 'CloudFront (https)' })"
 $webBucket = "rangbaazi-web-$account-$Region"
 $artifactBucket = "rangbaazi-artifacts-$account-$Region"
 New-Item -ItemType Directory -Force -Path $build | Out-Null
@@ -109,6 +109,7 @@ if (-not $SkipWebBuild) {
     Get-ChildItem $web -Force | Remove-Item -Recurse -Force # empty it (the folder itself may be open elsewhere)
     & $Godot --headless --path (Join-Path $repo 'client') --import | Out-Null
     & $Godot --headless --path (Join-Path $repo 'client') --export-release 'Web' (Join-Path $web 'index.html')
+    if ($LASTEXITCODE -ne 0) { throw "The Godot web export failed (exit code $LASTEXITCODE)." }
 }
 if (-not (Test-Path (Join-Path $web 'index.wasm'))) { throw "No web build in $web (the Godot export failed?)." }
 

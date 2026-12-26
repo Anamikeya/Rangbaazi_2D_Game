@@ -80,8 +80,8 @@ func test_every_new_fighter_has_the_24_moves_and_every_picture() -> void:
 		for clip_name: String in OWN_CLIPS:
 			check(clips.has(clip_name), "%s has %s" % [id, clip_name])
 		for path: String in ArtLibrary.fighter_paths(id):
-			if id == "jisoo" and path.ends_with("jisoo-hit.wbin"):
-				continue # rejected in review (tools/import_art_skip.txt): the game's own burst is drawn
+			if id == "jisoo" and path.contains("/effects/jisoo-"):
+				continue # all three rejected in review (tools/import_art_skip.txt): the game's own burst is drawn
 			check(FileAccess.file_exists(path), "%s exists" % path)
 		for slot: String in ["neutral", "effort", "hurt", "dizzy", "happy", "smug", FighterPainter.FLAT_FACE]:
 			check(rig["parts"]["head"]["textures"].has(slot), "%s has the %s face" % [id, slot])
@@ -89,8 +89,10 @@ func test_every_new_fighter_has_the_24_moves_and_every_picture() -> void:
 			check(FileAccess.file_exists(path), "%s exists" % path)
 		check_eq((ArtLibrary.arena(id).get("platforms", []) as Array).size(), ArenaStages.by_id(id).platforms.size(), "%s: a piece for every platform of the stage" % id)
 		check_eq((ArtLibrary.arena(id).get("hazards", []) as Array).size(), ArenaStages.by_id(id).hazard_kinds.size(), "%s: a picture for every hazard of the stage" % id)
-	check(ArtLibrary.effect_texture("jisoo", "hit") == null, "Jisoo's rejected hit picture is left out")
-	check(ArtLibrary.effect_texture("jisoo", "dodge") != null, "her dodge picture is there")
+	for kind: String in ["hit", "dodge", "landing"]:
+		check(ArtLibrary.effect_texture("jisoo", kind) == null, "Jisoo's rejected %s picture (a six-pointed star) is left out" % kind)
+		check(not FileAccess.file_exists(ArtLibrary.effect_path("jisoo", kind)), "and its file is not shipped")
+	check(ArtLibrary.effect_texture("raj", "dodge") != null, "Raj's dodge picture is there")
 	check(ArtLibrary.effect_texture("veer", "hit") != null, "Veer's hit picture is there")
 
 

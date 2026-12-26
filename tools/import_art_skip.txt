@@ -1,4 +1,7 @@
 # Files a review rejected: tools/import_art.py leaves them out (see its docstring).
-# v11: Jisoo's hit effect is a six-pointed star (a hexagram), which can be read as a religious
-# symbol; until it is redrawn the game draws its own plain burst for her hits.
+# v11: Jisoo's hit, dodge and landing effects are six-pointed stars (hexagrams; the dodge one is
+# tilted, the landing one squashed flat), which can be read as a religious symbol; until they are
+# redrawn the game draws its own plain burst for them.
 round-brawler-v11/effects/jisoo-hit.webp
+round-brawler-v11/effects/jisoo-dodge.webp
+round-brawler-v11/effects/jisoo-landing.webp

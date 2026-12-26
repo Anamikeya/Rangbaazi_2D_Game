@@ -64,7 +64,9 @@ public sealed class LimitsTests
     [Fact]
     public async Task Normal_game_traffic_is_not_rate_limited()
     {
-        await using RelayHost host = await RelayHost.StartAsync();
+        // The partner's queue holds the whole burst: this test is about the rate limit, and on a busy
+        // machine a reader that falls 256 messages behind would be dropped as slow instead.
+        await using RelayHost host = await RelayHost.StartAsync(RelayHost.TestOptions with { OutgoingQueueCapacity = 1024 });
         (RelayClient p1, RelayClient p2, _) = await host.PairAsync("STEADY");
         byte[][] burst = ProtocolTests.Messages(seed: 3, count: 500); // Within the 600-message burst.
         await Task.WhenAll(ProtocolTests.SendAllAsync(p1, burst), ProtocolTests.ExpectAllAsync(p2, burst));
